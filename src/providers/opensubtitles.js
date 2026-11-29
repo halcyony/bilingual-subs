@@ -85,7 +85,7 @@ export async function search({ imdbId, season, episode, meta }, log) {
           multiPart: (a.files?.length || 0) > 1,
         },
         text: [a.release, a.comments].filter(Boolean).join(' '),
-        download: () => download(file.file_id, file.file_name),
+        download: () => download(file.file_id, file.file_name, log),
       });
     }
   }
@@ -99,13 +99,13 @@ export async function search({ imdbId, season, episode, meta }, log) {
 let queue = Promise.resolve();
 const GAP_MS = 400;
 
-async function download(fileId, fileName) {
-  const link = queue.then(() => requestLink(fileId));
+async function download(fileId, fileName, log = () => {}) {
+  const link = queue.then(() => requestLink(fileId, log));
   queue = link.catch(() => {}).then(() => sleep(GAP_MS));
   return [{ name: `${fileName || fileId}.srt`, data: await getBuffer(await link) }];
 }
 
-async function requestLink(fileId, attempt = 1) {
+async function requestLink(fileId, log, attempt = 1, renewed = false) {
   const base = session?.base || config.opensubtitles.baseUrl;
   let res;
   try {
@@ -117,7 +117,15 @@ async function requestLink(fileId, attempt = 1) {
   } catch (e) {
     if (e.status === 429 && attempt < 3) {
       await sleep(1500 * attempt);
-      return requestLink(fileId, attempt + 1);
+      return requestLink(fileId, log, attempt + 1, renewed);
+    }
+    // The login token expires, but the server runs for weeks on one login:
+    // log in again once and retry (anonymously if the login fails).
+    if (e.status === 401 && session?.token && !renewed) {
+      log(`[${NAME}] login expired, logging in again`);
+      session = null;
+      await ensureLogin(log);
+      return requestLink(fileId, log, attempt, true);
     }
     throw e;
   }

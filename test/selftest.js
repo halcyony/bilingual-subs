@@ -143,6 +143,30 @@ await test('a release ending in WEB-DL or Blu-ray has no release group', () => {
   assert.ok(!m.why.some((w) => w.startsWith('group=')), JSON.stringify(m));
 });
 
+await test('English timed for the same cut (streaming service) is preferred', () => {
+  const tving = '18.Again.2020.S01E03.2160p.30fps.TVING.WEB-DL.HEVC.10bit.AAC-QHstudIo.mp4';
+  const nf = '[ENG] 18.Again.S01E03.KOREAN.NF.WEB-DL.H265-CM';
+  const tv = ['18.Again.S01E03.200928.720p_NEXT', '18-어게인.18.Again.E03.200928.1080p.JTBC.WEB-DL.x264.AAC-Deresisi-VIU', '18.Again.E03.200928.HDTV.H264-NEXT-VIU'];
+  const nfScore = releaseMatch(tving, [nf]).score;
+  for (const name of tv) {
+    const m = releaseMatch(tving, [name]);
+    assert.ok(m.score > nfScore, `${name}: ${JSON.stringify(m)} vs NF ${nfScore}`);
+  }
+  // Korean TV family: HDTV vs WEB-DL still counts as a source match
+  assert.ok(releaseMatch(tving, [tv[2]]).why.includes('source~hdtv'), JSON.stringify(releaseMatch(tving, [tv[2]])));
+  // a Netflix video still prefers the Netflix file
+  const nfVideo = '18.Again.S01E03.1080p.NF.WEB-DL.DDP2.0.x264-CM.mkv';
+  for (const name of tv) assert.ok(releaseMatch(nfVideo, [nf]).score > releaseMatch(nfVideo, [name]).score, name);
+  // the English reference follows the score
+  const file = (id) => ({ id, flags: {}, downloads: id === nf ? 900 : 0, release: releaseMatch(tving, [id]), cues: [{ start: 0, end: 900, text: 'Hi.' }] });
+  assert.equal(pickEnglishReference([file(nf), file(tv[2])]).id, tv[2]);
+  // no service on one side: no change from before
+  const plain = 'Some.Show.S01E01.1080p.WEB-DL.x264-GRP.mkv';
+  const before = releaseMatch(plain, ['Some.Show.S01E01.1080p.WEB-DL.x264-OTHER']).score;
+  assert.ok(!releaseMatch(plain, ['Some.Show.S01E01.1080p.NF.WEB-DL.x264-OTHER']).why.some((w) => w.startsWith('service')));
+  assert.ok(releaseMatch(plain, ['Some.Show.S01E01.1080p.NF.WEB-DL.x264-OTHER']).score >= before - 0.01);
+});
+
 await test('Japanese is not taken for Chinese', () => {
   const ja = ['お前は何をしているんだ？', '今日は本当に寒いですね。', '彼はもう帰ってこないと思う。', '希望は良いものだよ。', '私たちは長い間ここにいた。'];
   assert.equal(classify(make(ja)).lang, 'other');

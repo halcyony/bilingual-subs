@@ -35,15 +35,44 @@ export function features(name) {
   return { source, resolution, group, editions, tokens };
 }
 
+// Streaming service / broadcaster tags, and the timing family each belongs to.
+// Korean broadcasters and the services that carry their broadcast cut share
+// one family (18 Again S01E03: NEXT, JTBC and VIU English agree; Netflix's
+// differs by up to 24 s). Every other service is its own family.
+const SERVICES = {
+  nf: 'netflix', netflix: 'netflix',
+  amzn: 'amazon',
+  dsnp: 'disney',
+  hmax: 'max', max: 'max',
+  atvp: 'apple',
+  hulu: 'hulu',
+  cr: 'crunchyroll',
+  iqiyi: 'koreantv', iq: 'koreantv',
+  viu: 'koreantv', tving: 'koreantv', wavve: 'koreantv',
+  jtbc: 'koreantv', kbs: 'koreantv', mbc: 'koreantv', sbs: 'koreantv', tvn: 'koreantv', ocn: 'koreantv', ena: 'koreantv',
+  next: 'koreantv',
+};
+
+// Timing families named in a release, from its tokens.
+export function serviceFamilies(name) {
+  const s = norm(name);
+  const out = new Set();
+  for (const t of s.split(/[\s.\-+]+/)) if (SERVICES[t]) out.add(SERVICES[t]);
+  return out;
+}
+
 const sameFamily = (a, b) => a === b || (['webdl', 'webrip', 'web'].includes(a) && ['webdl', 'webrip', 'web'].includes(b)) || (['remux', 'bluray'].includes(a) && ['remux', 'bluray'].includes(b));
 
 // Returns { score: 0..1, why: string[] }.
 export function releaseMatch(videoName, subNames) {
   if (!videoName) return { score: 0, why: ['no release given'] };
   const v = features(videoName);
+  const vFam = serviceFamilies(videoName);
   let best = { score: 0, why: [] };
   for (const name of subNames || []) {
     const s = features(name);
+    const sFam = serviceFamilies(name);
+    const shareFamily = [...vFam].some((f) => sFam.has(f));
     let score = 0;
     const why = [];
     if (v.group && s.group && v.group === s.group) {
@@ -54,7 +83,8 @@ export function releaseMatch(videoName, subNames) {
       if (v.source === s.source) {
         score += 0.3;
         why.push(`source=${v.source}`);
-      } else if (sameFamily(v.source, s.source)) {
+      } else if (sameFamily(v.source, s.source) || (vFam.has('koreantv') && sFam.has('koreantv'))) {
+        // Korean TV: HDTV and WEB-DL carry the same broadcast cut.
         score += 0.15;
         why.push(`source~${s.source}`);
       }
@@ -70,6 +100,15 @@ export function releaseMatch(videoName, subNames) {
     } else if (v.editions.length !== s.editions.length) {
       score -= 0.1;
       why.push('edition mismatch');
+    }
+    if (vFam.size && sFam.size) {
+      if (shareFamily) {
+        score += 0.2;
+        why.push(`service~${[...vFam].filter((f) => sFam.has(f)).join('+')}`);
+      } else {
+        score -= 0.2;
+        why.push('service mismatch');
+      }
     }
     // Small bonus for other shared tokens (streaming service tags, etc.).
     const shared = [...v.tokens].filter((t) => s.tokens.has(t)).length;

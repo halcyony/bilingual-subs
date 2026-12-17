@@ -69,3 +69,4 @@ Open for the owner:
 - Version is still 0.8.0 on the server; bump to 0.9.0 at v0.9 end.
 - Stremio user-agent pattern in M6 stats is unverified until a real Stremio request is seen.
 - A fresh lead handover is due (several milestones since the last one).
+- 2026-12-18 01:32 · lead · v0.9 · all work done; PC shutdown issued (3 min). Backup task 'BilingualSubsLeadShutdown' (06:00) kept with wake-to-run off; owner may delete it

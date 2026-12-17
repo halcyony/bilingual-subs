@@ -1,0 +1,197 @@
+{
+  "date": "2026-12-17T17:16:19.688Z",
+  "offline": false,
+  "titles": [
+    {
+      "id": "tt0111161",
+      "mode": "bilingual",
+      "chosen": "assrt:611802#肖申克的救赎.The.Shawshank.Redemption.1994.1080p/肖申克的救赎.The.Shawshank.Redemption.1994.1080p.简体&英文.ass",
+      "reference": "assrt:612531#The.Shawshank.Redemption.1994.BluRay.1080p.x264.AC3-CMCT/The.Shawshank.Redemption.1994.BluRay.1080p.x264.AC3-CMCT.英文.ass",
+      "cues": 1733,
+      "altShiftMs": -900,
+      "sources": {
+        "answered": {
+          "opensubtitles": 64,
+          "subdl": 31,
+          "assrt": 15,
+          "wyzie": 0,
+          "subsource": 100,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt1375666",
+      "mode": "bilingual",
+      "chosen": "opensubtitles:106664",
+      "reference": "opensubtitles:73741",
+      "cues": 1722,
+      "altShiftMs": -500,
+      "sources": {
+        "answered": {
+          "opensubtitles": 72,
+          "subdl": 40,
+          "assrt": 11,
+          "wyzie": 0,
+          "subsource": 110,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt7605074",
+      "mode": "merged",
+      "chosen": "opensubtitles:4821182",
+      "reference": "opensubtitles:4821592",
+      "cues": 1702,
+      "altShiftMs": -7700,
+      "sources": {
+        "answered": {
+          "opensubtitles": 16,
+          "subdl": 26,
+          "assrt": 3,
+          "wyzie": 0,
+          "subsource": 25,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt0412142:1:6",
+      "mode": "merged",
+      "chosen": "opensubtitles:1587983",
+      "reference": "opensubtitles:1587999",
+      "cues": 644,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 16,
+          "subdl": 12,
+          "assrt": 12,
+          "wyzie": 0,
+          "subsource": 18,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt0108778:1:1",
+      "mode": "merged",
+      "chosen": "opensubtitles:1842310",
+      "reference": "opensubtitles:1837188",
+      "cues": 393,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 43,
+          "subdl": 29,
+          "assrt": 9,
+          "wyzie": 0,
+          "subsource": 30,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt0903747:1:1",
+      "mode": "bilingual",
+      "chosen": "assrt:710027#Breaking.Bad.S01E01.1080p.BluRay.x265-RARBG.ass",
+      "reference": "opensubtitles:2542564",
+      "cues": 686,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 25,
+          "subdl": 26,
+          "assrt": 11,
+          "wyzie": 0,
+          "subsource": 32,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt12846096:1:3",
+      "release": "18.Again.2020.S01E03.2160p.30fps.TVING.WEB-DL.HEVC.10bit.AAC-QHstudIo.mp4",
+      "mode": "would-translate",
+      "chosen": null,
+      "reference": "opensubtitles:6746358",
+      "cues": 925,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 3,
+          "subdl": 16,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 10,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt2560140:1:1",
+      "mode": "merged",
+      "chosen": "opensubtitles:9648142",
+      "reference": "opensubtitles:4292633",
+      "cues": 304,
+      "altShiftMs": -1000,
+      "sources": {
+        "answered": {
+          "opensubtitles": 22,
+          "subdl": 20,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 32,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt26743760:2:2",
+      "mode": "merged",
+      "chosen": "opensubtitles:9862614",
+      "reference": "opensubtitles:9861626",
+      "cues": 306,
+      "altShiftMs": 1100,
+      "sources": {
+        "answered": {
+          "opensubtitles": 6,
+          "subdl": 2,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 0,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt12818328",
+      "mode": "would-translate",
+      "chosen": null,
+      "reference": "opensubtitles:7730768",
+      "cues": 136,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 10,
+          "subdl": 1,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 1,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    }
+  ]
+}

@@ -21,6 +21,7 @@ A Stremio/Nuvio subtitle add-on (Chinese line 1, English line 2). README.md expl
 ## Builder rules
 - Read this file, the brief, README.md and the NOTES.md sections the brief names. Touch only the files the brief names; if more are needed or the brief is unclear, stop and ask the lead (end the turn with the question).
 - Work in your worktree on branch `builder/<milestone>`. Commit there; never push, never touch main, never redeploy.
+- A new worktree has no `node_modules`, `.env` or `tools/` (all gitignored): run `npm ci` first. For real-title runs copy `.env` from `D:\stremio-bilingual-subs` (never commit it) and set `ALASS_PATH=D:\stremio-bilingual-subs\tools\alass\alass-cli.exe`.
 - New behaviour gets a test (mock providers, no network) that fails without the change; check that it does. Never change an existing assertion to make code pass.
 - Run `npm test` and record its exit code. Run only the real titles the brief allows, and say which real-world checks were not run.
 - Finish with a commit whose message starts `DONE <milestone>`, and end the turn with: what changed, the commit, the test exit code, and what was not verified.

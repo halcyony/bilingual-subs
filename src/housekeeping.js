@@ -1,6 +1,7 @@
 import { readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
+import { statsTick } from './stats.js';
 
 // Keeps the data folder from growing forever: old downloads, subtitles nobody
 // has played for a long time, and the log file.
@@ -75,6 +76,8 @@ export async function housekeeping(log = () => {}) {
   const results = await pruneResults(config.resultsMaxAgeDays * DAY_MS);
   const rotated = await rotateLog(config.logMaxBytes);
   if (cache || results || rotated) log(`housekeeping: removed ${cache} old download(s) and ${results} old result file(s)${rotated ? ', rotated the log' : ''}`);
+  // Once a day: per app, how often the subtitle list was ready or a placeholder.
+  await statsTick(log);
   return { cache, results, rotated };
 }
 

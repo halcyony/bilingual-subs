@@ -6,6 +6,7 @@ import * as subdl from './providers/subdl.js';
 import * as assrt from './providers/assrt.js';
 import * as wyzie from './providers/wyzie.js';
 import * as subsource from './providers/subsource.js';
+import * as zhsubtitle from './providers/zhsubtitle.js';
 import { cached } from './cache.js';
 import { decode } from './encoding.js';
 import { parse, toSrt } from './subtitle.js';
@@ -18,7 +19,7 @@ import { isEpisode, pickEpisodeFiles, runningTotal, videoLabel } from './episode
 import { looksLikeSubtitle } from './archive.js';
 import { translateCues, translationConfigured } from './translate.js';
 
-const PROVIDERS = { opensubtitles, subdl, assrt, wyzie, subsource };
+const PROVIDERS = { opensubtitles, subdl, assrt, wyzie, subsource, zhsubtitle };
 const MIN_CUES = 20;
 const ALIGN_TOP = 4;
 const CHINESE_COUNTRIES = /^(china|hong kong|taiwan|macao|macau)$/i;

@@ -22,6 +22,8 @@ process.env.WYZIE_API_KEY = '';
 process.env.WYZIE_BASE_URL = 'https://wyzie.mock';
 process.env.SUBSOURCE_API_KEY = '';
 process.env.SUBSOURCE_BASE_URL = 'https://subsource.mock/api/v1';
+process.env.ZHSUB_URL = ''; // the scenarios before 24 run without it
+process.env.ZHSUB_TIMEOUT_MS = '1500'; // above a retried 5xx (one 500 ms pause)
 
 const zhS = ['你好，我们走吧。', '这个地方真的很安静。', '他说他会回来的。', '希望是一件好事。', '我们在监狱里过了很多年。'];
 const zhT = ['你好，我們走吧。', '這個地方真的很安靜。', '他說他會回來的。', '希望是一件好事。', '我們在監獄裡過了很多年。'];
@@ -88,7 +90,8 @@ let claudeMode = 'ok'; // 'ok' | 'down' | 'busy' (429 while another request is r
 let claudeInFlight = 0;
 let ssTraditional = false;
 let deeplGate = null;
-const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, wyzieSearch: [], wyzieDownload: [], subsource: [] };
+const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, wyzieSearch: [], wyzieDownload: [], subsource: [], zhsub: [] };
+let zhsubMode = 'ok'; // 'ok' | 'down' | 'slow'
 const toZh = (line) => zhS[en.indexOf(line)] ?? `译${line}`;
 
 const json = (o, init = {}) => new Response(JSON.stringify(o), { ...init, headers: { 'content-type': 'application/json' } });
@@ -220,6 +223,22 @@ globalThis.fetch = async (url, opts = {}) => {
       const lines = ssTraditional ? zhT : zhS;
       return new Response(zipOf([['Shawshank.1994.BluRay.chs.srt', Buffer.from(toSrt(make(lines, 300, 1800)))]]));
     }
+  }
+  if (u.host === 'zhsub.mock:7000') {
+    calls.zhsub.push(decodeURIComponent(u.pathname));
+    if (zhsubMode === 'down') return new Response('Internal Server Error', { status: 500 });
+    if (zhsubMode === 'slow') await new Promise((res) => setTimeout(res, 3000));
+    if (u.pathname.startsWith('/subtitles/dl/')) return new Response(toSrt(make(zhS, 300, 2200)));
+    // Its `url` is built from the Host header it saw (a public name here);
+    // `path` is the same file on the address we asked.
+    const entry = (id, label, file) => ({
+      id, url: `https://zhsub.public.example/subtitles/dl/zimuku/${id}/0/${file}`, lang: 'chi', label,
+      subtitleFileName: file, movieReleaseName: file.replace(/\.srt$/, ''), SubFormat: 'srt', path: `/subtitles/dl/zimuku/${id}/0/${file}`,
+    });
+    return json({ subtitles: [
+      entry('zimuku_123_0', 'The Shawshank Redemption · 1994 · BluRay · 1080p · [Chs Zimuku]', 'The.Shawshank.Redemption.1994.BluRay.1080p.[Chs.Zimuku].srt'),
+      { id: 'other_lang', url: 'https://zhsub.public.example/x.srt', lang: 'eng', label: 'not Chinese' },
+    ] });
   }
   throw new Error(`unexpected fetch ${url}`);
 };
@@ -511,6 +530,38 @@ r = await run({ imdbId: 'tt0111161', release, log: quiet });
 assert.ok(r.srt.includes('他說他會回來的。'), 'kept as it is');
 config.toSimplified = true;
 ssTraditional = false;
+config.subsource.apiKey = '';
+
+console.log('\n### Scenario 24: the Zimuku & SubHD add-on finds the only Chinese file');
+assert.deepEqual(calls.zhsub, [], 'not called while ZHSUB_URL is empty');
+out = [];
+await run({ imdbId: 'tt0111161', release, log: (l) => out.push(l) }).catch(() => {});
+assert.match(out.join('\n'), /\[zhsubtitle\] skipped: ZHSUB_URL not set/);
+config.zhsub.baseUrl = 'http://zhsub.mock:7000';
+r = await run({ imdbId: 'tt0111161', release, log: quiet });
+assert.equal(r.mode, 'merged');
+assert.equal(r.chosen.id, 'zhsubtitle:zimuku_123_0');
+assert.ok(r.chosen.release.score > 0, 'its release name is matched against the video');
+assert.ok(r.srt.includes('你好，我们走吧。\nHello, let us go.'));
+assert.deepEqual(calls.zhsub, [
+  '/subtitles/movie/tt0111161.json',
+  '/subtitles/dl/zimuku/zimuku_123_0/0/The.Shawshank.Redemption.1994.BluRay.1080p.[Chs.Zimuku].srt',
+], 'downloaded from its path on our base URL; the English entry is not');
+calls.zhsub = [];
+await run({ imdbId: 'tt0412142', season: 1, episode: 6, log: quiet }).catch(() => {});
+assert.equal(calls.zhsub[0], '/subtitles/series/tt0412142:1:6.json', 'an episode is asked as series with season and episode');
+
+console.log('\n### Scenario 25: a failing or slow add-on does not stop the other providers');
+config.subsource.apiKey = 'ss-test'; // SubDL is out: its daily limit was hit in scenario 13
+for (const mode of ['down', 'slow']) {
+  zhsubMode = mode;
+  out = [];
+  r = await run({ imdbId: 'tt0111161', release, log: (l) => out.push(l) });
+  assert.match(out.join('\n'), mode === 'down' ? /\[zhsubtitle\] search failed: .*500/ : /\[zhsubtitle\] search failed: search timed out/);
+  assert.equal(r.chosen.provider, 'subsource', `${mode}: SubSource's Chinese is still used`);
+}
+zhsubMode = 'ok';
+config.zhsub.baseUrl = '';
 config.subsource.apiKey = '';
 osChinese = true;
 withSubdl = true;

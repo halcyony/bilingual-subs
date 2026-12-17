@@ -41,6 +41,14 @@ function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
 
 const timeout = (ms) => new Promise((r) => setTimeout(() => r(null), ms));
 
+// Nuvio's Android/iOS app (user agent "Nuvio/..." or its HTTP library
+// "okhttp/...") waits 10 s for the list, so it can be given longer. Others
+// (Nuvio's desktop app, Stremio) keep the short wait.
+const answerWaitMs = () => {
+  const ua = requestContext.getStore()?.userAgent || '';
+  return /^(Nuvio|okhttp)\//.test(ua) ? config.answerWaitMobileMs : config.answerWaitMs;
+};
+
 // The add-on as { manifest, get(resource, type, id, extra) }; src/router.js
 // serves it over HTTP. Only the "subtitles" resource exists.
 export function buildAddon(log = console.log) {
@@ -69,14 +77,14 @@ export function buildAddon(log = console.log) {
     // An old saved subtitle is rebuilt in the background; this one is served meanwhile.
     if (s.state === 'ready') refreshIfStale(video, filename, log);
 
-    // Give a fresh search a short head start, then answer with the entry
+    // Give a fresh search a head start (longer for Nuvio phones), then answer with the entry
     // anyway: Nuvio drops late answers. Until the search finishes, the file
     // link serves a "being prepared" placeholder (see bin/server.js).
     let ready = s.state === 'ready';
     let hasAlt = Boolean(s.altFile);
     if (!ready) {
       const job = ensure(video, filename, log);
-      const done = await Promise.race([job, timeout(config.answerWaitMs)]);
+      const done = await Promise.race([job, timeout(answerWaitMs())]);
       if (done && !done.ok) return emptyFor(done.retryInMs);
       ready = Boolean(done?.ok);
       hasAlt = Boolean(done?.altFile);

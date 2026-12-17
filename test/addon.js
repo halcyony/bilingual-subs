@@ -13,6 +13,9 @@ process.env.RESULTS_DIR = path.join(DATA, 'results');
 process.env.LOGS_DIR = path.join(DATA, 'logs');
 process.env.SUBTITLE_LANG = 'chi-test';
 process.env.ANSWER_WAIT_MS = '200';
+process.env.ANSWER_WAIT_MOBILE_MS = '5000';
+// Only OpenSubtitles (mocked) searches; keys in a local .env must not leak in.
+for (const k of ['OPENSUBTITLES_API_KEY', 'SUBDL_API_KEY', 'ASSRT_TOKEN', 'DEEPL_API_KEY', 'ANTHROPIC_API_KEY', 'WYZIE_API_KEY', 'SUBSOURCE_API_KEY']) process.env[k] = '';
 mkdirSync(process.env.RESULTS_DIR, { recursive: true });
 
 const { buildAddon, requestContext, manifest, SUB_FILE_NAME, ALT_FILE_NAME } = await import('../src/addon.js');
@@ -126,6 +129,67 @@ await test('the wrong kind of id for the type, and unreadable ids, get nothing',
   assert.deepEqual((await ask('series', 'tt0111161')).subtitles, [], 'a movie asked as a series');
   assert.deepEqual((await ask('movie', 'tt-nope')).subtitles, []);
   assert.deepEqual((await ask('series', 'tt0412142:x:y')).subtitles, []);
+});
+
+await test('Nuvio phones (Nuvio/, okhttp/) wait for a slow search; other players get the short wait', async () => {
+  const { config } = await import('../src/config.js');
+  const { toSrt } = await import('../src/subtitle.js');
+  const { app } = await import('../bin/server.js');
+  const realFetch = globalThis.fetch;
+  // A search that finds one bilingual file on OpenSubtitles after SEARCH_MS:
+  // longer than ANSWER_WAIT_MS (200), shorter than ANSWER_WAIT_MOBILE_MS (5000).
+  const SEARCH_MS = 1000;
+  const zh = ['你好，我们走吧。', '这个地方真的很安静。', '他说他会回来的。'];
+  const en = ['Hello, let us go.', 'This place is really quiet.', 'He said he would come back.'];
+  const srt = toSrt(Array.from({ length: 300 }, (_, i) => ({ start: 5000 + i * 4000, end: 6500 + i * 4000, text: `${zh[i % 3]}\n${en[i % 3]}` })));
+  const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+  config.opensubtitles.apiKey = 'test';
+  let fileId = 100;
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(url);
+    if (u.hostname === '127.0.0.1') return realFetch(url, opts);
+    if (u.host === 'v3-cinemeta.strem.io') return json({ meta: { name: 'Slow Film', releaseInfo: '1999', country: 'United States' } });
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+      if (u.searchParams.get('languages') === 'en') return json({ data: [] });
+      // a new file per search, so no download is shared between titles
+      fileId++;
+      return json({ data: [{ attributes: { subtitle_id: String(fileId), language: 'zh-cn', download_count: 10, release: 'Slow.Film.1999', files: [{ file_id: fileId, file_name: 'slow.zh' }] } }] });
+    }
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/${JSON.parse(opts.body).file_id}` });
+    if (u.host === 'dl.example') {
+      await new Promise((r) => setTimeout(r, SEARCH_MS));
+      return new Response(srt);
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const list = async (id, ua) => {
+    const started = Date.now();
+    const r = await fetch(`${base}/subtitles/movie/${id}.json`, { headers: { 'user-agent': ua } });
+    return { ms: Date.now() - started, cache: r.headers.get('cache-control'), body: await r.json() };
+  };
+  try {
+    const desktop = await list('tt0000881', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    assert.ok(desktop.ms < SEARCH_MS, `desktop answered after ${desktop.ms} ms`);
+    assert.equal(desktop.body.subtitles.length, 2, 'desktop: pending list with the alternative-timing entry');
+    assert.equal(desktop.cache, 'no-store');
+
+    for (const [id, ua] of [['tt0000882', 'okhttp/4.12.0'], ['tt0000883', 'Nuvio/1.1.1']]) {
+      const phone = await list(id, ua);
+      assert.ok(phone.ms >= SEARCH_MS - 50, `${ua} answered after ${phone.ms} ms, before the search finished`);
+      assert.equal(phone.body.subtitles.length, 1, `${ua}: the finished list, no pending alternative-timing entry`);
+      assert.equal(phone.cache, `max-age=${6 * 3600}, public`, `${ua}: a finished list may be kept`);
+    }
+
+    // The desktop's search finishes in the background (and must, before fetch is restored).
+    const after = await list('tt0000881', 'okhttp/5.3.2');
+    assert.equal(after.body.subtitles.length, 1);
+  } finally {
+    srv.close();
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
 });
 
 await test('a search still running at answer time is listed anyway, with a second entry, and must not be kept', async () => {

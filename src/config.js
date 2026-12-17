@@ -100,6 +100,9 @@ export const config = {
   // Kept short: Nuvio drops answers that arrive late, so the entry is listed
   // right away and the file link serves a placeholder until the search is done.
   answerWaitMs: int(process.env.ANSWER_WAIT_MS, 3000),
+  // The same wait for Nuvio's phone apps (user agent "Nuvio/..." or
+  // "okhttp/..."), which wait 10 s for the list before dropping it.
+  answerWaitMobileMs: int(process.env.ANSWER_WAIT_MOBILE_MS, 8000),
   // How long the subtitle file link waits for a running search before
   // returning the "being prepared" placeholder. Players can freeze while
   // waiting, so keep this short.

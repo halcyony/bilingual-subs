@@ -165,6 +165,43 @@ export function episodeTitleWords(title, showNames = []) {
   return words.filter((w) => !TITLE_FILLER.has(w));
 }
 
+// Common English words a title may hold that say nothing about one episode.
+const COMMON = new Set(
+  ('and or of in on at to for from with by into over under about after before is are was were be been ' +
+    'it its this that these those my your his her our their you we they he she i me us them ' +
+    'not no yes all one two three new old big little good bad best last first more most ' +
+    'up down out off back again just only very too so then than when where what who why how ' +
+    'man men woman women day night time way home life love world episode chapter season finale special pilot').split(' '),
+);
+// "freddys" and "freddy" alike; short words left as they are.
+const stem = (w) => (w.length > 4 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w);
+
+// The words of an episode title worth looking for in its dialogue: no show
+// name (in front or anywhere), no filler or common words, no numbers, no
+// words under 3 letters; stemmed ("freddys" -> "freddy"), unique.
+export function distinctiveWords(title, showNames = []) {
+  const show = new Set(showNames.flatMap((s) => titleWords(s)).map(stem));
+  const out = [];
+  for (const w of episodeTitleWords(title, showNames).map(stem)) {
+    if (w.length < 3 || /^\d+$/.test(w) || COMMON.has(w) || show.has(w) || out.includes(w)) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+// How often each word occurs in some dialogue lines, compared like
+// distinctiveWords (lower case, no apostrophes, stemmed): { word: count }.
+export function wordCounts(words, lines) {
+  const counts = new Map(words.map((w) => [w, 0]));
+  for (const line of lines) {
+    for (const w of titleWords(line)) {
+      const s = stem(w);
+      if (counts.has(s)) counts.set(s, counts.get(s) + 1);
+    }
+  }
+  return Object.fromEntries(counts);
+}
+
 // true / false when both titles say something; null ("unknown") when either
 // is empty or only the show's name. They match when every word of the
 // shorter one is in the longer one.

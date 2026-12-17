@@ -15,7 +15,7 @@ import { releaseMatch } from './release.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
-import { episodeTitleOf, episodeTitlesMatch, isEpisode, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
+import { distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
 import { translateCues, translationConfigured } from './translate.js';
 
@@ -261,7 +261,8 @@ function sharedLines(texts, englishLines) {
 // and a streaming service may number a season differently from OpenSubtitles.
 // When OpenSubtitles' title for the number asked for is known and is another
 // episode, the season is searched for the title: found, that number is used
-// ({ episode }); not found, there is no subtitle ({ notFound }), as any file
+// ({ episode }); else an untitled number whose dialogue holds the title is
+// used (findByDialogue); not found, there is no subtitle ({ notFound }), as any file
 // would be another episode's. null: nothing to correct (no title in the name,
 // title unknown, or it matches).
 async function checkEpisodeTitle(results, { imdbId, season, episode, release, meta, log, trouble }) {
@@ -283,12 +284,89 @@ async function checkEpisodeTitle(results, { imdbId, season, episode, release, me
     log(`[opensubtitles] season search failed: ${e.message}`);
   }
   const hit = season_.find((s) => s.episode !== episode && episodeTitlesMatch(wanted, s.title, shows([...names, s.showTitle])) === true);
-  if (!hit) {
-    log(`episode title "${wanted}" not found in season ${season}`);
-    return { notFound: true };
+  if (hit) {
+    log(`episode title "${wanted}": ${label(episode)} is "${other.title}", using ${label(hit.episode)}`);
+    return { episode: hit.episode };
   }
-  log(`episode title "${wanted}": ${label(episode)} is "${other.title}", using ${label(hit.episode)}`);
-  return { episode: hit.episode };
+  // No titled number has it: maybe one OpenSubtitles left untitled does.
+  const found = season_.length ? await findByDialogue({ imdbId, season, episode, release, wanted, names, shows, season_, meta, log, trouble }) : null;
+  if (found != null) {
+    log(`episode title "${wanted}": found by dialogue in ${label(found)}`);
+    return { episode: found };
+  }
+  log(`episode title "${wanted}" not found in season ${season}`);
+  return { notFound: true };
+}
+
+const DIALOGUE_DOWNLOADS = 3; // per job, for the dialogue check
+const DIALOGUE_SEARCHES = 2 * DIALOGUE_DOWNLOADS;
+
+// Which untitled episode of the season the title belongs to, from the
+// dialogue: the title's distinctive words ("Freddy's Steak House" -> freddy,
+// steak, house) are counted in one English subtitle per candidate. Candidates
+// are the season's numbers with no title on OpenSubtitles (untitled or not in
+// its results), nearest to the number asked for first. At most
+// DIALOGUE_DOWNLOADS files are fetched; English from other sites is preferred,
+// as OpenSubtitles downloads count against its daily quota. Never translates.
+// Returns the episode number, or null when none or several match.
+async function findByDialogue({ imdbId, season, episode, release, wanted, names, shows, season_, meta, log, trouble }) {
+  const words = distinctiveWords(wanted, names);
+  if (!words.length) return null;
+  const titled = new Set(season_.filter((s) => episodeTitleWords(s.title, shows([...names, s.showTitle])).length).map((s) => s.episode));
+  const last = Math.max(meta.seasonEpisodeCounts?.[season] || 0, ...season_.map((s) => s.episode));
+  const candidates = Array.from({ length: last }, (_, i) => i + 1)
+    .filter((n) => n !== episode && !titled.has(n))
+    .sort((a, b) => Math.abs(a - episode) - Math.abs(b - episode) || a - b);
+  if (!candidates.length) return null;
+  const label = (n) => `S${String(season).padStart(2, '0')}E${String(n).padStart(2, '0')}`;
+  log(`episode title "${wanted}": checking the dialogue of untitled ${candidates.map(label).join(', ')} for: ${words.join(', ')}`);
+  const scored = [];
+  let downloads = 0;
+  let searches = 0;
+  for (const n of candidates) {
+    if (downloads >= DIALOGUE_DOWNLOADS || searches >= DIALOGUE_SEARCHES) break;
+    searches++;
+    const results = await searchAll({ imdbId, season, episode: n, meta: Promise.resolve(meta) }, log, trouble);
+    const english = results
+      .filter((r) => r.labelLang === 'en' && !r.flags.aiTranslated && !r.flags.machineTranslated && !machineTranslationMarker(r.text, []))
+      .filter((r) => r.episodeNumber == null || r.episodeNumber === n)
+      .sort((a, b) => (a.provider === 'opensubtitles') - (b.provider === 'opensubtitles') || b.downloads - a.downloads);
+    if (!english.length) {
+      log(`  dialogue ${label(n)}: no English subtitle`);
+      continue;
+    }
+    downloads++;
+    const video = { imdbId, season, episode: n };
+    const files = await downloadAndAnalyse(english[0], { release, video, log, trouble, absolute: runningTotal(meta.seasonEpisodeCounts, season, n) });
+    const lines = files.filter((f) => f.lang === 'en').flatMap((f) => f.cues.map((c) => c.text));
+    if (!lines.length) {
+      log(`  dialogue ${label(n)}: ${english[0].id} has no English lines`);
+      continue;
+    }
+    const counts = wordCounts(words, lines);
+    log(`  dialogue ${label(n)} (${english[0].id}): ${words.map((w) => `${w} ${counts[w]}`).join(', ')}`);
+    scored.push({ episode: n, counts });
+  }
+  return dialogueWinner(words, scored);
+}
+
+// The rule (NOTES.md, v0.9-M9): words found in every checked episode are
+// dropped (with 2+ episodes checked), as they tell nothing apart. An episode
+// qualifies when it holds at least half of the rest (all of them when it is
+// the only one checked) and they occur 2+ times in all. The best wins when
+// its count is at least twice every other episode's; otherwise none does.
+export function dialogueWinner(words, scored) {
+  if (!scored.length) return null;
+  const use = scored.length >= 2 ? words.filter((w) => !scored.every((s) => s.counts[w] > 0)) : words;
+  if (!use.length) return null;
+  const rated = scored
+    .map((s) => ({ episode: s.episode, found: use.filter((w) => s.counts[w] > 0).length, hits: use.reduce((t, w) => t + s.counts[w], 0) }))
+    .sort((a, b) => b.hits - a.hits);
+  const [best, next] = rated;
+  const need = scored.length >= 2 ? Math.ceil(use.length / 2) : use.length;
+  if (best.found < need || best.hits < 2) return null;
+  if (next && best.hits < 2 * next.hits) return null;
+  return best.episode;
 }
 
 function noSubtitles(trouble) {

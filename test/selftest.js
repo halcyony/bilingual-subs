@@ -10,10 +10,10 @@ import { classify, scriptOf, machineTranslationMarker } from '../src/detect.js';
 import { releaseMatch, features, serviceFamilies } from '../src/release.js';
 import { align } from '../src/align.js';
 import { mergeBilingual } from '../src/merge.js';
-import { pickEnglishReference, alternateTiming } from '../src/pipeline.js';
+import { pickEnglishReference, alternateTiming, dialogueWinner } from '../src/pipeline.js';
 import { extractArchive, looksLikeSubtitle } from '../src/archive.js';
 import { scoreCandidate } from '../src/score.js';
-import { parseVideoId, nameMatchesEpisode, pickEpisodeFiles, runningTotal, episodeTitleOf, episodeTitlesMatch } from '../src/episode.js';
+import { parseVideoId, nameMatchesEpisode, pickEpisodeFiles, runningTotal, episodeTitleOf, episodeTitlesMatch, distinctiveWords, wordCounts } from '../src/episode.js';
 import { titleInNames } from '../src/providers/assrt.js';
 import { resolveAnimeId } from '../src/anime.js';
 import { config } from '../src/config.js';
@@ -454,6 +454,25 @@ await test('episode title from a release name, and title matching', () => {
   assert.equal(episodeTitlesMatch('freddys steak house', '"Kitchen Nightmares" ', show), null, 'show name only: unknown');
   assert.equal(episodeTitlesMatch('freddys steak house', '', show), null, 'untitled: unknown');
   assert.equal(episodeTitlesMatch('the reckoning part 1', 'Reckoning (1)', []), true, 'filler words ignored; shorter title inside the longer');
+});
+
+await test('episode title words looked for in the dialogue', () => {
+  const show = ['Kitchen Nightmares'];
+  assert.deepEqual(distinctiveWords('freddys steak house', show), ['freddy', 'steak', 'house']);
+  assert.deepEqual(distinctiveWords('the return of the kitchen nightmares 2', show), ['return'], 'show name anywhere, common words and numbers dropped');
+  assert.deepEqual(distinctiveWords('Kitchen Nightmares', show), []);
+  const counts = wordCounts(['freddy', 'steak'], ["Welcome to Freddy's!", 'FREDDY, the steaks are raw.', 'Freddie?']);
+  assert.deepEqual(counts, { freddy: 2, steak: 1 }, 'possessive and plural count; other spellings do not');
+  assert.deepEqual(wordCounts(['constructor'], ['nothing here']), { constructor: 0 });
+  const words = ['freddy', 'steak', 'house'];
+  const ep = (episode, freddy, steak, house) => ({ episode, counts: { freddy, steak, house } });
+  assert.equal(dialogueWinner(words, [ep(10, 9, 4, 2), ep(11, 0, 5, 1)]), 10, 'steak and house are in both: freddy decides');
+  assert.equal(dialogueWinner(words, [ep(10, 9, 4, 2), ep(11, 6, 5, 1)]), null, 'freddy in both: nothing tells them apart');
+  assert.equal(dialogueWinner(['freddy', 'grill'], [ep(10, 3, 0, 0), ep(11, 0, 0, 0), ep(12, 2, 0, 0)].map((s) => ({ ...s, counts: { freddy: s.counts.freddy, grill: 0 } }))), null, '3 vs 2: not clearly more');
+  assert.equal(dialogueWinner(words, [ep(10, 1, 4, 2), ep(11, 0, 3, 1)]), null, 'one mention is not enough');
+  assert.equal(dialogueWinner(words, [ep(10, 5, 3, 1)]), 10, 'one episode checked: every word present');
+  assert.equal(dialogueWinner(words, [ep(10, 5, 3, 0)]), null, 'one episode checked: a word missing');
+  assert.equal(dialogueWinner(words, []), null);
 });
 
 console.log(`\n${passed} passed`);

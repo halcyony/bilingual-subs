@@ -36,3 +36,4 @@
 - 2026-12-18 · builders 5, 6, 7 · v0.9-M7, M2, M5 · all hit the usage limit. M7: no code yet. M2: WIP edd8074 (checker written, no tests). M5: e4c1a94 committed, its npm test exit 1 was the missing ALASS_PATH in the worktree
 - 2026-12-18 · lead · v0.9-M5 · with ALASS_PATH set: worktree npm test exit 0; new test fails with the old release.js (checked); merged into main 0e8e723; npm test exit 0
 - 2026-12-18 · lead · v0.9-M7, M2 · asked builder-5 and builder-6 to resume
+- 2026-12-18 · builder-6 · v0.9-M2 · DONE 7402307; lead merged into main 164ea8c; npm test exit 0. Checker not yet run on the server (next deploy)

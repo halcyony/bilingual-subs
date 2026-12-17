@@ -7,7 +7,7 @@ import SevenZip from '7z-wasm';
 import { decode } from '../src/encoding.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { classify, scriptOf, machineTranslationMarker } from '../src/detect.js';
-import { releaseMatch, features } from '../src/release.js';
+import { releaseMatch, features, serviceFamilies } from '../src/release.js';
 import { align } from '../src/align.js';
 import { mergeBilingual } from '../src/merge.js';
 import { pickEnglishReference, alternateTiming } from '../src/pipeline.js';
@@ -165,6 +165,22 @@ await test('English timed for the same cut (streaming service) is preferred', ()
   const before = releaseMatch(plain, ['Some.Show.S01E01.1080p.WEB-DL.x264-OTHER']).score;
   assert.ok(!releaseMatch(plain, ['Some.Show.S01E01.1080p.NF.WEB-DL.x264-OTHER']).why.some((w) => w.startsWith('service')));
   assert.ok(releaseMatch(plain, ['Some.Show.S01E01.1080p.NF.WEB-DL.x264-OTHER']).score >= before - 0.01);
+});
+
+await test('Title words are not read as streaming services', () => {
+  // ambiguous tags inside the title words, before the year: no service
+  assert.equal(serviceFamilies('The.Next.Karate.Kid.1994.1080p.BluRay.x264').size, 0);
+  assert.equal(serviceFamilies('Mad.Max.Fury.Road.2015.1080p.WEB-DL').size, 0);
+  // no year or episode marker: ambiguous tags do not count
+  assert.equal(serviceFamilies('Max.Payne.1080p.WEB-DL').size, 0);
+  // after the year / episode / date part they still count
+  assert.deepEqual([...serviceFamilies('18.Again.S01E03.200928.720p_NEXT')], ['koreantv']);
+  assert.deepEqual([...serviceFamilies('Show.2021.1080p.MAX.WEB-DL')], ['max']);
+  // unambiguous tags count anywhere
+  assert.deepEqual([...serviceFamilies('Show.NF.1080p.WEB-DL')], ['netflix']);
+  // a title word does not change the score against a service-tagged file
+  const video = 'The.Next.Karate.Kid.1994.1080p.BluRay.x264-GRP.mkv';
+  assert.ok(!releaseMatch(video, ['The.Next.Karate.Kid.1994.1080p.NF.WEB-DL.x264-OTHER']).why.some((w) => w.startsWith('service')));
 });
 
 await test('Japanese is not taken for Chinese', () => {

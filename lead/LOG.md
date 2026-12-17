@@ -17,3 +17,7 @@
 - 2026-12-17 · lead · v0.8-M1 · owner's Nuvio secondary language is plain Chinese (read by parent session on desktop Nuvio): keep zho, no SUBTITLE_LANG change; phone/TV not checked (synced profile, inferred)
 - 2026-12-17 · builder-3 · v0.8-M3 · DONE 476670f; Nuvio/ and okhttp/ wait up to ANSWER_WAIT_MOBILE_MS (8 s); user agent passed via requestContext
 - 2026-12-17 · lead · v0.8-M3 · merged into main 831cd3e; npm test exit 0
+- 2026-12-17 · lead · v0.8-M4 · dispatched builder-4 (session local_6e24c40b, branch builder/v0.8-M4) · base 4886a19
+- 2026-12-17 · builder-4 · v0.8-M4 · DONE a61e559; provider zhsubtitle via ZHSUB_URL, files fetched by relative path on the Docker network; extra setting ZHSUB_TIMEOUT_MS (20 s) accepted by lead
+- 2026-12-17 · lead · v0.8-M4 · merged into main b76e031; npm test exit 0. All of v0.8 merged; push and redeploy wait for owner go-ahead
+- 2026-12-17 · lead · v0.9 · proposed 11 milestones (v0.9 M1-M6, v0.10 M7-M11) to owner; waiting on which to brief

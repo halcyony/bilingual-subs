@@ -53,7 +53,38 @@ await test('a saved movie subtitle is listed once, with a link ending in the rea
   const [s] = res.subtitles;
   assert.equal(s.lang, 'chi-test');
   assert.equal(s.url, `https://subs.example.test/tok/sub/tt0111161/_/${SUB_FILE_NAME}`);
-  assert.equal(res.cacheMaxAge, 7 * 24 * 3600, 'a finished search is final');
+  assert.equal(res.cacheMaxAge, 6 * 3600, 'a finished list may be kept for 6 hours');
+  assert.equal(res.noStore, undefined);
+});
+
+await test('SUBTITLE_LANG as a code is the lang; the default code is zho; a non-code SUBTITLE_LANG becomes the label', async () => {
+  const env = { lang: process.env.SUBTITLE_LANG, label: process.env.SUBTITLE_LABEL };
+  const load = async (lang, label) => {
+    if (lang === undefined) delete process.env.SUBTITLE_LANG; else process.env.SUBTITLE_LANG = lang;
+    if (label === undefined) delete process.env.SUBTITLE_LABEL; else process.env.SUBTITLE_LABEL = label;
+    // a fresh copy of the module, read with these settings
+    const { config: c } = await import(`../src/config.js?${Math.random()}`);
+    return [c.subtitleLang, c.subtitleLabel];
+  };
+  try {
+    assert.deepEqual(await load(undefined, undefined), ['zho', 'Chinese-English'], 'defaults');
+    assert.deepEqual(await load('Chinese-English', undefined), ['zho', 'Chinese-English'], 'the VPS setting');
+    assert.deepEqual(await load('中英双语', undefined), ['zho', '中英双语']);
+    assert.deepEqual(await load('zh-cn', undefined), ['zh-cn', 'Chinese-English']);
+    assert.deepEqual(await load('chi', 'Bilingual'), ['chi', 'Bilingual']);
+  } finally {
+    await load(env.lang, env.label);
+  }
+});
+
+await test('both entries carry the lang code and a label; the second says it is the alternative timing', async () => {
+  save('tt0903747:1:2', null, { alt: true });
+  const res = await ask('series', 'tt0903747:1:2');
+  assert.equal(res.subtitles.length, 2);
+  assert.equal(res.subtitles[0].lang, 'chi-test');
+  assert.equal(res.subtitles[1].lang, 'chi-test');
+  assert.equal(res.subtitles[0].label, 'Chinese-English');
+  assert.equal(res.subtitles[1].label, 'Chinese-English (alt timing)');
 });
 
 await test('an episode link writes the id with underscores and carries the file name', async () => {
@@ -97,7 +128,7 @@ await test('the wrong kind of id for the type, and unreadable ids, get nothing',
   assert.deepEqual((await ask('series', 'tt0412142:x:y')).subtitles, []);
 });
 
-await test('a search still running at answer time is listed anyway, with a second entry and a short cache time', async () => {
+await test('a search still running at answer time is listed anyway, with a second entry, and must not be kept', async () => {
   const { config } = await import('../src/config.js');
   const realFetch = globalThis.fetch;
   config.opensubtitles.apiKey = 'test';
@@ -110,7 +141,8 @@ await test('a search still running at answer time is listed anyway, with a secon
     assert.equal(res.subtitles.length, 2, 'main entry and the alternative-timing entry');
     assert.ok(res.subtitles[0].url.endsWith(`/${SUB_FILE_NAME}`));
     assert.ok(res.subtitles[1].url.endsWith(`/${ALT_FILE_NAME}`));
-    assert.equal(res.cacheMaxAge, 60, 'asked again soon');
+    assert.equal(res.noStore, true, 'not kept, so the next request sees the finished list');
+    assert.equal(res.cacheMaxAge, undefined);
   } finally {
     globalThis.fetch = realFetch;
     config.opensubtitles.apiKey = '';
@@ -134,12 +166,38 @@ await test('over HTTP: manifest, cache header, CORS and file names with "&" in t
     save('tt0412142:1:6', name);
     const r = await fetch(`${base}/subtitles/series/tt0412142:1:6/filename=${encodeURIComponent(name)}&videoSize=9.json`);
     assert.equal(r.status, 200);
-    assert.equal(r.headers.get('cache-control'), `max-age=${7 * 24 * 3600}, public`);
+    assert.equal(r.headers.get('cache-control'), `max-age=${6 * 3600}, public`);
     const body = await r.json();
     assert.ok(body.subtitles[0].url.includes(`/${Buffer.from(name).toString('base64url')}/`), 'the whole file name reached the handler');
     assert.equal((await fetch(`${base}/subtitles/series/tt0412142%3A1%3A6.json`)).status, 200, 'an encoded id');
     assert.equal((await fetch(`${base}/stream/movie/tt0111161.json`)).status, 404, 'no other resources');
     assert.equal((await fetch(`${base}/subtitles/movie/%E0%A4%A.json`)).status, 400, 'a broken %-sequence');
+    // tt0000777's search hangs (previous test), so its list is answered as pending
+    const p = await fetch(`${base}/subtitles/movie/tt0000777.json`);
+    assert.equal(p.headers.get('cache-control'), 'no-store', 'a pending list');
+    assert.equal((await p.json()).noStore, undefined, 'noStore is not sent to the player');
+  } finally {
+    srv.close();
+  }
+});
+
+await test('the subtitle file: a finished one may be kept an hour, a placeholder not at all', async () => {
+  const { config } = await import('../src/config.js');
+  config.subWaitMs = 200;
+  const { app } = await import('../bin/server.js');
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    save('tt0111161', null);
+    const done = await fetch(`${base}/sub/tt0111161/_/${SUB_FILE_NAME}`);
+    assert.equal(done.status, 200);
+    assert.match(await done.text(), /Hi/);
+    assert.equal(done.headers.get('cache-control'), 'max-age=3600');
+    // tt0000777's search still hangs: the "being prepared" placeholder
+    const pending = await fetch(`${base}/sub/tt0000777/_/${SUB_FILE_NAME}`);
+    assert.equal(pending.status, 200);
+    assert.match(await pending.text(), /being prepared/);
+    assert.equal(pending.headers.get('cache-control'), 'no-store');
   } finally {
     srv.close();
   }

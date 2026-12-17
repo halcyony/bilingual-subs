@@ -8,7 +8,8 @@ import express from 'express';
 //   GET /<resource>/<type>/<id>.json
 //   GET /<resource>/<type>/<id>/<extra>.json   extra = "filename=...&videoSize=..."
 // Every answer allows any origin (players fetch from web pages too), and a
-// handler's cacheMaxAge becomes "Cache-Control: max-age=N, public".
+// handler's cacheMaxAge becomes "Cache-Control: max-age=N, public", and
+// noStore: true becomes "Cache-Control: no-store" (noStore is not sent on).
 const RESOURCE = /^\/([^/]+)\/([^/]+)\/([^/]+?)(?:\/([^/]+))?\.json$/;
 
 export function addonRouter(addon) {
@@ -49,8 +50,10 @@ export function addonRouter(addon) {
     ]
       .filter(([k]) => Number.isInteger(resp[k]))
       .map(([k, name]) => `${name}=${resp[k]}`);
-    if (cache.length) res.set('Cache-Control', `${cache.join(', ')}, public`);
-    res.type('application/json; charset=utf-8').send(JSON.stringify(resp));
+    if (resp.noStore) res.set('Cache-Control', 'no-store');
+    else if (cache.length) res.set('Cache-Control', `${cache.join(', ')}, public`);
+    const { noStore, ...body } = resp;
+    res.type('application/json; charset=utf-8').send(JSON.stringify(body));
   });
   return router;
 }

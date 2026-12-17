@@ -3,6 +3,7 @@ import os from 'node:os';
 import { readFile, appendFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
@@ -87,7 +88,8 @@ const serveSub = async (req, res) => {
   // ".../Chinese-English.alt.zh.srt" is the alternative-timing copy; fall back
   // to the main file if there isn't one.
   const wantsAlt = String(req.params.name || '').includes('.alt');
-  if (result?.ok) return res.send(await readFile(wantsAlt && result.altFile ? result.altFile : result.file));
+  // A finished file may be kept for an hour; it can still be rebuilt later.
+  if (result?.ok) return res.set('Cache-Control', 'max-age=3600').send(await readFile(wantsAlt && result.altFile ? result.altFile : result.file));
   res.set('Cache-Control', 'no-store');
   if (!result) log(`  placeholder for ${imdbId}: search still running`);
   res.send(result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
@@ -101,27 +103,34 @@ routes.use(addonRouter(buildAddon(log)));
 app.use(prefix || '/', routes);
 app.use((req, res) => res.status(404).end());
 
-const server = app.listen(config.port, config.host, () => {
-  const lan = config.host === '127.0.0.1' ? [] : Object.values(os.networkInterfaces())
-    .flat()
-    .filter((i) => i && i.family === 'IPv4' && !i.internal)
-    .map((i) => i.address);
-  log(`${manifest.name} v${manifest.version} running`);
-  log(`  aligner: ${findAlass() || 'built-in (alass not found)'}`);
-  if (config.publicUrl) log(`  public:        ${config.publicUrl}${token ? '/<ADDON_TOKEN>' : ''}/manifest.json`);
-  log(`  this machine:  http://127.0.0.1:${config.port}${token ? '/<ADDON_TOKEN>' : ''}/manifest.json`);
-  for (const ip of lan) log(`  local network: http://${ip}:${config.port}${token ? '/<ADDON_TOKEN>' : ''}/manifest.json`);
+// Imported (by test/addon.js) it only builds the app; run directly it serves.
+export { app };
+const runDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (runDirectly) start();
 
-  // Fetch the anime id list now, not inside the first anime request.
-  preloadAnimeList(log);
-  startHousekeeping(log);
-});
+function start() {
+  const server = app.listen(config.port, config.host, () => {
+    const lan = config.host === '127.0.0.1' ? [] : Object.values(os.networkInterfaces())
+      .flat()
+      .filter((i) => i && i.family === 'IPv4' && !i.internal)
+      .map((i) => i.address);
+    log(`${manifest.name} v${manifest.version} running`);
+    log(`  aligner: ${findAlass() || 'built-in (alass not found)'}`);
+    if (config.publicUrl) log(`  public:        ${config.publicUrl}${token ? '/<ADDON_TOKEN>' : ''}/manifest.json`);
+    log(`  this machine:  http://127.0.0.1:${config.port}${token ? '/<ADDON_TOKEN>' : ''}/manifest.json`);
+    for (const ip of lan) log(`  local network: http://${ip}:${config.port}${token ? '/<ADDON_TOKEN>' : ''}/manifest.json`);
 
-// As PID 1 in a container Node ignores SIGTERM unless it is handled, which
-// makes `docker stop` wait out its 10 s grace period.
-for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.on(signal, () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+    // Fetch the anime id list now, not inside the first anime request.
+    preloadAnimeList(log);
+    startHousekeeping(log);
   });
+
+  // As PID 1 in a container Node ignores SIGTERM unless it is handled, which
+  // makes `docker stop` wait out its 10 s grace period.
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.on(signal, () => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref();
+    });
+  }
 }

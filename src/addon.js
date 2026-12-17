@@ -81,20 +81,19 @@ export function buildAddon(log = console.log) {
       ready = Boolean(done?.ok);
       hasAlt = Boolean(done?.altFile);
     }
-    const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang }];
-    // Second entry: the same subtitle in the other timing group's timing. Nuvio
-    // labels both the same, so it's simply the second one listed. Nuvio only
+    const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: config.subtitleLabel }];
+    // Second entry: the same subtitle in the other timing group's timing,
+    // labelled "... (alt timing)" where the player shows labels. Nuvio only
     // asks once per playback, so while the search is still running the entry
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
-    if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang });
-    log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" url=${entries[0].url}`);
-    return {
-      subtitles: entries,
-      // A finished search is final; while it runs, ask again soon so the
-      // alternative-timing entry can appear once it's known.
-      cacheMaxAge: ready ? 7 * 24 * 3600 : 60,
-    };
+    if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (alt timing)` });
+    log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" label="${config.subtitleLabel}" url=${entries[0].url}`);
+    // A finished list may be kept for 6 hours (players such as Nuvio's
+    // Android app cache answers on disk). While the search runs the list must
+    // not be kept at all, so the next request can show the alternative-timing
+    // entry or drop it.
+    return ready ? { subtitles: entries, cacheMaxAge: 6 * 3600 } : { subtitles: entries, noStore: true };
   };
   return {
     manifest,

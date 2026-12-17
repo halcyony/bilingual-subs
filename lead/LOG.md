@@ -43,3 +43,5 @@
 - 2026-12-18 · builder-5 · v0.9-M7 · DONE df5f631; real run: Kitchen Nightmares S09E01 "freddys steak house" not found in season 9 -> no subtitle. Lead merged into main d5fb4fd (NOTES.md v0.9 heading conflict with M5 resolved by keeping both)
 - 2026-12-18 · builder-9 · v0.9-M6 · DONE 6bbf039 (stats file in logs/; Stremio UA pattern unverified); lead merged b88cfe5; npm test exit 0
 - 2026-12-18 · owner · v0.9 · "just do whatever you need to or suggest a new solution. i just want a seamless subtitle experience"; reported Chinese lines drifting ahead of the English partway through Kitchen Nightmares S09E01. Lead wrote M8 (Chinese drift) and M9 (find untitled episodes by dialogue)
+- 2026-12-18 · lead · v0.9-M8 · dispatched builder-10 (local_1f53a30a, builder/v0.9-M8) · base 62e48f5
+- 2026-12-18 · lead · v0.9-M9 · dispatched builder-11 (local_40b869b6, builder/v0.9-M9) · base 62e48f5

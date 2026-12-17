@@ -21,3 +21,6 @@
 - 2026-12-17 · builder-4 · v0.8-M4 · DONE a61e559; provider zhsubtitle via ZHSUB_URL, files fetched by relative path on the Docker network; extra setting ZHSUB_TIMEOUT_MS (20 s) accepted by lead
 - 2026-12-17 · lead · v0.8-M4 · merged into main b76e031; npm test exit 0. All of v0.8 merged; push and redeploy wait for owner go-ahead
 - 2026-12-17 · lead · v0.9 · proposed 11 milestones (v0.9 M1-M6, v0.10 M7-M11) to owner; waiting on which to brief
+- 2026-12-17 · lead · v0.8 · deployed: pushed main 778d56c, GitHub Actions "Build image" run 23 succeeded; Dockhand: added ZHSUB_URL=http://stremio-zhsubtitle:7000 to bilingual-subs, Redeploy with Pull images; container healthy (startup line still says v0.7.0: package.json version not bumped)
+- 2026-12-17 · lead · v0.8 · server checks: Inception list now lang zho + label, pending list no-store; zhsubtitle manifest reachable from container. 18 Again S01E03 run 1: zhsubtitle found 3 Chinese, 2 SubHD 404 upstream, Zimuku timed out on first download -> machine-translated from opensubtitles:6746358 (~2 cents). Run 2 (Zimuku now cached by the add-on, 65 ms): merged zhsubtitle:zimuku_150457_3 + opensubtitles:6746358 (875 cues)
+- 2026-12-17 · lead · v0.8 · follow-up found: zhsubtitle file downloads use the shared timeout, so a first (uncached) Zimuku download times out; ZHSUB_TIMEOUT_MS should cover downloads too

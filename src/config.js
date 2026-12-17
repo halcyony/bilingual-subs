@@ -11,7 +11,10 @@ const BUNDLED_ALASS = path.join(ROOT, 'tools', 'alass', process.platform === 'wi
 // Where cache/, results/ and logs/ live (a mounted volume in Docker).
 const DATA_DIR = process.env.DATA_DIR || ROOT;
 
-const int = (v, d) => (v === undefined || v === '' ? d : Number.parseInt(v, 10));
+// "zho", "chi", "zh-cn": a language code. Anything else in SUBTITLE_LANG is a label.
+const SUBTITLE_LANG_IS_CODE = /^[a-z]{2,3}(-[a-z0-9]+)?$/i.test(process.env.SUBTITLE_LANG || '');
+
+const int = (v, d) =>(v === undefined || v === '' ? d : Number.parseInt(v, 10));
 
 export const config = {
   userAgent: process.env.USER_AGENT || `stremio-bilingual-subs v${VERSION}`,
@@ -85,9 +88,14 @@ export const config = {
   // Optional secret path segment: when set, the add-on only answers under
   // /<token>/..., so a guessed domain alone can't use your API quotas.
   addonToken: (process.env.ADDON_TOKEN || '').replace(/^\/+|\/+$/g, ''),
-  // Language code Stremio files the subtitle under. 'chi' shows as "Chinese";
-  // a non-ISO value (e.g. "中英双语") is shown as-is.
-  subtitleLang: process.env.SUBTITLE_LANG || 'chi',
+  // Language code of the entries. 'zho' is Chinese to Stremio and to Nuvio's
+  // language matching (which does not recognise "Chinese-English").
+  subtitleLang: SUBTITLE_LANG_IS_CODE ? process.env.SUBTITLE_LANG : 'zho',
+  // Title players show for the entry (Nuvio reads `label`); the alternative-
+  // timing entry adds " (alt timing)". An older SUBTITLE_LANG that is not a
+  // language code (e.g. "Chinese-English") is taken as the label.
+  subtitleLabel: process.env.SUBTITLE_LABEL
+    || (process.env.SUBTITLE_LANG && !SUBTITLE_LANG_IS_CODE ? process.env.SUBTITLE_LANG : 'Chinese-English'),
   // How long the add-on waits for a fresh search before answering Stremio.
   // Kept short: Nuvio drops answers that arrive late, so the entry is listed
   // right away and the file link serves a placeholder until the search is done.

@@ -92,13 +92,23 @@ How it behaves:
 * A Chinese file is dropped when its timing can't be matched to the English
   subtitle, and a bilingual file when its English lines aren't this title's.
   Searches by name bring in files for other titles; these two checks catch them.
-* The subtitle is listed as Chinese (`chi`). Set `SUBTITLE_LANG=中英双语` to
-  list it under its own name.
+* Each entry has a language code and a label. The code is `zho` (Chinese to
+  Stremio and to Nuvio's language matching); set `SUBTITLE_LANG` to another
+  code (`chi`, `zh-cn`) to change it. The label, the title Nuvio shows, is
+  `Chinese-English`, and `Chinese-English (alt timing)` on the
+  alternative-timing entry; set `SUBTITLE_LABEL` to change it. A
+  `SUBTITLE_LANG` that is not a language code (an older setting such as
+  `Chinese-English`) is used as the label, and the code stays `zho`.
+* How long a player may keep an answer: a finished list 6 hours; a list
+  answered while the search is still running not at all (`no-store`); an
+  empty answer until the next retry (1 to 60 minutes); a finished subtitle
+  file 1 hour; the "being prepared" placeholder not at all. Nuvio's Android
+  app keeps answers on disk for as long as this allows.
 * A site that can't be reached is given 6 s. After two failures in a row it
   is skipped for 15 minutes.
 
 Settings in `.env`: `PORT` (7000), `HOST` (`0.0.0.0`, or `127.0.0.1` for
-this PC only), `SUBTITLE_LANG`, `ANSWER_WAIT_MS`.
+this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`.
 
 Movies and TV series are both supported. For an episode, OpenSubtitles and
 SubDL are searched by the show's IMDb id plus the season and episode numbers,
@@ -155,7 +165,6 @@ This setup follows the RedHair self-hosting guide, where apps join the
    username in lowercase.
 2. **Environment panel (right):** add the contents of `.env.example` with your
    keys filled in. Also add:
-   * `SUBTITLE_LANG=Chinese-English`
    * `PUBLIC_URL=https://subs.<your domain>`
    * `ADDON_TOKEN=`, set to a long random string, e.g. from `openssl rand -hex 24`
    * `TZ=Asia/Singapore`, or your own time zone

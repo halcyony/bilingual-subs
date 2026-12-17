@@ -589,4 +589,73 @@ osChinese = true;
 withSubdl = true;
 assrtMode = 'ok';
 
+console.log('\n### Scenario 27: translate: false never calls a translator, it reports what it would translate');
+osChinese = false;
+withSubdl = false;
+assrtMode = 'none';
+calls.deeplTranslate = 0;
+calls.claude = 0;
+announced = 0;
+r = await run({ imdbId: 'tt0111161', release, log: quiet, translate: false, onTranslate: () => announced++ });
+assert.equal(r.mode, 'would-translate');
+assert.equal(r.reference.provider, 'opensubtitles', 'the English reference it would translate');
+assert.equal(r.srt, null);
+assert.equal(calls.deeplTranslate + calls.claude, 0, 'no translator called');
+assert.equal(announced, 0, 'no translation announced');
+osChinese = true;
+withSubdl = true;
+assrtMode = 'ok';
+
+console.log('\n### Scenario 28: cacheOnly: true never downloads; files not in the cache are "not cached"');
+{
+  const realFetch = globalThis.fetch;
+  let downloads = 0;
+  globalThis.fetch = (url, opts) => {
+    const u = new URL(url);
+    if (u.host.startsWith('dl.') || u.pathname.endsWith('/download') || u.pathname.endsWith('/detail')) downloads++;
+    return realFetch(url, opts);
+  };
+  config.cacheDir = mkdtempSync(path.join(tmpdir(), 'bisubs-cache-'));
+  try {
+    out = [];
+    await assert.rejects(run({ imdbId: 'tt0111161', release, log: (l) => out.push(l), translate: false, cacheOnly: true }), { code: 'NO_SUBTITLES' });
+    assert.equal(downloads, 0, 'nothing downloaded with an empty cache');
+    assert.match(out.join('\n'), /download failed \S+: not cached/);
+    const filled = await run({ imdbId: 'tt0111161', release, log: quiet });
+    assert.ok(downloads > 0, 'a normal run downloads (and fills the cache)');
+    downloads = 0;
+    r = await run({ imdbId: 'tt0111161', release, log: quiet, cacheOnly: true });
+    assert.equal(downloads, 0, 'served from the cache only');
+    assert.equal(r.chosen.id, filled.chosen.id, 'same choice from cached files');
+    assert.equal(r.mode, filled.mode);
+  } finally {
+    globalThis.fetch = realFetch;
+    config.cacheDir = '';
+  }
+}
+
+console.log('\n### Scenario 29: compare-titles --compare exits 1 on a changed choice, 0 on an identical one');
+{
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const tool = fileURLToPath(new URL('../bin/compare-titles.js', import.meta.url));
+  const dir = mkdtempSync(path.join(tmpdir(), 'bisubs-regress-'));
+  const title = (chosen) => ({ id: 'tt0111161', mode: 'merged', chosen, reference: 'opensubtitles:1', cues: 300, altShiftMs: null, sources: { answered: { opensubtitles: 2 }, failed: {} } });
+  const write = (name, titles) => {
+    const f = path.join(dir, name);
+    writeFileSync(f, JSON.stringify({ date: '2026-12-18T00:00:00.000Z', titles }));
+    return f;
+  };
+  const oldF = write('old.json', [title('subdl:7#a.chs.srt'), { id: 'tt0412142:1:6', mode: 'none', chosen: null, reference: null, cues: null, altShiftMs: null }]);
+  const sameF = write('same.json', [title('subdl:7#a.chs.srt'), { id: 'tt0412142:1:6', mode: 'none', chosen: null, reference: null, cues: null, altShiftMs: null, sources: { answered: {}, failed: { assrt: 'down' } } }]);
+  const changedF = write('changed.json', [title('assrt:99'), { id: 'tt0412142:1:6', mode: 'none', chosen: null, reference: null, cues: null, altShiftMs: null }]);
+  const cmp = (against) => spawnSync(process.execPath, [tool, '--compare', oldF, '--against', against], { encoding: 'utf8' });
+  const same = cmp(sameF);
+  assert.equal(same.status, 0, `identical choices (only sources differ): ${same.stdout}${same.stderr}`);
+  const changed = cmp(changedF);
+  assert.equal(changed.status, 1, `changed choice: ${changed.stdout}${changed.stderr}`);
+  assert.match(changed.stdout, /tt0111161:\n {2}chosen: "subdl:7#a\.chs\.srt" -> "assrt:99"/);
+  assert.ok(!changed.stdout.includes('tt0412142'), 'only the titles that differ are printed');
+}
+
 console.log('\npipeline mock: all assertions passed');

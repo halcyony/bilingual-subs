@@ -338,5 +338,87 @@ await test('check-deploy: passes against a good server, names the failing check,
   }
 });
 
+// Per-app counts of list answers (src/stats.js). Earlier tests counted too, so
+// these compare before and after.
+const STREMIO_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) StremioShell/4.4.168 Chrome/120.0 Safari/537.36';
+const askAs = (userAgent, type, id) =>
+  requestContext.run({ baseUrl: 'https://subs.example.test/tok', userAgent }, () => addon.get('subtitles', type, id, {}));
+
+await test('each list answer is counted under its app (by user agent) and its outcome', async () => {
+  const { currentStats, flushStats, appOf } = await import('../src/stats.js');
+  assert.equal(appOf('Nuvio/1.1.1'), 'nuvio-android');
+  assert.equal(appOf('okhttp/5.3.2'), 'nuvio-android');
+  assert.equal(appOf('ktor-client'), 'nuvio-ios-or-old');
+  assert.equal(appOf('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'desktop');
+  assert.equal(appOf(STREMIO_UA), 'stremio', 'Stremio before the Windows check');
+  assert.equal(appOf('curl/8.0'), 'other');
+  assert.equal(appOf(''), 'other');
+
+  save('tt0111161', null);
+  save('tt0000001', null, { fail: 6 * 3600 * 1000 });
+  const before = (await currentStats()).counts;
+  // tt0111161 is saved (ready), tt0000001 a remembered failure (empty),
+  // tt0000777's search still hangs from an earlier test (pending).
+  await askAs('okhttp/4.12.0', 'movie', 'tt0111161');
+  await askAs('Nuvio/1.1.1', 'movie', 'tt0000777');
+  await askAs('ktor-client', 'movie', 'tt0000001');
+  await askAs('ktor-client', 'movie', 'tt0000001');
+  await askAs('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'movie', 'tt0111161');
+  await askAs(STREMIO_UA, 'movie', 'tt0000777');
+  await askAs('curl/8.0', 'movie', 'tt0000001');
+  // answers that are not a list for the title are not counted
+  await askAs('okhttp/4.12.0', 'movie', 'tt-nope');
+  await askAs('okhttp/4.12.0', 'series', 'tt0111161');
+  await flushStats();
+  const after = (await currentStats()).counts;
+  const delta = Object.fromEntries(Object.keys(after).map((a) => [a, Object.fromEntries(Object.keys(after[a]).map((o) => [o, after[a][o] - before[a][o]]))]));
+  assert.deepEqual(delta, {
+    'nuvio-android': { ready: 1, pending: 1, empty: 0 },
+    'nuvio-ios-or-old': { ready: 0, pending: 0, empty: 2 },
+    desktop: { ready: 1, pending: 0, empty: 0 },
+    stremio: { ready: 0, pending: 1, empty: 0 },
+    other: { ready: 0, pending: 0, empty: 1 },
+  });
+});
+
+await test('the counts survive a restart (logs/stats.json)', async () => {
+  const { currentStats, flushStats } = await import('../src/stats.js');
+  await flushStats();
+  const now = await currentStats();
+  assert.ok(now.counts['nuvio-ios-or-old'].empty >= 2);
+  // a fresh copy of the module, as after a restart, reads the file
+  const restarted = await import(`../src/stats.js?restart=${Math.random()}`);
+  assert.deepEqual(await restarted.currentStats(), now);
+});
+
+await test('once a day the housekeeping pass logs one line per app with the counts, then starts a new day', async () => {
+  const { currentStats, flushStats } = await import('../src/stats.js');
+  const { housekeeping } = await import('../src/housekeeping.js');
+  const lines = [];
+  const log = (l) => lines.push(l);
+  await housekeeping(log);
+  assert.deepEqual(lines.filter((l) => l.startsWith('stats')), [], 'not before the day is over');
+
+  const day = await currentStats();
+  const expected = Object.entries(day.counts).map(([a, c]) => `stats 24h ${a}: ${c.ready} ready, ${c.pending} pending, ${c.empty} empty`);
+  assert.equal(expected[0], `stats 24h nuvio-android: ${day.counts['nuvio-android'].ready} ready, ${day.counts['nuvio-android'].pending} pending, 0 empty`);
+  assert.ok(expected.includes(`stats 24h other: ${day.counts.other.ready} ready, ${day.counts.other.pending} pending, ${day.counts.other.empty} empty`));
+  assert.equal(expected.length, 5);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 24 * 3600 * 1000 + 1000;
+  try {
+    await housekeeping(log);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.deepEqual(lines.filter((l) => l.startsWith('stats')), expected);
+  await flushStats();
+  const next = await currentStats();
+  assert.ok(next.since > day.since, 'a new day started');
+  for (const c of Object.values(next.counts)) assert.deepEqual(c, { ready: 0, pending: 0, empty: 0 });
+  const restarted = await import(`../src/stats.js?again=${Math.random()}`);
+  assert.deepEqual(await restarted.currentStats(), next, 'the new day is on disk');
+});
+
 console.log(`\n${passed} passed`);
 process.exit(0);

@@ -114,6 +114,20 @@ How it behaves:
   app keeps answers on disk for as long as this allows.
 * A site that can't be reached is given 6 s. After two failures in a row it
   is skipped for 15 minutes.
+* Once a day the log has one line per app, e.g.
+  `stats 24h nuvio-android: 41 ready, 6 pending, 2 empty`: how the subtitle
+  lists asked for in the last 24 hours were answered. `ready`: the finished
+  subtitle; `pending`: listed while the search still ran, so the player got
+  the "being prepared" placeholder; `empty`: a remembered failure. The app
+  comes from the user agent: `nuvio-android` (`Nuvio/`, `okhttp/`),
+  `nuvio-ios-or-old` (`ktor-client`), `stremio` (any user agent naming
+  Stremio; not yet checked against a real one), `desktop`
+  (`Mozilla/5.0 (Windows`, Nuvio's desktop app), `other`. Requests with an
+  unreadable id or the wrong type are not counted. The counts are kept in
+  `logs/stats.json` (counts only, no titles or addresses), so a restart keeps
+  the day. The line comes with the housekeeping pass (every 6 hours), so
+  between 24 and 30 hours after the day started; after a long stop the
+  "24h" covers the time the server was down too.
 
 Settings in `.env`: `PORT` (7000), `HOST` (`0.0.0.0`, or `127.0.0.1` for
 this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`,
@@ -347,7 +361,8 @@ src/merge.js             two-line merge
 src/translate.js         DeepL / Claude translation when no Chinese exists
 src/episode.js           episode ids, episode matching in file names
 src/anime.js             Kitsu/MAL id → IMDb show + season
-src/housekeeping.js      prunes old downloads and results, rotates the log
+src/housekeeping.js      prunes old downloads and results, rotates the log, logs the daily stats
+src/stats.js             per-app counts of ready / placeholder / empty lists
 tools/alass/             local alass-cli.exe (not in git; see "alass")
 .github/workflows/        image build for GHCR
 ```

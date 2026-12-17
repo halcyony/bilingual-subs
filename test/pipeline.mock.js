@@ -94,7 +94,9 @@ const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslat
 let zhsubMode = 'ok'; // 'ok' | 'down' | 'slow'
 // OpenSubtitles' episode titles by number (feature_details), or null for none.
 let osTitles = null;
-const osCalls = { season: 0, episodes: [] };
+let osSeasonPages = null; // [[episode numbers on page 1], [page 2], ...]
+let osDialogue = null; // { episode: English lines }: that episode's own English file
+const osCalls = { season: 0, episodes: [], dialogue: [] };
 const toZh = (line) => zhS[en.indexOf(line)] ?? `译${line}`;
 
 const json = (o, init = {}) => new Response(JSON.stringify(o), { ...init, headers: { 'content-type': 'application/json' } });
@@ -105,15 +107,22 @@ globalThis.fetch = async (url, opts = {}) => {
     const epParam = u.searchParams.get('episode_number');
     const feature = (n) => (osTitles ? { feature_details: { parent_title: 'House', season_number: 1, episode_number: n, title: osTitles[n] ?? '' } } : {});
     if (u.searchParams.get('type') === 'episode' && epParam == null) {
-      // A whole-season search: one English result per episode.
+      // A whole-season search: one English result per episode, on the pages
+      // osSeasonPages lists (one page of every title when it is null).
       osCalls.season++;
-      return json({ data: Object.keys(osTitles || {}).map((n) => ({ attributes: { subtitle_id: `s${n}`, language: 'en', files: [{ file_id: 11 }], ...feature(Number(n)) } })) });
+      const pages = osSeasonPages || [Object.keys(osTitles || {}).map(Number)];
+      const page = Number(u.searchParams.get('page') || 1);
+      const data = (pages[page - 1] || []).map((n) => ({ attributes: { subtitle_id: `s${n}`, language: 'en', files: [{ file_id: 11 }], ...feature(n) } }));
+      return json({ total_pages: pages.length, page, data });
     }
     if (epParam != null) osCalls.episodes.push(Number(epParam));
     const isEn = u.searchParams.get('languages') === 'en';
     if (isEn && !osEnglish) return json({ data: [] });
     if (!isEn && !osChinese) return json({ data: [] });
-    const attrs = isEn
+    const dialogue = isEn && epParam != null && osDialogue?.[epParam];
+    const attrs = dialogue
+      ? { subtitle_id: `d${epParam}`, language: 'en', download_count: 300, release: `Show.S01E${epParam}.WEB`, files: [{ file_id: `d${epParam}`, file_name: `show.e${epParam}.en` }] }
+      : isEn
       ? { subtitle_id: '1', language: 'en', download_count: 900, release: 'The.Shawshank.Redemption.1994.1080p.BluRay.x264-SPARKS', files: [{ file_id: 11, file_name: 'shawshank.en' }] }
       : { subtitle_id: '2', language: 'zh-cn', download_count: 5000, machine_translated: true, release: 'Shawshank BluRay-SPARKS', files: [{ file_id: 22, file_name: 'shawshank.zh' }] };
     return json({ data: [{ attributes: { ...attrs, ...(epParam != null ? feature(Number(epParam)) : {}) } }] });
@@ -123,6 +132,11 @@ globalThis.fetch = async (url, opts = {}) => {
     return json({ link: `https://dl.example/os/${id}` });
   }
   if (u.host === 'dl.example') {
+    const d = u.pathname.match(/\/os\/d(\d+)$/);
+    if (d) {
+      osCalls.dialogue.push(Number(d[1]));
+      return new Response(toSrt(make(osDialogue[d[1]])));
+    }
     if (u.pathname.endsWith('/11')) return new Response(files.en);
     if (u.pathname.endsWith('/22')) return new Response(files.zhMT);
     if (u.pathname.endsWith('/97')) return new Response(files.bilingualWrong);
@@ -355,6 +369,64 @@ r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E
 assert.match(r.chosen.id, /House\.S01E05\.chs\.srt$/, r.chosen.id);
 assert.equal(osCalls.season, 0);
 osTitles = null;
+
+console.log('\n### Scenario 5c: an episode OpenSubtitles has no title for, found by its dialogue');
+const freddy = 'Kitchen.Nightmares.US.S01E01.Freddys.Steak.House.1080p.DSNP.WEB-DL.DDP5.1.H.264-RAWR';
+const dialogueLog = () => out.filter((l) => /episode title|dialogue/.test(l)).join('\n');
+// The season search has more than one page: the title is only on page 2.
+osTitles = { 1: 'Road to Super Bowl LIX', 2: 'Iberville', 3: 'Freddy\'s Steak House' };
+osSeasonPages = [[1, 2], [3]];
+out = [];
+osCalls.season = 0;
+osCalls.episodes = [];
+r = await run({ imdbId: 'tt0412142', season: 1, episode: 1, release: freddy, log: (l) => out.push(l) });
+assert.equal(osCalls.season, 2, 'both pages are read');
+assert.ok(out.includes('episode title "freddys steak house": S01E01 is "Road to Super Bowl LIX", using S01E03'), dialogueLog());
+assert.ok(osCalls.episodes.includes(3));
+// Untitled 3 and missing 4 (not in the results, below the last number seen):
+// 3's dialogue names Freddy's; "steak" is in both, so it tells nothing apart.
+osTitles = { 1: 'Road to Super Bowl LIX', 2: 'Iberville', 3: '', 5: 'Verdict' };
+osSeasonPages = null;
+const withFreddy = [...en, 'Welcome to Freddy\'s Steak House.', 'Freddy, the steak is raw!'];
+const withoutFreddy = [...en, 'This steak is raw.'];
+osDialogue = { 3: withFreddy, 4: withoutFreddy };
+out = [];
+osCalls.episodes = [];
+osCalls.dialogue = [];
+r = await run({ imdbId: 'tt0412142', season: 1, episode: 1, release: freddy, log: (l) => out.push(l), onTranslate: () => assert.fail('no translation') });
+assert.ok(out.includes('episode title "freddys steak house": found by dialogue in S01E03'), dialogueLog());
+assert.deepEqual(osCalls.dialogue.slice(0, 2).sort(), [3, 4], 'one English file each for 3 and 4');
+assert.ok(osCalls.episodes.includes(3) && osCalls.episodes.includes(4));
+assert.ok(r.srt.includes('Hello, let us go.'));
+// Two episodes name Freddy's alike: no subtitle, and no translation.
+osDialogue = { 3: withFreddy, 4: withFreddy };
+osChinese = false;
+withSubdl = false;
+out = [];
+osCalls.dialogue = [];
+const deeplBefore2 = calls.deeplTranslate;
+await assert.rejects(
+  run({ imdbId: 'tt0412142', season: 1, episode: 1, release: freddy, log: (l) => out.push(l), onTranslate: () => assert.fail('no translation') }),
+  (e) => e.code === 'NO_SUBTITLES',
+);
+assert.deepEqual([...osCalls.dialogue].sort(), [3, 4], 'both were checked');
+assert.ok(out.includes('episode title "freddys steak house" not found in season 1'), dialogueLog());
+assert.equal(calls.deeplTranslate, deeplBefore2, 'the translator is not called');
+// Many untitled episodes: at most 3 downloads, nearest to the number asked for.
+osTitles = { 1: 'Road to Super Bowl LIX', 2: '', 3: '', 4: '', 5: '', 6: '', 7: '' };
+osDialogue = Object.fromEntries([2, 3, 4, 5, 6, 7].map((n) => [n, withoutFreddy]));
+out = [];
+osCalls.dialogue = [];
+await assert.rejects(
+  run({ imdbId: 'tt0412142', season: 1, episode: 1, release: freddy, log: (l) => out.push(l), onTranslate: () => assert.fail('no translation') }),
+  (e) => e.code === 'NO_SUBTITLES',
+);
+assert.deepEqual([...osCalls.dialogue].sort(), [2, 3, 4], dialogueLog());
+assert.equal(calls.deeplTranslate, deeplBefore2, 'the translator is not called');
+osChinese = true;
+withSubdl = true;
+osTitles = null;
+osDialogue = null;
 cfg.translate.deeplKey = deeplKey;
 
 console.log('\n### Scenario 6: assrt hits named for another title are not downloaded');

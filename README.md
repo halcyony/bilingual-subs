@@ -261,10 +261,17 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      its number (`Kitchen.Nightmares.US.S09E01.Freddys.Steak.House.1080p...`),
      and a streaming service may number a season differently from
      OpenSubtitles. When OpenSubtitles' title for the number asked for is known
-     and is another episode, the whole season is searched once on
-     OpenSubtitles for the title. Found: every provider is searched again with
-     that episode number. Not found: no subtitle at all (no machine
-     translation either), as anything found would be another episode's.
+     and is another episode, the whole season is searched on OpenSubtitles
+     for the title (every page of results, up to 5). Found: every provider is
+     searched again with that episode number. Not found under any title: the
+     season's untitled numbers (no title, or not in the results), nearest
+     first, are checked by their dialogue: one English subtitle each (other
+     sites before OpenSubtitles, at most 3 downloads, never translated) is
+     searched for the title's distinctive words (no show name, common words
+     or numbers; "Freddy's Steak House" -> freddy, steak, house). One episode
+     clearly ahead (rule in NOTES.md, v0.9-M9) is used like a titled match.
+     Otherwise: no subtitle at all (no machine translation either), as
+     anything found would be another episode's.
      Titles are compared in lower case without punctuation, ignoring the
      show's name and "the", "a", "part"; they match when every word of the
      shorter is in the longer. When the name has no title, or OpenSubtitles

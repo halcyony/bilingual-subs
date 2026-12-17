@@ -104,17 +104,26 @@ function episodeInfo(a) {
   };
 }
 
-// The episode titles OpenSubtitles knows for one season, from a single search
+// The episode titles OpenSubtitles knows for one season, from a search
 // without an episode number: [{ episode, title, showTitle }], one entry per
-// episode number seen (the first title met for it).
+// episode number seen (the first title met for it). Results come in
+// download-count order, so an episode with few subtitles may only be on a
+// later page: every page is read, up to SEASON_PAGES.
+export const SEASON_PAGES = 5;
 export async function seasonEpisodeTitles({ imdbId, season }, log) {
   if (!config.opensubtitles.apiKey) return [];
   await ensureLogin(log);
   const numericId = String(Number.parseInt(imdbId.replace(/^tt/, ''), 10));
-  const qs = new URLSearchParams({ order_by: 'download_count', parent_imdb_id: numericId, season_number: String(season), type: 'episode' });
-  const res = await getJson(`${config.opensubtitles.baseUrl}/subtitles?${qs}`, { headers: headers() });
+  const items = [];
+  for (let page = 1, pages = 1; page <= Math.min(pages, SEASON_PAGES); page++) {
+    // Alphabetical params; page 1 is asked for without one, as before.
+    const params = { order_by: 'download_count', ...(page > 1 ? { page: String(page) } : {}), parent_imdb_id: numericId, season_number: String(season), type: 'episode' };
+    const res = await getJson(`${config.opensubtitles.baseUrl}/subtitles?${new URLSearchParams(params)}`, { headers: headers() });
+    items.push(...(res.data || []));
+    pages = Number(res.total_pages) || 1;
+  }
   const byEpisode = new Map();
-  for (const item of res.data || []) {
+  for (const item of items) {
     const info = episodeInfo(item.attributes || {});
     if (info.episodeNumber == null || (info.seasonNumber != null && info.seasonNumber !== season)) continue;
     const known = byEpisode.get(info.episodeNumber);

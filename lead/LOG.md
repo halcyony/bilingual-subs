@@ -37,3 +37,4 @@
 - 2026-12-18 · lead · v0.9-M5 · with ALASS_PATH set: worktree npm test exit 0; new test fails with the old release.js (checked); merged into main 0e8e723; npm test exit 0
 - 2026-12-18 · lead · v0.9-M7, M2 · asked builder-5 and builder-6 to resume
 - 2026-12-18 · builder-6 · v0.9-M2 · DONE 7402307; lead merged into main 164ea8c; npm test exit 0. Checker not yet run on the server (next deploy)
+- 2026-12-18 · owner · v0.9 · pre-approved everything the lead suggests for tonight (owner going to bed). Lead plan: start M1 and M6 now; merge and test each; deploy M7 with the others and check Kitchen Nightmares S09E01 on the server; M3 and M4 wait for the owner's morning message (the app only starts sessions on the owner's own words)

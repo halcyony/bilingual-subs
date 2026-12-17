@@ -267,5 +267,76 @@ await test('the subtitle file: a finished one may be kept an hour, a placeholder
   }
 });
 
+await test('check-deploy: passes against a good server, names the failing check, never prints the token', async () => {
+  const { config, VERSION, ROOT } = await import('../src/config.js');
+  const { checkDeploy } = await import('../bin/check-deploy.js');
+  const { toSrt } = await import('../src/subtitle.js');
+  const { app } = await import('../bin/server.js');
+  const express = (await import('express')).default;
+  const { promisify } = await import('node:util');
+  const { execFile } = await import('node:child_process');
+  config.subWaitMs = 200;
+  // A finished bilingual file for the checker's title.
+  const id = 'tt1375666';
+  save(id, null);
+  const key = jobKey(parseVideoId(id), null);
+  writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.srt`), toSrt([
+    { start: 1000, end: 2000, text: '你好，我们走吧。\nHello, let us go.' },
+    { start: 3000, end: 4000, text: '他说他会回来的。\nHe said he would come back.' },
+  ]));
+  const listen = (a) => new Promise((r) => { const s = a.listen(0, '127.0.0.1', () => r(s)); });
+  // The real server, and one whose list answers with the wrong cache header.
+  const bad = express();
+  bad.use((req, res, next) => {
+    if (req.path.startsWith('/subtitles/')) {
+      const set = res.setHeader.bind(res);
+      res.setHeader = (k, v) => set(k, k.toLowerCase() === 'cache-control' ? 'max-age=60' : v);
+    }
+    next();
+  });
+  bad.use(app);
+  // The real app behind a token, to see that the token is never printed.
+  const tokened = express();
+  tokened.use('/sekrit-token-123', app);
+  const servers = await Promise.all([app, bad, tokened].map(listen));
+  const [good, wrongCache, withToken] = servers.map((s) => `http://127.0.0.1:${s.address().port}`);
+  const run = async (opts) => {
+    const lines = [];
+    const failed = await checkDeploy({ token: config.addonToken, lang: 'chi-test', version: VERSION, zhsubUrl: good, id, print: (l) => lines.push(l), ...opts });
+    return { failed, out: lines.join('\n') };
+  };
+  try {
+    let r = await run({ base: good });
+    assert.deepEqual(r.failed, [], r.out);
+    assert.match(r.out, /ok {3}file/, 'the finished file was checked');
+    assert.match(r.out, /ok {3}source zhsubtitle/);
+
+    r = await run({ base: good, version: '0.0.0' });
+    assert.deepEqual(r.failed, ['version'], r.out);
+    assert.match(r.out, /FAIL version/);
+
+    r = await run({ base: good, lang: 'eng' });
+    assert.deepEqual(r.failed, ['list'], r.out);
+    assert.match(r.out, /FAIL list/);
+
+    r = await run({ base: wrongCache });
+    assert.deepEqual(r.failed, ['list'], r.out);
+    assert.match(r.out, /cache max-age=60/);
+
+    r = await run({ base: withToken, token: 'sekrit-token-123' });
+    assert.match(r.out, /ok {3}version/, 'the manifest was reached through the token');
+    assert.ok(!r.out.includes('sekrit-token-123'), r.out);
+
+    // Run as a command: exit 0 on a good server, 1 on a failing one.
+    const env = { ...process.env, PORT: new URL(good).port, ADDON_TOKEN: config.addonToken, SUBTITLE_LANG: 'chi-test', ZHSUB_URL: '' };
+    const cmd = (port) => promisify(execFile)(process.execPath, ['bin/check-deploy.js', id], { cwd: ROOT, env: { ...env, PORT: port } })
+      .then(() => 0, (e) => e.code);
+    assert.equal(await cmd(new URL(good).port), 0);
+    assert.equal(await cmd(new URL(wrongCache).port), 1);
+  } finally {
+    for (const s of servers) s.close();
+  }
+});
+
 console.log(`\n${passed} passed`);
 process.exit(0);

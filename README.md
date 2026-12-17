@@ -194,6 +194,15 @@ This setup follows the RedHair self-hosting guide, where apps join the
    Dockhand → Stacks, use the stack's **Redeploy** button with **Pull images**
    ticked. Dockhand's "Check for updates" didn't notice a new `latest`. The log's
    first line shows the running version.
+8. **Check the deploy:** in the container's terminal (Dockhand → Containers →
+   `bilingual-subs` → Terminal) run `node bin/check-deploy.js`. It prints one
+   line per check and exits 1 if any fails: the manifest's version equals
+   `package.json`; a list request for Inception (`tt1375666`, or the IMDb id
+   given as an argument) has the right `lang`, a label and the right
+   `Cache-Control`; once that list is finished, its subtitle file is a
+   Chinese-English SRT kept for an hour; and the zhsubtitle add-on answers, if
+   `ZHSUB_URL` is set. The token is shown as `TOKEN`. If the list is still
+   searching, the file check is skipped: run it again a minute later.
 
 ## CLI usage
 

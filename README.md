@@ -114,6 +114,20 @@ How it behaves:
   app keeps answers on disk for as long as this allows.
 * A site that can't be reached is given 6 s. After two failures in a row it
   is skipped for 15 minutes.
+* Once a day the log has one line per app, e.g.
+  `stats 24h nuvio-android: 41 ready, 6 pending, 2 empty`: how the subtitle
+  lists asked for in the last 24 hours were answered. `ready`: the finished
+  subtitle; `pending`: listed while the search still ran, so the player got
+  the "being prepared" placeholder; `empty`: a remembered failure. The app
+  comes from the user agent: `nuvio-android` (`Nuvio/`, `okhttp/`),
+  `nuvio-ios-or-old` (`ktor-client`), `stremio` (any user agent naming
+  Stremio; not yet checked against a real one), `desktop`
+  (`Mozilla/5.0 (Windows`, Nuvio's desktop app), `other`. Requests with an
+  unreadable id or the wrong type are not counted. The counts are kept in
+  `logs/stats.json` (counts only, no titles or addresses), so a restart keeps
+  the day. The line comes with the housekeeping pass (every 6 hours), so
+  between 24 and 30 hours after the day started; after a long stop the
+  "24h" covers the time the server was down too.
 
 Settings in `.env`: `PORT` (7000), `HOST` (`0.0.0.0`, or `127.0.0.1` for
 this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`,
@@ -243,6 +257,18 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
    translations are not used. The Zimuku & SubHD add-on is asked like a player
    would (`/subtitles/movie/<id>.json`, `/subtitles/series/<id>:<s>:<e>.json`);
    its Chinese entries are downloaded from its own `path` on `ZHSUB_URL`.
+   * **Episode title check.** A release name may carry the episode title after
+     its number (`Kitchen.Nightmares.US.S09E01.Freddys.Steak.House.1080p...`),
+     and a streaming service may number a season differently from
+     OpenSubtitles. When OpenSubtitles' title for the number asked for is known
+     and is another episode, the whole season is searched once on
+     OpenSubtitles for the title. Found: every provider is searched again with
+     that episode number. Not found: no subtitle at all (no machine
+     translation either), as anything found would be another episode's.
+     Titles are compared in lower case without punctuation, ignoring the
+     show's name and "the", "a", "part"; they match when every word of the
+     shorter is in the longer. When the name has no title, or OpenSubtitles
+     has none (or only the show's name) for the number, nothing changes.
 2. **AI / machine-translation policy.** First the film's original language is
    decided from the first country Cinemeta lists. China, Hong Kong, Taiwan or
    Macau means Chinese; anything else means English/other.
@@ -352,7 +378,8 @@ src/merge.js             two-line merge
 src/translate.js         DeepL / Claude translation when no Chinese exists
 src/episode.js           episode ids, episode matching in file names
 src/anime.js             Kitsu/MAL id → IMDb show + season
-src/housekeeping.js      prunes old downloads and results, rotates the log
+src/housekeeping.js      prunes old downloads and results, rotates the log, logs the daily stats
+src/stats.js             per-app counts of ready / placeholder / empty lists
 tools/alass/             local alass-cli.exe (not in git; see "alass")
 .github/workflows/        image build for GHCR
 ```

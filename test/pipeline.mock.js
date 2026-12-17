@@ -92,6 +92,9 @@ let ssTraditional = false;
 let deeplGate = null;
 const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, wyzieSearch: [], wyzieDownload: [], subsource: [], zhsub: [] };
 let zhsubMode = 'ok'; // 'ok' | 'down' | 'slow'
+// OpenSubtitles' episode titles by number (feature_details), or null for none.
+let osTitles = null;
+const osCalls = { season: 0, episodes: [] };
 const toZh = (line) => zhS[en.indexOf(line)] ?? `译${line}`;
 
 const json = (o, init = {}) => new Response(JSON.stringify(o), { ...init, headers: { 'content-type': 'application/json' } });
@@ -99,13 +102,21 @@ globalThis.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   if (u.host === 'v3-cinemeta.strem.io') return json({ meta: { name: 'The Shawshank Redemption', releaseInfo: '1994', country } });
   if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+    const epParam = u.searchParams.get('episode_number');
+    const feature = (n) => (osTitles ? { feature_details: { parent_title: 'House', season_number: 1, episode_number: n, title: osTitles[n] ?? '' } } : {});
+    if (u.searchParams.get('type') === 'episode' && epParam == null) {
+      // A whole-season search: one English result per episode.
+      osCalls.season++;
+      return json({ data: Object.keys(osTitles || {}).map((n) => ({ attributes: { subtitle_id: `s${n}`, language: 'en', files: [{ file_id: 11 }], ...feature(Number(n)) } })) });
+    }
+    if (epParam != null) osCalls.episodes.push(Number(epParam));
     const isEn = u.searchParams.get('languages') === 'en';
     if (isEn && !osEnglish) return json({ data: [] });
     if (!isEn && !osChinese) return json({ data: [] });
     const attrs = isEn
       ? { subtitle_id: '1', language: 'en', download_count: 900, release: 'The.Shawshank.Redemption.1994.1080p.BluRay.x264-SPARKS', files: [{ file_id: 11, file_name: 'shawshank.en' }] }
       : { subtitle_id: '2', language: 'zh-cn', download_count: 5000, machine_translated: true, release: 'Shawshank BluRay-SPARKS', files: [{ file_id: 22, file_name: 'shawshank.zh' }] };
-    return json({ data: [{ attributes: attrs }] });
+    return json({ data: [{ attributes: { ...attrs, ...(epParam != null ? feature(Number(epParam)) : {}) } }] });
   }
   if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) {
     const id = JSON.parse(opts.body).file_id;
@@ -294,6 +305,57 @@ assert.match(r.chosen.id, /House\.S01E06\.chs\.srt$/, r.chosen.id);
 assert.ok(!r.candidates.some((c) => /S01E0[57]/.test(c.id)), 'other episodes from the pack are not used');
 assert.ok(Math.abs(r.chosen.alignment.medianShiftMs + 1500) <= 150);
 assert.ok(r.srt.includes('你好，我们走吧。\nHello, let us go.'));
+
+console.log('\n### Scenario 5b: the episode title in the release name decides the episode');
+// The subdl season pack has Chinese for S01E05, E06 and E07.
+osTitles = { 5: 'Occam\'s Razor', 6: 'House: Paternity', 7: 'Fidelity' };
+// OpenSubtitles' 5 is another episode; the title is its 6.
+out = [];
+osCalls.season = 0;
+osCalls.episodes = [];
+r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Paternity.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRP', log: (l) => out.push(l) });
+assert.match(r.chosen.id, /House\.S01E06\.chs\.srt$/, r.chosen.id);
+assert.equal(osCalls.season, 1, 'one season search');
+assert.ok(osCalls.episodes.includes(6), 'the providers are searched again with the title\'s number');
+assert.ok(out.includes('episode title "paternity": S01E05 is "Occam\'s Razor", using S01E06'), out.filter((l) => /episode title/.test(l)).join('\n'));
+// The title matches the number asked for: nothing changes, no season search.
+osCalls.season = 0;
+r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Occams.Razor.1080p.WEB-DL', log: quiet });
+assert.match(r.chosen.id, /House\.S01E05\.chs\.srt$/, r.chosen.id);
+assert.equal(osCalls.season, 0);
+// Nowhere in the season: no subtitle, and no machine translation either
+// (here no Chinese exists, so the English would otherwise be translated).
+osChinese = false;
+withSubdl = false;
+const { config: cfg } = await import('../src/config.js');
+const deeplKey = cfg.translate.deeplKey;
+cfg.translate.deeplKey = 'deepl-test:fx';
+const deeplBefore = calls.deeplTranslate;
+out = [];
+await assert.rejects(
+  run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Freddys.Steak.House.1080p.DSNP.WEB-DL', log: (l) => out.push(l), onTranslate: () => assert.fail('no translation') }),
+  (e) => e.code === 'NO_SUBTITLES' && e.transient === false,
+);
+assert.ok(out.includes('episode title "freddys steak house" not found in season 1'));
+assert.equal(calls.deeplTranslate, deeplBefore, 'the translator is not called');
+osChinese = true;
+withSubdl = true;
+// OpenSubtitles has no title for the number (or only the show's name): today's choice.
+for (const unknown of ['', 'House']) {
+  osTitles = { 5: unknown, 6: 'Paternity' };
+  osCalls.season = 0;
+  r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Paternity.1080p.WEB-DL', log: quiet });
+  assert.match(r.chosen.id, /House\.S01E05\.chs\.srt$/, `title "${unknown}" is unknown: ${r.chosen.id}`);
+  assert.equal(osCalls.season, 0);
+}
+// No title in the release name: today's choice, even when the numbers' titles differ.
+osTitles = { 5: 'Occam\'s Razor', 6: 'Paternity' };
+osCalls.season = 0;
+r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.1080p.WEB-DL.DDP5.1.H.264-GRP', log: quiet });
+assert.match(r.chosen.id, /House\.S01E05\.chs\.srt$/, r.chosen.id);
+assert.equal(osCalls.season, 0);
+osTitles = null;
+cfg.translate.deeplKey = deeplKey;
 
 console.log('\n### Scenario 6: assrt hits named for another title are not downloaded');
 assrtMode = 'wrongNames';

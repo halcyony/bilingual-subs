@@ -38,3 +38,16 @@
 - 2026-12-18 · lead · v0.9-M7, M2 · asked builder-5 and builder-6 to resume
 - 2026-12-18 · builder-6 · v0.9-M2 · DONE 7402307; lead merged into main 164ea8c; npm test exit 0. Checker not yet run on the server (next deploy)
 - 2026-12-18 · owner · v0.9 · pre-approved everything the lead suggests for tonight (owner going to bed). Lead plan: start M1 and M6 now; merge and test each; deploy M7 with the others and check Kitchen Nightmares S09E01 on the server; M3 and M4 wait for the owner's morning message (the app only starts sessions on the owner's own words)
+- 2026-12-18 · lead · v0.9-M1 · dispatched builder-8 (local_965e0686, builder/v0.9-M1) · base c918821
+- 2026-12-18 · lead · v0.9-M6 · dispatched builder-9 (local_e353d910, builder/v0.9-M6) · base c918821
+- 2026-12-18 · builder-5 · v0.9-M7 · DONE df5f631; real run: Kitchen Nightmares S09E01 "freddys steak house" not found in season 9 -> no subtitle. Lead merged into main d5fb4fd (NOTES.md v0.9 heading conflict with M5 resolved by keeping both)
+- 2026-12-18 · builder-9 · v0.9-M6 · DONE 6bbf039 (stats file in logs/; Stremio UA pattern unverified); lead merged b88cfe5; npm test exit 0
+- 2026-12-18 · owner · v0.9 · "just do whatever you need to or suggest a new solution. i just want a seamless subtitle experience"; reported Chinese lines drifting ahead of the English partway through Kitchen Nightmares S09E01. Lead wrote M8 (Chinese drift) and M9 (find untitled episodes by dialogue)
+- 2026-12-18 · lead · v0.9-M8 · dispatched builder-10 (local_1f53a30a, builder/v0.9-M8) · base 62e48f5
+- 2026-12-18 · lead · v0.9-M9 · dispatched builder-11 (local_40b869b6, builder/v0.9-M9) · base 62e48f5
+- 2026-12-18 · lead · v0.9 · pushed main 7744c0d (M2, M5, M6, M7 merged; first push attempt "remote end hung up", retry ok); Build image run 25 started. Redeploy blocked: Pangolin sign-in in front of Dockhand expired after the browser pane restarted; waiting for owner to sign in
+- 2026-12-18 · lead · v0.9 · owner signed in to Pangolin; Build image run 25 ok; Dockhand Redeploy (Pull images) done, container restarted on the new image (checkEpisodeTitle present)
+- 2026-12-18 · lead · v0.9-M2 · check-deploy on the server: version ok (0.8.0), list ok, zhsubtitle ok, file FAIL "Chinese+English cue false". Cause: checker read only 5 cues; Inception opens with 5 Chinese-only credit cues (1539/1722 cues are zh+en). Fixed 03b186e (reads 100 cues; test fixture opens with credits, failed before the fix, exit 1; after: addon exit 0, npm test exit 0)
+- 2026-12-18 · lead · v0.9-M7 · server run Kitchen Nightmares S09E01 (RAWR file name): "freddys steak house" not found in season 9, no subtitle, no translation (as expected)
+- 2026-12-18 · lead · v0.9 · watch history review (server logs, 27 titles): One Piece S23E10 "Episode.1165" got 0 results on every source, 6 episodes; wrote v0.9-M10 (absolute episode retry), runs after M9. Other failures: tt38775487 (new 2026 film, nothing anywhere), tt12590266 (Oct 401 download errors, since fixed)
+- 2026-12-18 · lead · v0.9-M1/M8/M9 · all three builders stopped mid-turn with no commit (app error); messaged each to resume

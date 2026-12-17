@@ -85,11 +85,44 @@ export async function search({ imdbId, season, episode, meta }, log) {
           multiPart: (a.files?.length || 0) > 1,
         },
         text: [a.release, a.comments].filter(Boolean).join(' '),
+        // What OpenSubtitles files it under, for checking the episode title.
+        ...(episodeQuery ? episodeInfo(a) : {}),
         download: () => download(file.file_id, file.file_name, log),
       });
     }
   }
   return out;
+}
+
+function episodeInfo(a) {
+  const f = a.feature_details || {};
+  return {
+    episodeTitle: f.title ?? null,
+    showTitle: f.parent_title ?? null,
+    episodeNumber: f.episode_number ?? null,
+    seasonNumber: f.season_number ?? null,
+  };
+}
+
+// The episode titles OpenSubtitles knows for one season, from a single search
+// without an episode number: [{ episode, title, showTitle }], one entry per
+// episode number seen (the first title met for it).
+export async function seasonEpisodeTitles({ imdbId, season }, log) {
+  if (!config.opensubtitles.apiKey) return [];
+  await ensureLogin(log);
+  const numericId = String(Number.parseInt(imdbId.replace(/^tt/, ''), 10));
+  const qs = new URLSearchParams({ order_by: 'download_count', parent_imdb_id: numericId, season_number: String(season), type: 'episode' });
+  const res = await getJson(`${config.opensubtitles.baseUrl}/subtitles?${qs}`, { headers: headers() });
+  const byEpisode = new Map();
+  for (const item of res.data || []) {
+    const info = episodeInfo(item.attributes || {});
+    if (info.episodeNumber == null || (info.seasonNumber != null && info.seasonNumber !== season)) continue;
+    const known = byEpisode.get(info.episodeNumber);
+    if (!known || (!known.title && info.episodeTitle)) {
+      byEpisode.set(info.episodeNumber, { episode: info.episodeNumber, title: info.episodeTitle, showTitle: info.showTitle });
+    }
+  }
+  return [...byEpisode.values()].sort((x, y) => x.episode - y.episode);
 }
 
 // OpenSubtitles rejects bursts of API requests (HTTP 429), so the requests for

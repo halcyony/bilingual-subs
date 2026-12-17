@@ -3,6 +3,7 @@ import { config, VERSION } from './config.js';
 import { ensure, status, jobKey, refreshIfStale } from './jobs.js';
 import { parseVideoId, isEpisode, videoKey, videoLabel } from './episode.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
+import { countAnswer } from './stats.js';
 
 // The subtitle URL handed to Stremio must be absolute and reachable from the
 // player, so it's built from the Host header of the incoming request
@@ -44,8 +45,9 @@ const timeout = (ms) => new Promise((r) => setTimeout(() => r(null), ms));
 // Nuvio's Android/iOS app (user agent "Nuvio/..." or its HTTP library
 // "okhttp/...") waits 10 s for the list, so it can be given longer. Others
 // (Nuvio's desktop app, Stremio) keep the short wait.
+const userAgent = () => requestContext.getStore()?.userAgent || '';
 const answerWaitMs = () => {
-  const ua = requestContext.getStore()?.userAgent || '';
+  const ua = userAgent();
   return /^(Nuvio|okhttp)\//.test(ua) ? config.answerWaitMobileMs : config.answerWaitMs;
 };
 
@@ -70,10 +72,15 @@ export function buildAddon(log = console.log) {
     const via = isAnimeId(id) ? ` (from ${id})` : '';
     log(`subtitles request ${videoLabel(video)}${via}${filename ? ` (${filename})` : ''}`);
 
+    // Per app: how often the list was ready, a placeholder, or empty (src/stats.js).
+    const count = (outcome) => countAnswer(userAgent(), outcome).catch(() => {});
     const s = await status(jobKey(video, filename));
     // An empty answer may be cached by the player only until the next retry.
     const emptyFor = (retryInMs) => ({ subtitles: [], cacheMaxAge: Math.max(60, Math.min(3600, Math.ceil((retryInMs ?? 3600000) / 1000))) });
-    if (s.state === 'failed') return emptyFor(s.retryInMs);
+    if (s.state === 'failed') {
+      await count('empty');
+      return emptyFor(s.retryInMs);
+    }
     // An old saved subtitle is rebuilt in the background; this one is served meanwhile.
     if (s.state === 'ready') refreshIfStale(video, filename, log);
 
@@ -85,7 +92,10 @@ export function buildAddon(log = console.log) {
     if (!ready) {
       const job = ensure(video, filename, log);
       const done = await Promise.race([job, timeout(answerWaitMs())]);
-      if (done && !done.ok) return emptyFor(done.retryInMs);
+      if (done && !done.ok) {
+        await count('empty');
+        return emptyFor(done.retryInMs);
+      }
       ready = Boolean(done?.ok);
       hasAlt = Boolean(done?.altFile);
     }
@@ -96,6 +106,7 @@ export function buildAddon(log = console.log) {
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
     if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (alt timing)` });
+    await count(ready ? 'ready' : 'pending');
     log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" label="${config.subtitleLabel}" url=${entries[0].url}`);
     // A finished list may be kept for 6 hours (players such as Nuvio's
     // Android app cache answers on disk). While the search runs the list must

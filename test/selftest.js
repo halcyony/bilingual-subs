@@ -13,7 +13,7 @@ import { mergeBilingual } from '../src/merge.js';
 import { pickEnglishReference, alternateTiming } from '../src/pipeline.js';
 import { extractArchive, looksLikeSubtitle } from '../src/archive.js';
 import { scoreCandidate } from '../src/score.js';
-import { parseVideoId, nameMatchesEpisode, pickEpisodeFiles, runningTotal } from '../src/episode.js';
+import { parseVideoId, nameMatchesEpisode, pickEpisodeFiles, runningTotal, episodeTitleOf, episodeTitlesMatch } from '../src/episode.js';
 import { titleInNames } from '../src/providers/assrt.js';
 import { resolveAnimeId } from '../src/anime.js';
 import { config } from '../src/config.js';
@@ -422,6 +422,22 @@ await test('the version comes from package.json only', async () => {
   assert.equal(VERSION, pkg.version);
   assert.equal(config.userAgent, `stremio-bilingual-subs v${pkg.version}`);
   assert.ok(!readFileSync(new URL('../src/addon.js', import.meta.url), 'utf8').match(/pkgVersion = '\d/), 'no hard-coded version in addon.js');
+});
+
+await test('episode title from a release name, and title matching', () => {
+  assert.equal(episodeTitleOf('Kitchen.Nightmares.US.S09E01.Freddys.Steak.House.1080p.DSNP.WEB-DL.DDP5.1.H.264-RAWR'), 'freddys steak house');
+  assert.equal(episodeTitleOf('18.Again.2020.S01E03.2160p.NF.WEB-DL.DDP2.0.HDR.H.265-GRP'), null, 'no words between the number and the tags');
+  assert.equal(episodeTitleOf('The.Daily.Show.2024.03.15.Jon.Stewart.720p.WEB.h264-GRP'), 'jon stewart', 'date-style episode');
+  assert.equal(episodeTitleOf('House.S01E05.Occams.Razor.2004.1080p.BluRay.x264-GRP'), 'occams razor', 'title before the year');
+  assert.equal(episodeTitleOf('Show.S01E02-GRP'), null, 'a release group is not a title');
+  assert.equal(episodeTitleOf(null), null);
+  const show = ['Kitchen Nightmares'];
+  assert.equal(episodeTitlesMatch('freddys steak house', "Freddy's Steak House", show), true);
+  assert.equal(episodeTitlesMatch('Freddys Steak House', 'Kitchen Nightmares: Freddy\'s Steak House', show), true, 'show name in front is ignored');
+  assert.equal(episodeTitlesMatch('freddys steak house', 'Kitchen Nightmares: Road to Super Bowl LIX', show), false);
+  assert.equal(episodeTitlesMatch('freddys steak house', '"Kitchen Nightmares" ', show), null, 'show name only: unknown');
+  assert.equal(episodeTitlesMatch('freddys steak house', '', show), null, 'untitled: unknown');
+  assert.equal(episodeTitlesMatch('the reckoning part 1', 'Reckoning (1)', []), true, 'filler words ignored; shorter title inside the longer');
 });
 
 console.log(`\n${passed} passed`);

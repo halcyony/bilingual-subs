@@ -81,3 +81,98 @@ export function pickEpisodeFiles(files, season, episode, absolute = null) {
   if (matches.length) return matches;
   return files.length === 1 && info[0] === null ? files : [];
 }
+
+// Episode titles. A release name like
+// "Kitchen.Nightmares.US.S09E01.Freddys.Steak.House.1080p.DSNP.WEB-DL..."
+// names the episode after its number; providers may number episodes
+// differently (streaming services vs TV order), so the title is what settles
+// which episode the video is.
+const RELEASE_TAG = new RegExp(
+  '^(' +
+    [
+      '\\d{3,4}[pi]', '[48]k', 'uhd', 'hd', 'sd', 'fhd',
+      'web', 'web-?dl', 'web-?rip', 'webrip', 'webdl', 'blu-?ray', 'bd', 'bdrip', 'brrip', 'bdremux', 'remux', 'hdtv', 'pdtv', 'dvd', 'dvdrip', 'dvdscr', 'hdrip', 'hdcam', 'cam', 'ts', 'tc',
+      'amzn', 'nf', 'dsnp', 'dnsp', 'hmax', 'max', 'atvp', 'hulu', 'pcok', 'pmtp', 'stan', 'crav', 'itunes', 'it', 'red', 'cr', 'funi', 'ip', 'bbc', 'roku', 'tubi', 'vudu', 'sho', 'hbo', 'disney',
+      'x26[45]', 'h26[45]', 'h', 'hevc', 'avc', 'xvid', 'divx', 'av1', 'vp9', 'mpeg2?',
+      'aac\\d*', 'ac3', 'eac3', 'dd\\+?\\d*', 'ddp\\d*', 'dts(-?hd)?', 'truehd', 'atmos', 'flac', 'mp3', 'opus', 'lpcm', 'pcm',
+      'hdr\\d*\\+?', 'dv', 'dovi', 'sdr', '10-?bit', '8-?bit', 'hlg',
+      'proper', 'repack', 'rerip', 'internal', 'real', 'readnfo', 'multi', 'dual', 'subbed', 'dubbed', 'extended', 'uncut', 'unrated', 'limited', 'complete', 'hybrid',
+      '(19|20)\\d{2}',
+    ].join('|') +
+    ')$',
+  'i',
+);
+
+// The words a release name puts after its episode marker (S09E01, 1x05, E05
+// or a date) and before the first quality / source / service / codec tag,
+// lower case: "freddys steak house". null when there are none.
+export function episodeTitleOf(name) {
+  const n = String(name || '').replace(/\.(mkv|mp4|avi|m4v|ts|webm|srt|ass|ssa|vtt)$/i, '');
+  const markers = [
+    /(?:^|[ ._\-[(])s\d{1,2}[ ._-]*e\d{1,3}(?:[ ._-]*(?:-|e|~)[ ._-]*e?\d{1,3})*(?=[ ._\-\])]|$)/i,
+    /(?:^|[ ._\-[(])\d{1,2}x\d{1,3}(?=[ ._\-\])]|$)/i,
+    /(?:^|[ ._\-[(])(?:19|20)\d{2}[ ._-]\d{2}[ ._-]\d{2}(?=[ ._\-\])]|$)/,
+    /(?:^|[ ._\-[(])e(?:p)?\d{1,3}(?=[ ._\-\])]|$)/i,
+  ];
+  let rest = null;
+  for (const re of markers) {
+    const m = n.match(re);
+    if (m) {
+      rest = n.slice(m.index + m[0].length);
+      break;
+    }
+  }
+  if (rest == null) return null;
+  const words = [];
+  for (const tok of rest.split(/[ ._]+/).filter(Boolean)) {
+    // A release group glued on with "-" ends the name: "H.264-RAWR".
+    if (tok === '-') continue; // "S01E02 - Title"
+    if (RELEASE_TAG.test(tok) || /^[[(-]/.test(tok)) break;
+    const [head, ...glued] = tok.split('-');
+    if (glued.length && (RELEASE_TAG.test(head) || RELEASE_TAG.test(tok))) break;
+    words.push(tok);
+  }
+  const title = words.join(' ').replace(/^[\s-]+|[\s-]+$/g, '').toLowerCase();
+  return /[a-z\p{L}]/u.test(title) ? title : null;
+}
+
+const TITLE_FILLER = new Set(['the', 'a', 'an', 'part', 'pt']);
+const titleWords = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .replace(/['’‘`´]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+
+// The words that name the episode: show name in front and filler words
+// ("the", "a", "part") dropped. [] means the title tells nothing.
+export function episodeTitleWords(title, showNames = []) {
+  let words = titleWords(title);
+  for (const show of showNames) {
+    const sw = titleWords(show).filter((w) => !TITLE_FILLER.has(w));
+    const lead = words.filter((w) => !TITLE_FILLER.has(w)).slice(0, sw.length);
+    if (sw.length && lead.length === sw.length && lead.every((w, i) => w === sw[i])) {
+      // drop words up to and including the show name's last word
+      let seen = 0;
+      let cut = 0;
+      for (; cut < words.length && seen < sw.length; cut++) if (!TITLE_FILLER.has(words[cut])) seen++;
+      words = words.slice(cut);
+      break;
+    }
+  }
+  return words.filter((w) => !TITLE_FILLER.has(w));
+}
+
+// true / false when both titles say something; null ("unknown") when either
+// is empty or only the show's name. They match when every word of the
+// shorter one is in the longer one.
+export function episodeTitlesMatch(a, b, showNames = []) {
+  const wa = episodeTitleWords(a, showNames);
+  const wb = episodeTitleWords(b, showNames);
+  if (!wa.length || !wb.length) return null;
+  const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
+  const set = new Set(long);
+  return short.every((w) => set.has(w));
+}

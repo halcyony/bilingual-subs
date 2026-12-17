@@ -53,11 +53,22 @@ const SERVICES = {
   next: 'koreantv',
 };
 
+// Tags that are also ordinary title words ("The Next Karate Kid", "Mad Max").
+// They count only after the year / episode / date part of the name, where
+// release tags sit; with no such marker they do not count at all.
+const AMBIGUOUS = new Set(['next', 'max', 'cr', 'iq', 'ena']);
+const MARKER = /^((19|20)\d{2}|s\d{1,2}e\d{1,4}|e\d{1,4}|\d{6}|\d{8})$/;
+
 // Timing families named in a release, from its tokens.
 export function serviceFamilies(name) {
-  const s = norm(name);
+  const tokens = norm(name).split(/[\s.\-+]+/);
+  const marker = tokens.findIndex((t) => MARKER.test(t));
   const out = new Set();
-  for (const t of s.split(/[\s.\-+]+/)) if (SERVICES[t]) out.add(SERVICES[t]);
+  tokens.forEach((t, i) => {
+    if (!SERVICES[t]) return;
+    if (AMBIGUOUS.has(t) && (marker < 0 || i <= marker)) return;
+    out.add(SERVICES[t]);
+  });
   return out;
 }
 

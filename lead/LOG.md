@@ -56,3 +56,16 @@
 - 2026-12-18 · builder-11 · v0.9-M9 · DONE 84028cd; real run: S09E10 is "Blake's Place", S09E11 "Simmer Down", neither mentions Freddy, so still no subtitle (correct). Lead merged 75da8de
 - 2026-12-18 · builder-8 · v0.9-M1 · DONE 613849a (baseline lead/regress/2026-12-18.json, made before M7). Lead merged 916fef2; npm test on main with M1+M9 exit 0
 - 2026-12-18 · lead · v0.9-M1 · offline compare on merged main: exit 1, 1 diff: Shawshank chosen assrt:611802 -> assrt:692174, ref assrt:612531 -> opensubtitles:4396697 (film, not touched by M7/M9; Assrt answers vary between runs per builder-8; not investigated further)
+- 2026-12-18 · lead · v0.9 · Build image run 26 ok; Dockhand Redeploy (Pull images); check-deploy in the container: all checks passed, exit 0 (bin now has compare-titles.js)
+
+## Morning summary 2026-12-18 (lead)
+Live on the server (main 574a3ac + this log): v0.9-M1 (compare-titles tool), M2 (deploy check, plus lead fix 03b186e for Chinese-only opening credits), M5 (ambiguous service tags), M6 (daily per-app stats line, first one due 24 to 30 h after start), M7 (episode title match, else nothing), M9 (untitled episodes found by dialogue). check-deploy: all passed.
+Kitchen Nightmares S09E01 (Freddy's Steak House): no subtitle now instead of the wrong episode. OpenSubtitles season 9 has no file for it: titled 1 to 9 are other episodes, untitled 10 is "Blake's Place", 11 is "Simmer Down". Nothing more the add-on can do until someone uploads it.
+M8 (Chinese drift): not reproduced; files and merge line up exactly. Inferred cause: the wrong-episode file plus Nuvio's own Auto Sync. Closed without code.
+Watch history: One Piece got nothing on 6 episodes (sources file it by absolute number, 1165). v0.9-M10 brief ready (lead/briefs/v0.9-M10.md), not started.
+Open for the owner:
+- Start M10 (One Piece), M3 (videoHash), M4 (prefetch next episode). Order: M10 and M3 can go first; M4 after.
+- Shawshank picks a different bilingual Assrt file than the M1 baseline (likely Assrt answer variance, not checked).
+- Version is still 0.8.0 on the server; bump to 0.9.0 at v0.9 end.
+- Stremio user-agent pattern in M6 stats is unverified until a real Stremio request is seen.
+- A fresh lead handover is due (several milestones since the last one).

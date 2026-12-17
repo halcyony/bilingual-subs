@@ -44,7 +44,8 @@ export async function checkDeploy({ base, token = config.addonToken, lang = conf
   // 3. main file, only when the list is finished
   if (listOk && finished && subs.length) {
     const f = await get(subs[0].url.replace(/^https?:\/\/[^/]+/, base));
-    const cues = f.text.replace(/\r/g, '').split(/\n\n+/).slice(0, 5).map((c) => c.split('\n'));
+    // Not only the first cues: films often open with Chinese-only credits.
+    const cues = f.text.replace(/\r/g, '').split(/\n\n+/).slice(0, 100).map((c) => c.split('\n'));
     const isSrt = /^\d+\n\d\d:\d\d:\d\d,\d{3} --> /.test(f.text.replace(/\r/g, '').trimStart());
     const bilingual = cues.some((c) => /[\u4e00-\u9fff]/.test(c[2] || '') && /[A-Za-z]/.test(c[3] || ''));
     report('file', f.status === 200 && f.cache === 'max-age=3600' && isSrt && bilingual, `${f.status}, cache ${f.cache ?? '-'}, srt ${isSrt}, Chinese+English cue ${bilingual}`);

@@ -280,7 +280,11 @@ await test('check-deploy: passes against a good server, names the failing check,
   const id = 'tt1375666';
   save(id, null);
   const key = jobKey(parseVideoId(id), null);
+  // It opens with Chinese-only credits, as the real Inception file does.
+  const credits = ['时代华纳电影公司', '盗梦空间', '感谢提供国语音轨', '字幕：某人', '片头', '片头二']
+    .map((text, i) => ({ start: i * 100, end: i * 100 + 50, text }));
   writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.srt`), toSrt([
+    ...credits,
     { start: 1000, end: 2000, text: '你好，我们走吧。\nHello, let us go.' },
     { start: 3000, end: 4000, text: '他说他会回来的。\nHe said he would come back.' },
   ]));

@@ -230,6 +230,22 @@ node bin/fetch-subs.js tt0412142:1:6          # House, season 1 episode 6
 * `-o, --out` sets the output file (default `out/<imdbId>.zh-en.srt`)
 * `--dump <dir>` also saves every analysed candidate, decoded to UTF-8 SRT, for inspection
 
+## Before/after check on real titles
+
+`bin/compare-titles.js` runs the pipeline on the titles in `test/real-titles.json` and records, per title, the mode (merged / bilingual / chinese-only / would-translate / none), the chosen Chinese file, the English reference, the cue count, the alternative timing and which sources answered. It never machine-translates: a title that would be translated is recorded as `would-translate` with the English reference it would use.
+
+Run it before merging any milestone that touches scoring, sources, timing or merging: once on main (the baseline), once on the merged result.
+
+```bash
+node bin/compare-titles.js                       # downloads allowed; writes lead/regress/<yyyy-mm-dd>.json
+node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
+```
+
+* `--offline` downloads nothing: a file that is not in the download cache is recorded as "not cached" (keeps OpenSubtitles quota). Use the same download cache as the baseline run (`DATA_DIR`, e.g. `DATA_DIR=D:\stremio-bilingual-subs` from a worktree), or the files will not be found.
+* `--compare <old.json>` prints only the titles whose choice (mode, chosen file, reference, cue count, alternative timing) differs, old vs new, and exits 1 if any differ. With `--compare` the new snapshot is only written when `--out <file>` is given. `--against <new.json>` compares two saved snapshots without running anything.
+* Searches still go to the network, so a newly uploaded file can change a choice; the snapshot's `sources` show which sources answered. assrt (HTTP 509) and SubSource (429) refuse searches that come too fast, and a refused search changes the choice: the tool waits between titles (`--pause <seconds>`, default 15) and runs a title once more after 60 s when a source failed. A difference whose title still had a failed source says so in the `--compare` output: run it again rather than reading it as a change.
+* Needs the keys in `.env` and `ALASS_PATH` as for `fetch-subs.js`. `--verbose` prints the pipeline log.
+
 ## How it works
 
 1. **Search** OpenSubtitles (`en`, `zh-cn`, `zh-tw`, `zh-ca`, `ze`), SubDL (`EN`, `ZH`, `ZH_BG`),
@@ -344,6 +360,7 @@ Dockerfile               server image (x86-64 / ARM64)
 docker-compose.yml       container setup for a VPS
 bin/server.js            Stremio add-on server (npm start)
 bin/fetch-subs.js        CLI
+bin/compare-titles.js    before/after snapshot of the choices for test/real-titles.json
 src/addon.js             manifest + subtitles handler
 src/router.js            the add-on protocol over HTTP (manifest, /subtitles/...json)
 src/jobs.js              background searches, saved results

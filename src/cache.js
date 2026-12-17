@@ -30,7 +30,14 @@ async function load(id, fetchFiles) {
   return { files, hit: false };
 }
 
-export async function cached(id, fetchFiles) {
+// `cacheOnly`: never download; a file that is not cached fails with code
+// NOT_CACHED (used by bin/compare-titles.js --offline to keep download quota).
+export async function cached(id, fetchFiles, { cacheOnly = false } = {}) {
+  if (cacheOnly) {
+    fetchFiles = async () => {
+      throw Object.assign(new Error('not cached'), { code: 'NOT_CACHED' });
+    };
+  }
   if (!config.cacheDir) return { files: await fetchFiles(), hit: false };
   if (!pending.has(id)) pending.set(id, load(id, fetchFiles).finally(() => pending.delete(id)));
   return pending.get(id);

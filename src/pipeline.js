@@ -181,7 +181,7 @@ async function downloadAndAnalyse(r, ctx) {
       // An error page or "limit reached" notice must not be cached as a subtitle.
       if (got.length && !got.some((f) => looksLikeSubtitle(f.data))) throw new Error('the download is not a subtitle file');
       return got;
-    });
+    }, { cacheOnly: ctx.cacheOnly });
     files = res.files;
     if (res.hit) log(`  cached  ${r.id}`);
   } catch (e) {
@@ -305,10 +305,15 @@ function noSubtitles(trouble) {
 // (an AI Chinese file from a site is still discarded for them). The result is
 // rebuilt like a degraded one, so a human Chinese subtitle replaces it once
 // one is uploaded; the translation itself is cached.
-async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate }) {
+async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate }) {
   if (!translationConfigured()) return null;
   const reference = pickEnglishReference(english.filter((c) => c.byId));
   if (!reference) return null;
+  // translate: false (bin/compare-titles.js) only reports what would be translated.
+  if (!translate) {
+    log(`\n== Result: would machine-translate ${reference.id} (translation turned off)`);
+    return { srt: null, altSrt: null, altShiftMs: null, mode: 'would-translate', chosen: null, reference, candidates, degraded: true, trouble };
+  }
   log(`\n== No Chinese subtitle found: machine-translating the English (${reference.id})${orig === 'zh' ? ' although the title is Chinese-original' : ''}`);
   let t;
   try {
@@ -352,7 +357,10 @@ function describeTiming(a) {
  * `log` receives human-readable progress lines.
  */
 // `onTranslate` is called when a machine translation starts (it may cost money).
-export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null }) {
+// `translate: false` never translates (mode 'would-translate' instead);
+// `cacheOnly: true` never downloads (files not in the download cache fail as
+// "not cached"). Both are for bin/compare-titles.js.
+export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const trouble = [];
@@ -381,7 +389,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   // Human-made subs first. AI/MT ones are only downloaded for a side that
   // ends up with no human candidate, to save download quota.
   log('\n== Download');
-  const ctx = { release, video, log, trouble, absolute: runningTotal(meta.seasonEpisodeCounts, season, episode) };
+  const ctx = { release, video, log, trouble, cacheOnly, absolute: runningTotal(meta.seasonEpisodeCounts, season, episode) };
   const fetchAll = async (list) => (await Promise.all(list.map((s) => downloadAndAnalyse(s, ctx)))).flat();
   const { picked: human, deferred } = selectForDownload(results.filter((r) => !r.ai));
   log(`  downloading ${human.length} human-made of ${results.length}`);
@@ -451,7 +459,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     log(`  English was only found by name search (${english.length} file(s)): not used as the timing reference`);
     english = [];
   }
-  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate })) || Promise.reject(noSubtitles(trouble));
+  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate })) || Promise.reject(noSubtitles(trouble));
   if (!chinese.length) return lastResort();
 
   const reference = pickEnglishReference(english);

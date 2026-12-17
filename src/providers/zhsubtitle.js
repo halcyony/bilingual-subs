@@ -15,8 +15,10 @@ const NAME = 'zhsubtitle';
 // release: it is the title plus tags read from the subtitle's name
 // (WEB-DL, 1080p, ...) and ends in "[Chs Zimuku]", "[Cht SubHD]" or
 // "[Bilingual Zimuku]".
-// Scraping two sites takes a while on a title it hasn't cached (12 h), so it
-// gets longer than the shared 6 s. Not measured yet.
+// Scraping two sites takes a while on a title it hasn't cached (12 h): on the
+// VPS the list took 23 s and a Zimuku file 45 s. So both the search and each
+// file get their own limits (ZHSUB_TIMEOUT_MS, ZHSUB_DOWNLOAD_TIMEOUT_MS)
+// instead of the shared 6 s search / 20 s HTTP limits.
 export const SEARCH_TIMEOUT_MS = config.zhsub.searchTimeoutMs;
 
 const LABEL_LANG = (name) => {
@@ -33,7 +35,7 @@ export async function search({ imdbId, season, episode }, log) {
   }
   const episodeQuery = season != null && episode != null;
   const id = episodeQuery ? `${imdbId}:${season}:${episode}` : imdbId;
-  const found = await getJson(`${base}/subtitles/${episodeQuery ? 'series' : 'movie'}/${id}.json`);
+  const found = await getJson(`${base}/subtitles/${episodeQuery ? 'series' : 'movie'}/${id}.json`, { timeoutMs: config.zhsub.searchTimeoutMs });
   const out = [];
   const seen = new Set();
   for (const s of Array.isArray(found?.subtitles) ? found.subtitles : []) {
@@ -53,7 +55,7 @@ export async function search({ imdbId, season, episode }, log) {
       downloads: 0,
       flags: { aiTranslated: false, machineTranslated: false },
       text: [s.label, ...names].filter(Boolean).join(' '),
-      download: async () => [{ name: s.subtitleFileName || `${s.id}.srt`, data: await getBuffer(url) }],
+      download: async () => [{ name: s.subtitleFileName || `${s.id}.srt`, data: await getBuffer(url, { timeoutMs: config.zhsub.downloadTimeoutMs }) }],
     });
   }
   return out;

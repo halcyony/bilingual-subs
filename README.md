@@ -27,7 +27,8 @@ cp .env.example .env    # then fill in keys
 | `WYZIE_API_KEY` | sub.wyzie.io (optional; free plan: 1,000 requests a day) |
 | `SUBSOURCE_API_KEY` | api.subsource.net (optional) |
 | `ZHSUB_URL` | the owner's Zimuku & SubHD Stremio add-on, base URL without a trailing slash (optional; on the VPS `http://stremio-zhsubtitle:7000`). Chinese only, no key |
-| `ZHSUB_TIMEOUT_MS` | how long its search may take (default 20000; it scrapes two sites) |
+| `ZHSUB_TIMEOUT_MS` | how long its search may take (default 45000; it scrapes two sites, an uncached list took 23 s on the VPS) |
+| `ZHSUB_DOWNLOAD_TIMEOUT_MS` | how long one of its files may take (default 90000; an uncached Zimuku file took 45 s) |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |

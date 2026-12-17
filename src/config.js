@@ -50,11 +50,13 @@ export const config = {
     baseUrl: process.env.WYZIE_BASE_URL || 'https://sub.wyzie.io',
   },
   // The owner's Zimuku & SubHD add-on (no key; empty = not used). On the VPS:
-  // http://stremio-zhsubtitle:7000. It scrapes two sites, so its search may
-  // take longer than the others' 6 s.
+  // http://stremio-zhsubtitle:7000. It scrapes two sites on a title it hasn't
+  // cached: measured on the VPS (18 Again S01E04, 2026-12-17) the list took
+  // 23 s and a Zimuku file 45 s. Cached answers come back in under 0.1 s.
   zhsub: {
     baseUrl: (process.env.ZHSUB_URL || '').replace(/\/+$/, ''),
-    searchTimeoutMs: int(process.env.ZHSUB_TIMEOUT_MS, 20000),
+    searchTimeoutMs: int(process.env.ZHSUB_TIMEOUT_MS, 45000),
+    downloadTimeoutMs: int(process.env.ZHSUB_DOWNLOAD_TIMEOUT_MS, 90000),
   },
   // How many results per provider *per language bucket* to actually download.
   // Downloads are quota-limited on OpenSubtitles, so keep this small.

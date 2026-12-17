@@ -228,6 +228,14 @@ globalThis.fetch = async (url, opts = {}) => {
     calls.zhsub.push(decodeURIComponent(u.pathname));
     if (zhsubMode === 'down') return new Response('Internal Server Error', { status: 500 });
     if (zhsubMode === 'slow') await new Promise((res) => setTimeout(res, 3000));
+    if (zhsubMode === 'slowHttp') {
+      // Slower than the shared HTTP limit, within the add-on's own limits;
+      // aborts like a real fetch when the caller's time limit runs out.
+      await new Promise((res, rej) => {
+        const t = setTimeout(res, 400);
+        opts.signal?.addEventListener('abort', () => { clearTimeout(t); rej(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
+      });
+    }
     if (u.pathname.startsWith('/subtitles/dl/')) return new Response(toSrt(make(zhS, 300, 2200)));
     // Its `url` is built from the Host header it saw (a public name here);
     // `path` is the same file on the address we asked.
@@ -560,6 +568,20 @@ for (const mode of ['down', 'slow']) {
   assert.match(out.join('\n'), mode === 'down' ? /\[zhsubtitle\] search failed: .*500/ : /\[zhsubtitle\] search failed: search timed out/);
   assert.equal(r.chosen.provider, 'subsource', `${mode}: SubSource's Chinese is still used`);
 }
+zhsubMode = 'ok';
+
+console.log('\n### Scenario 26: the add-on\'s list and files may take longer than the shared HTTP limit');
+// On the VPS an uncached list took 23 s and a Zimuku file 45 s; the shared limit is 20 s.
+config.subsource.apiKey = ''; // the add-on is the only Chinese source here, as in scenario 24
+const httpTimeoutMs = config.httpTimeoutMs;
+config.httpTimeoutMs = 200;
+config.zhsub.searchTimeoutMs = 1500;
+config.zhsub.downloadTimeoutMs = 1500;
+zhsubMode = 'slowHttp';
+out = [];
+r = await run({ imdbId: 'tt0111161', release, log: (l) => out.push(l) });
+assert.equal(r.chosen.id, 'zhsubtitle:zimuku_123_0', `the slow list and file are waited for:\n${out.filter((l) => /zhsub/.test(l)).join('\n')}`);
+config.httpTimeoutMs = httpTimeoutMs;
 zhsubMode = 'ok';
 config.zhsub.baseUrl = '';
 config.subsource.apiKey = '';

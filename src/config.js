@@ -49,6 +49,13 @@ export const config = {
     apiKey: process.env.WYZIE_API_KEY || '',
     baseUrl: process.env.WYZIE_BASE_URL || 'https://sub.wyzie.io',
   },
+  // The owner's Zimuku & SubHD add-on (no key; empty = not used). On the VPS:
+  // http://stremio-zhsubtitle:7000. It scrapes two sites, so its search may
+  // take longer than the others' 6 s.
+  zhsub: {
+    baseUrl: (process.env.ZHSUB_URL || '').replace(/\/+$/, ''),
+    searchTimeoutMs: int(process.env.ZHSUB_TIMEOUT_MS, 20000),
+  },
   // How many results per provider *per language bucket* to actually download.
   // Downloads are quota-limited on OpenSubtitles, so keep this small.
   maxDownloadsPerProvider: int(process.env.MAX_DOWNLOADS_PER_PROVIDER, 4),

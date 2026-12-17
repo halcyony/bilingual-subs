@@ -26,6 +26,8 @@ cp .env.example .env    # then fill in keys
 | `ASSRT_TOKEN` | assrt.net |
 | `WYZIE_API_KEY` | sub.wyzie.io (optional; free plan: 1,000 requests a day) |
 | `SUBSOURCE_API_KEY` | api.subsource.net (optional) |
+| `ZHSUB_URL` | the owner's Zimuku & SubHD Stremio add-on, base URL without a trailing slash (optional; on the VPS `http://stremio-zhsubtitle:7000`). Chinese only, no key |
+| `ZHSUB_TIMEOUT_MS` | how long its search may take (default 20000; it scrapes two sites) |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |
@@ -178,6 +180,8 @@ This setup follows the RedHair self-hosting guide, where apps join the
    * `PUBLIC_URL=https://subs.<your domain>`
    * `ADDON_TOKEN=`, set to a long random string, e.g. from `openssl rand -hex 24`
    * `TZ=Asia/Singapore`, or your own time zone
+   * `ZHSUB_URL=http://stremio-zhsubtitle:7000`, to use the Zimuku & SubHD add-on
+     (stack `zhsubtitle`, on the same `pangolin_frontend` network)
 3. **Deploy.** The logs should show `aligner: /opt/alass/alass-cli`.
 4. **Pangolin → Resources → Public → Add Resource:** subdomain `subs`, with
    target `bilingual-subs`, port `7000`, protocol `http`.
@@ -205,12 +209,14 @@ node bin/fetch-subs.js tt0412142:1:6          # House, season 1 episode 6
 ## How it works
 
 1. **Search** OpenSubtitles (`en`, `zh-cn`, `zh-tw`, `zh-ca`, `ze`), SubDL (`EN`, `ZH`, `ZH_BG`),
-   assrt, Wyzie and SubSource (each when its key is set) in parallel. SubSource is searched by IMDb id, then per language (`chinese_bg_code`, `big_5_code`, `english`). assrt can't
+   assrt, Wyzie, SubSource (each when its key is set) and the Zimuku & SubHD add-on (when `ZHSUB_URL` is set) in parallel. SubSource is searched by IMDb id, then per language (`chinese_bg_code`, `big_5_code`, `english`). assrt can't
    search by IMDb ID, so it searches by the title from Stremio's Cinemeta. Hits
    whose name has a different year are dropped. Wyzie's free plan serves the
    OpenSubtitles.org catalogue without using OpenSubtitles download quota; its
    free-plan advert line is removed from every file, and its own AI
-   translations are not used.
+   translations are not used. The Zimuku & SubHD add-on is asked like a player
+   would (`/subtitles/movie/<id>.json`, `/subtitles/series/<id>:<s>:<e>.json`);
+   its Chinese entries are downloaded from its own `path` on `ZHSUB_URL`.
 2. **AI / machine-translation policy.** First the film's original language is
    decided from the first country Cinemeta lists. China, Hong Kong, Taiwan or
    Macau means Chinese; anything else means English/other.
@@ -306,7 +312,7 @@ src/addon.js             manifest + subtitles handler
 src/router.js            the add-on protocol over HTTP (manifest, /subtitles/...json)
 src/jobs.js              background searches, saved results
 src/pipeline.js          orchestration, AI policy, logging
-src/providers/*.js       opensubtitles, subdl, assrt, wyzie, subsource
+src/providers/*.js       opensubtitles, subdl, assrt, wyzie, subsource, zhsubtitle
 src/archive.js           zip / rar / 7z extraction
 src/cache.js             download cache
 src/encoding.js          charset detection → UTF-8

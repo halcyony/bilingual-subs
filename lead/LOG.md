@@ -30,3 +30,9 @@
 - 2026-12-17 · lead · v0.9 · owner approved all of v0.9 ("All of v0.9"); briefs M1-M6 written. Order: M1, M2, M5 in parallel; then M3 (after M1); then M4; then M6. M4 cost rule (prefetch never translates) picked by lead
 - 2026-12-17 · lead · bug · Kitchen Nightmares US S09E01 (release Freddys.Steak.House, DSNP): wrong episode in both lines. OpenSubtitles (IMDb numbering) files S09E01 as "Road to Super Bowl LIX" (New Orleans); the release uses another numbering. Cinemeta knows only S1-S6. Fix needs a matching-rule decision from the owner
 - 2026-12-17 · owner · v0.9-M7 · decided "Match by title, else nothing" for episode-title mismatches; brief written; M7 runs before M1 and M3, alongside M2 and M5
+- 2026-12-17 · lead · v0.9-M7 · dispatched builder-5 (local_178c9e4e, builder/v0.9-M7) · base 15a446b
+- 2026-12-17 · lead · v0.9-M2 · dispatched builder-6 (local_e39d5789, builder/v0.9-M2) · base 15a446b
+- 2026-12-17 · lead · v0.9-M5 · dispatched builder-7 (local_8165e0b6, builder/v0.9-M5) · base 15a446b
+- 2026-12-18 · builders 5, 6, 7 · v0.9-M7, M2, M5 · all hit the usage limit. M7: no code yet. M2: WIP edd8074 (checker written, no tests). M5: e4c1a94 committed, its npm test exit 1 was the missing ALASS_PATH in the worktree
+- 2026-12-18 · lead · v0.9-M5 · with ALASS_PATH set: worktree npm test exit 0; new test fails with the old release.js (checked); merged into main 0e8e723; npm test exit 0
+- 2026-12-18 · lead · v0.9-M7, M2 · asked builder-5 and builder-6 to resume

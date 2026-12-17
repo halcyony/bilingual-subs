@@ -79,9 +79,14 @@ The server prints its install addresses. Paste one into Stremio or Nuvio
 
 How it behaves:
 
-* On a subtitle request, the add-on starts the search and waits up to 20 s
-  (`ANSWER_WAIT_MS`). A slower search still returns the subtitle entry, and
-  opening it waits for the search to finish.
+* On a subtitle request, the add-on starts the search and waits up to 3 s
+  (`ANSWER_WAIT_MS`), or up to 8 s (`ANSWER_WAIT_MOBILE_MS`) for Nuvio's
+  Android/iOS app, recognised by a user agent starting `Nuvio/` or `okhttp/`;
+  that app waits 10 s for the list and drops a later answer. The answer goes
+  out as soon as the search finishes. A slower search still returns the
+  subtitle entry; until it finishes, its file link serves a "being prepared"
+  placeholder (that link waits only `SUB_WAIT_MS`, 3 s, as players freeze
+  while it is slow).
 * Results are saved in `results/` per movie and release filename, so the
   second time is instant. A saved subtitle played again after 7 days is
   rebuilt in the background (after 6 hours if a provider failed while it was
@@ -108,7 +113,8 @@ How it behaves:
   is skipped for 15 minutes.
 
 Settings in `.env`: `PORT` (7000), `HOST` (`0.0.0.0`, or `127.0.0.1` for
-this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`.
+this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`,
+`ANSWER_WAIT_MOBILE_MS`.
 
 Movies and TV series are both supported. For an episode, OpenSubtitles and
 SubDL are searched by the show's IMDb id plus the season and episode numbers,
@@ -124,6 +130,10 @@ Chinese files agree on a constant shift from the chosen output (0.4–15 s), the
 add-on lists a second entry: the same subtitle shifted to that timing. Nuvio
 labels both the same, so it's simply the second one listed. If the first is
 early or late, try the second.
+
+**Timing in Nuvio.** Nuvio's AutoSync only uses subtitle tracks inside the
+video file. For videos without them, turn on Settings > Playback > "Sync
+subtitles to audio" (off by default, added in the Nuvio 1.1 betas).
 
 Anime catalogs identify titles by Kitsu or MyAnimeList ids, e.g.
 `kitsu:48649:1`. These are translated to the IMDb show, season and episode

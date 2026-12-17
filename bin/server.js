@@ -58,7 +58,7 @@ const routes = express.Router();
 routes.use((req, res, next) => {
   const proto = req.get('x-forwarded-proto')?.split(',')[0] || req.protocol;
   const origin = config.publicUrl || `${proto}://${req.get('x-forwarded-host') || req.get('host')}`;
-  requestContext.run({ baseUrl: `${origin}${prefix}` }, next);
+  requestContext.run({ baseUrl: `${origin}${prefix}`, userAgent: req.get('user-agent') || '' }, next);
 });
 
 // A one-cue SRT covering the whole film, shown instead of the real file when

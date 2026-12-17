@@ -15,7 +15,7 @@ import { releaseMatch } from './release.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
-import { isEpisode, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
+import { episodeTitleOf, episodeTitlesMatch, isEpisode, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
 import { translateCues, translationConfigured } from './translate.js';
 
@@ -257,6 +257,40 @@ function sharedLines(texts, englishLines) {
   return lines.filter((l) => englishLines.has(l)).length / lines.length;
 }
 
+// Release names often carry the episode title ("S09E01.Freddys.Steak.House"),
+// and a streaming service may number a season differently from OpenSubtitles.
+// When OpenSubtitles' title for the number asked for is known and is another
+// episode, the season is searched for the title: found, that number is used
+// ({ episode }); not found, there is no subtitle ({ notFound }), as any file
+// would be another episode's. null: nothing to correct (no title in the name,
+// title unknown, or it matches).
+async function checkEpisodeTitle(results, { imdbId, season, episode, release, meta, log, trouble }) {
+  const wanted = episodeTitleOf(release);
+  if (!wanted) return null;
+  const os = results.filter((r) => r.provider === 'opensubtitles' && r.episodeNumber === episode && (r.seasonNumber == null || r.seasonNumber === season));
+  const shows = (extra = []) => [...new Set([meta.title, ...extra].filter(Boolean))];
+  const names = shows(os.map((r) => r.showTitle));
+  const verdicts = os.map((r) => ({ title: r.episodeTitle, match: episodeTitlesMatch(wanted, r.episodeTitle, names) }));
+  if (verdicts.some((v) => v.match === true)) return null;
+  const other = verdicts.find((v) => v.match === false);
+  if (!other) return null; // unknown: no evidence of a mismatch
+  const label = (n) => `S${String(season).padStart(2, '0')}E${String(n).padStart(2, '0')}`;
+  let season_ = [];
+  try {
+    season_ = await opensubtitles.seasonEpisodeTitles({ imdbId, season }, log);
+  } catch (e) {
+    trouble.push(`opensubtitles season search: ${e.message}`);
+    log(`[opensubtitles] season search failed: ${e.message}`);
+  }
+  const hit = season_.find((s) => s.episode !== episode && episodeTitlesMatch(wanted, s.title, shows([...names, s.showTitle])) === true);
+  if (!hit) {
+    log(`episode title "${wanted}" not found in season ${season}`);
+    return { notFound: true };
+  }
+  log(`episode title "${wanted}": ${label(episode)} is "${other.title}", using ${label(hit.episode)}`);
+  return { episode: hit.episode };
+}
+
 function noSubtitles(trouble) {
   const e = new Error('no usable Chinese or bilingual subtitles found');
   e.code = 'NO_SUBTITLES';
@@ -320,7 +354,7 @@ function describeTiming(a) {
 // `onTranslate` is called when a machine translation starts (it may cost money).
 export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
-  const video = { imdbId, season, episode };
+  let video = { imdbId, season, episode };
   const trouble = [];
   // Only assrt needs the title, so the IMDb-based searches start right away.
   const metaP = movieMeta(imdbId, log, isEpisode(video) ? 'series' : 'movie');
@@ -333,7 +367,16 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   log(`Aligner: ${findAlass() ? `alass (${findAlass()})` : 'built-in offset search (alass not found)'}`);
 
   log('\n== Search');
-  const results = prefilter(await searchP, release, orig, log);
+  let found = await searchP;
+  // The release names the episode: make sure the number asked for is it.
+  const titleCheck = isEpisode(video) ? await checkEpisodeTitle(found, { imdbId, season, episode, release, meta, log, trouble }) : null;
+  if (titleCheck?.notFound) throw noSubtitles(trouble);
+  if (titleCheck?.episode != null) {
+    episode = titleCheck.episode;
+    video = { imdbId, season, episode };
+    found = await searchAll({ imdbId, season, episode, meta: metaP }, log, trouble);
+  }
+  const results = prefilter(found, release, orig, log);
 
   // Human-made subs first. AI/MT ones are only downloaded for a side that
   // ends up with no human candidate, to save download quota.

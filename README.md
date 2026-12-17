@@ -227,6 +227,18 @@ node bin/fetch-subs.js tt0412142:1:6          # House, season 1 episode 6
    translations are not used. The Zimuku & SubHD add-on is asked like a player
    would (`/subtitles/movie/<id>.json`, `/subtitles/series/<id>:<s>:<e>.json`);
    its Chinese entries are downloaded from its own `path` on `ZHSUB_URL`.
+   * **Episode title check.** A release name may carry the episode title after
+     its number (`Kitchen.Nightmares.US.S09E01.Freddys.Steak.House.1080p...`),
+     and a streaming service may number a season differently from
+     OpenSubtitles. When OpenSubtitles' title for the number asked for is known
+     and is another episode, the whole season is searched once on
+     OpenSubtitles for the title. Found: every provider is searched again with
+     that episode number. Not found: no subtitle at all (no machine
+     translation either), as anything found would be another episode's.
+     Titles are compared in lower case without punctuation, ignoring the
+     show's name and "the", "a", "part"; they match when every word of the
+     shorter is in the longer. When the name has no title, or OpenSubtitles
+     has none (or only the show's name) for the number, nothing changes.
 2. **AI / machine-translation policy.** First the film's original language is
    decided from the first country Cinemeta lists. China, Hong Kong, Taiwan or
    Macau means Chinese; anything else means English/other.

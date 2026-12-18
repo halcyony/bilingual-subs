@@ -1,6 +1,6 @@
 {
   "name": "stremio-bilingual-subs",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "main": "index.js",
   "scripts": {
     "test": "node test/selftest.js && node test/pipeline.mock.js && node test/robustness.js && node test/addon.js && node test/opensubtitles.js && node test/spend.js",

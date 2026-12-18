@@ -79,3 +79,7 @@ Open for the owner:
 - 2026-12-18 · owner · v0.9 · "start M4 and the weekly problem report"; translation comparison first ("various comparisons, and their costs too"); spending cap: sure; version bump and lead handover: sure. Lead wrote M12 (weekly report, now), M13 (spend cap, after M11), M14 (translation comparison report, after M11)
 - 2026-12-18 · lead · v0.9-M4 · dispatched builder-15 (local_63ea4be6, builder/v0.9-M4) · base baea8db
 - 2026-12-18 · lead · v0.9-M12 · dispatched builder-16 (local_868ccc11, builder/v0.9-M12) · base baea8db
+- 2026-12-18 · builder-12 · v0.9-M11 · DONE 2e43549 + 9d95f0d (rejects any answer with lines left out, retries whole then halves, prompt keeps cue fragments); lead merged 16887e6
+- 2026-12-18 · builder-13 · v0.9-M10 · DONE e24097b; real One Piece run: retry with 1165 found English, SubSource Chinese rejected as not real Chinese, translated (about 2 cents). Lead merged d77e668 (NOTES conflict, kept both); npm test exit 0
+- 2026-12-18 · lead · v0.9-M4 · builder-15 asked which filename a prefetch uses; lead chose option A (guess next filename by swapping the episode number)
+- 2026-12-18 · owner · v0.9 · "push and deploy when everything's merged"

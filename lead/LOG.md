@@ -116,3 +116,7 @@ Process notes for the next lead
 - Dockhand: Stacks row button "Redeploy" (title), popup Pull images ticked by default, then "Deploy". Containers row: button after the logs button opens the terminal, then "Connect"; focus the last .xterm-helper-textarea, type, press Return separately, read the last .xterm-rows. No curl in the container.
 - Pangolin sign-in expires when the browser pane restarts; ask the owner to sign in.
 - When resolving merge conflicts with awk, use FNR not NR, and grep for conflict markers before committing.
+- 2026-12-18 · owner · translation · DeepL: skip (lines go one by one without context); keep Haiku + show notes. No key, no test milestone
+- 2026-12-18 · lead · v0.9 · production log since deploy (09:55): one real request, Avengers: Doomsday (movie) from ktor-client at 14:54; extras videoSize + filename, no videoHash; answered placeholder after 3 s (ktor-client gets the 3 s wait, not 8 s); search took 2 min (zhsubtitle download 502), result merged; no later list or /sub fetch logged. No hash match, prefetch, translation or spend yet
+- 2026-12-18 · lead · v0.10 · Nuvio report ideas 1, 3, 4, 5 found already done (6 h cache for finished lists, no-store while pending, 8 s wait for Nuvio Android, per-app stats, README audio-sync note); idea 2 done in v0.8-M2. No milestone needed
+- 2026-12-18 · owner · v0.10-M1 · go-ahead ("do all"); lead wrote brief (spend in daily stats line and weekly report)

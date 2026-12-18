@@ -75,3 +75,4 @@ Open for the owner:
 - 2026-12-18 · owner · v0.9 · "start M10 and M3"; run in parallel, lead merges the pipeline overlap
 - 2026-12-18 · lead · v0.9-M10 · dispatched builder-13 (local_645a47c2, builder/v0.9-M10) · base ff0bbcd
 - 2026-12-18 · lead · v0.9-M3 · dispatched builder-14 (local_1a1507f8, builder/v0.9-M3) · base ff0bbcd
+- 2026-12-18 · owner · v0.9-M3 · asked that hash matching never reduce what is found; lead told builder-14: preference only, separate hash search if the API filters, test with a non-matching hash

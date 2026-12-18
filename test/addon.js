@@ -667,5 +667,158 @@ await test('once a day the housekeeping pass logs one line per app with the coun
   assert.deepEqual(await restarted.currentStats(), next, 'the new day is on disk');
 });
 
+// Weekly problem report (v0.9-M12).
+const report = await import('../src/report.js');
+const { readFileSync, rmSync, existsSync } = await import('node:fs');
+const DAY = 24 * 3600 * 1000;
+const srtOf = (texts) => texts.map((t, i) => `${i + 1}\n00:00:${String(i).padStart(2, '0')},000 --> 00:00:${String(i).padStart(2, '0')},900\n${t}\n`).join('\n');
+const clean = (n = 200) => srtOf(Array.from({ length: n }, (_, i) => `中文${i}\nEnglish ${i}`));
+
+await test('a finished job (the mocked search above) leaves one record', async () => {
+  const recs = await report.readRecords();
+  assert.ok(recs.length >= 1, 'a record was written');
+  for (const r of recs) {
+    assert.ok(Number.isFinite(r.at) && r.id && r.outcome, JSON.stringify(r));
+    assert.ok(Array.isArray(r.warnings));
+  }
+});
+
+await test('a translated result with a run of empty Chinese cues is flagged; a full one is not', () => {
+  const video = { imdbId: 'tt0251497', season: 3, episode: 4 };
+  const texts = Array.from({ length: 300 }, (_, i) => (i === 120 || i === 121 ? `English ${i}` : `中文${i}\nEnglish ${i}`));
+  const mt = (srt) => ({ srt, mode: 'translated', altShiftMs: null, chosen: { id: '123 (deepl)', ai: 'machine-translated by deepl' }, reference: { id: 'opensubtitles:123', release: { score: 0.5 } } });
+  const bad = report.jobRecord(video, 'Hells.Kitchen.S03E04.mkv', { result: mt(srtOf(texts)) });
+  assert.equal(bad.outcome, 'translated');
+  assert.equal(bad.engine, 'deepl');
+  assert.equal(bad.en, 'opensubtitles:123');
+  assert.deepEqual(bad.warnings, ['2 of 300 cues without Chinese (longest run 2)']);
+  const good = report.jobRecord(video, 'Hells.Kitchen.S03E04.mkv', { result: mt(clean(300)) });
+  assert.deepEqual(good.warnings, []);
+  // A single empty cue in 300 is under 1% and no run: not flagged.
+  const one = texts.map((t, i) => (i === 121 ? `中文${i}\nEnglish ${i}` : t));
+  assert.deepEqual(report.jobRecord(video, 'x.mkv', { result: mt(srtOf(one)) }).warnings, []);
+});
+
+await test('the other warning signs and failed outcomes are recorded', () => {
+  const video = { imdbId: 'tt0983514', season: 9, episode: 1 };
+  const merged = report.jobRecord(video, 'KN.S09E01.mkv', { result: { srt: clean(), mode: 'merged', altShiftMs: 1000, chosen: { id: 'assrt:9' }, reference: { id: 'opensubtitles:5', release: { score: 0 } } } });
+  assert.equal(merged.zh, 'assrt:9');
+  assert.deepEqual(merged.warnings, ['alt timing used (1.0s)', 'English reference has no release match']);
+  const noSubs = Object.assign(new Error('no usable Chinese or bilingual subtitles found'), { code: 'NO_SUBTITLES', transient: false });
+  assert.equal(report.jobRecord(video, null, { error: noSubs }).outcome, 'nothing');
+  const seen = {};
+  report.watchLine(seen, 'Episode: Kitchen Nightmares (2007)  tt0983514:9:1  [US]');
+  report.watchLine(seen, 'episode title "freddys steak house" not found in season 9');
+  const r = report.jobRecord(video, 'KN.S09E01.mkv', { error: noSubs, seen });
+  assert.equal(r.outcome, 'title-mismatch');
+  assert.equal(r.title, 'Kitchen Nightmares');
+  assert.equal(report.jobRecord(video, null, { error: new Error('quota used up') }).outcome, 'failed: quota used up');
+});
+
+await test('a week of records gives a report listing only the problem titles, with their reasons', () => {
+  const now = Date.UTC(2026, 11, 18, 12);
+  const at = (days) => now - days * DAY;
+  const rec = (o) => ({ zh: null, en: null, engine: null, warnings: [], season: null, episode: null, file: null, title: null, ...o });
+  const records = [
+    rec({ at: at(1), id: 'tt0111161', imdbId: 'tt0111161', title: 'The Shawshank Redemption', outcome: 'merged', zh: 'a', en: 'b' }),
+    rec({ at: at(2), id: 'tt0412142:1:6', imdbId: 'tt0412142', title: 'House', outcome: 'bilingual' }),
+    rec({ at: at(2), id: 'tt0388629:1:1', imdbId: 'tt0388629', title: 'One Piece', outcome: 'nothing' }),
+    rec({ at: at(3), id: 'tt0983514:9:1', imdbId: 'tt0983514', title: 'Kitchen Nightmares', file: 'KN.S09E01.mkv', outcome: 'title-mismatch' }),
+    rec({ at: at(3), id: 'tt0251497:3:4', imdbId: 'tt0251497', title: "Hell's Kitchen", outcome: 'translated', engine: 'deepl', warnings: ['2 of 300 cues without Chinese (longest run 2)'] }),
+    rec({ at: at(4), id: 'tt0251497:3:5', imdbId: 'tt0251497', title: "Hell's Kitchen", outcome: 'merged', warnings: ['alt timing used (1.0s)'] }),
+    rec({ at: at(5), id: 'tt9999999', imdbId: 'tt9999999', outcome: 'failed: quota used up' }),
+    // rebuilt later in the week and clean now: the latest record counts
+    rec({ at: at(6), id: 'tt0903747:1:1', imdbId: 'tt0903747', title: 'Breaking Bad', outcome: 'nothing' }),
+    rec({ at: at(1), id: 'tt0903747:1:1', imdbId: 'tt0903747', title: 'Breaking Bad', outcome: 'merged' }),
+    // older than the week: left out
+    rec({ at: at(9), id: 'tt0000001', imdbId: 'tt0000001', title: 'Old', outcome: 'nothing' }),
+  ];
+  const rep = report.buildReport(records, { from: now - 7 * DAY, to: now + 1 });
+  assert.deepEqual(rep.problems.map((p) => p.show), ["Hell's Kitchen (tt0251497)", 'Kitchen Nightmares (tt0983514)', 'One Piece (tt0388629)', 'tt9999999']);
+  assert.deepEqual(rep.problems[0].items.map((i) => [i.id, i.reasons]), [
+    ['tt0251497:3:4', ['translated', '2 of 300 cues without Chinese (longest run 2)']],
+    ['tt0251497:3:5', ['alt timing used (1.0s)']],
+  ]);
+  assert.deepEqual(rep.counts, { merged: 3, bilingual: 1, translated: 1, 'chinese-only': 0, nothing: 1, 'title-mismatch': 1, failed: 1 });
+  const text = report.formatReport(rep);
+  assert.match(text, /- tt0983514:9:1 KN\.S09E01\.mkv: title-mismatch/);
+  assert.match(text, /- tt0388629:1:1: nothing/);
+  assert.match(text, /- tt9999999: failed: quota used up/);
+  assert.doesNotMatch(text, /Shawshank|House|Breaking Bad|Old/);
+  assert.match(text, /## Summary\n- merged: 3\n- bilingual: 1\n- translated: 1/);
+});
+
+await test('job records older than 8 weeks are dropped', async () => {
+  const now = Date.now();
+  const video = { imdbId: 'tt0111161' };
+  const result = { srt: clean(), mode: 'merged', altShiftMs: null, chosen: { id: 'a' }, reference: null };
+  rmSync(path.join(process.env.LOGS_DIR, 'jobs.jsonl'), { force: true });
+  await report.recordJob(video, 'old.mkv', { result }, now - 8 * 7 * DAY - 1000);
+  await report.recordJob(video, 'kept.mkv', { result }, now - 8 * 7 * DAY + 60000);
+  await report.recordJob(video, 'new.mkv', { result }, now);
+  assert.equal(await report.pruneRecords(now), 1);
+  assert.deepEqual((await report.readRecords()).map((r) => r.file), ['kept.mkv', 'new.mkv']);
+  assert.equal(await report.pruneRecords(now), 0);
+});
+
+await test('the weekly report is written once per 7 days, with one log line', async () => {
+  const logs = process.env.LOGS_DIR;
+  for (const n of ['report-state.json', 'jobs.jsonl']) rmSync(path.join(logs, n), { force: true });
+  const start = Date.UTC(2026, 11, 1, 12);
+  await report.recordJob({ imdbId: 'tt0388629', season: 1, episode: 1 }, null,
+    { error: Object.assign(new Error('none'), { code: 'NO_SUBTITLES' }), seen: { title: 'One Piece' } }, start + DAY);
+  const lines = [];
+  const log = (l) => lines.push(l);
+  assert.equal(await report.reportTick(log, start), null, 'the first tick starts the week');
+  assert.equal(await report.reportTick(log, start + 6 * DAY), null);
+  const file = await report.reportTick(log, start + 7 * DAY);
+  const name = `report-${new Date(start + 7 * DAY).toLocaleString('sv-SE').slice(0, 10)}`;
+  assert.equal(file, path.join(logs, `${name}.md`));
+  assert.match(readFileSync(file, 'utf8'), /## One Piece \(tt0388629\)\n- tt0388629 S01E01: nothing/);
+  assert.ok(existsSync(path.join(logs, `${name}.json`)));
+  assert.equal(await report.reportTick(log, start + 7 * DAY + 3600000), null, 'not again the same week');
+  assert.equal(await report.reportTick(log, start + 13 * DAY), null);
+  assert.ok(await report.reportTick(log, start + 14 * DAY));
+  const weekly = lines.filter((l) => l.startsWith('report:'));
+  assert.equal(weekly.length, 2);
+  assert.equal(weekly[0], `report: weekly problem report written to logs/${name}.md (1 problem title(s) of 1)`);
+});
+
+await test('the report route answers with the token and refuses without it', async () => {
+  const { config } = await import('../src/config.js');
+  const realToken = config.addonToken;
+  config.addonToken = 'sekrit-tok';
+  let app;
+  try {
+    ({ app } = await import(`../bin/server.js?token=${Math.random()}`));
+  } finally {
+    config.addonToken = realToken;
+  }
+  // The latest report written by the previous test; make it mention the token
+  // to check it is never sent.
+  const logs = process.env.LOGS_DIR;
+  const { readdirSync } = await import('node:fs');
+  const md = readdirSync(logs).filter((n) => /^report-.*\.md$/.test(n)).sort().pop();
+  writeFileSync(path.join(logs, md), `${readFileSync(path.join(logs, md), 'utf8')}\nsekrit-tok\n`);
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const r = await fetch(`${base}/sekrit-tok/report`);
+    assert.equal(r.status, 200);
+    const text = await r.text();
+    assert.match(text, /# Problem report/);
+    assert.match(text, /## Summary/);
+    assert.doesNotMatch(text, /sekrit-tok/);
+    const j = await fetch(`${base}/sekrit-tok/report.json`);
+    assert.equal(j.status, 200);
+    assert.ok(Array.isArray((await j.json()).problems));
+    assert.equal((await fetch(`${base}/report`)).status, 404, 'no token');
+    assert.equal((await fetch(`${base}/report.json`)).status, 404, 'no token');
+    assert.equal((await fetch(`${base}/wrong-tok/report`)).status, 404, 'wrong token');
+  } finally {
+    srv.close();
+  }
+});
+
 console.log(`\n${passed} passed`);
 process.exit(0);

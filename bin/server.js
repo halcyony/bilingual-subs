@@ -13,6 +13,7 @@ import { parseVideoId, videoLabel } from '../src/episode.js';
 import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
+import { latestReport } from '../src/report.js';
 
 const token = config.addonToken;
 const prefix = token ? `/${token}` : '';
@@ -96,6 +97,18 @@ const serveSub = async (req, res) => {
 };
 routes.get('/sub/:videoId/:file/:name.srt', serveSub);
 routes.get('/sub/:videoId/:file.srt', serveSub);
+
+// The latest weekly problem report (src/report.js), for the owner in a
+// browser and the lead by fetch. Behind the token like everything else.
+const serveReport = (json) => async (req, res) => {
+  const rep = await latestReport().catch(() => null);
+  res.set('Cache-Control', 'no-store');
+  if (!rep || (json && !rep.json)) return res.status(404).type('text/plain').send('No weekly report has been written yet.');
+  if (json) return res.type('application/json; charset=utf-8').send(hideToken(rep.json));
+  res.type('text/plain; charset=utf-8').send(hideToken(rep.md));
+};
+routes.get('/report.json', serveReport(true));
+routes.get('/report', serveReport(false));
 
 routes.get('/', (req, res) => res.redirect(`${prefix}/manifest.json`));
 routes.use(addonRouter(buildAddon(log)));

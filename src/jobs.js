@@ -4,6 +4,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { run, seriesMeta } from './pipeline.js';
 import { videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
+import { recordJob, watchLine } from './report.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -76,7 +77,8 @@ const translating = new Set();
 export const isTranslating = (key) => translating.has(key);
 // `file`: { videoHash, videoSize } of the video, when the player sent them.
 // `extra`: more run() options (a prefetch passes translate: false).
-const runPipeline = async (video, filename, log, file = {}, extra = {}) => {
+// `seen` collects what the weekly report needs from the log (see report.js).
+const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {}) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   try {
@@ -85,7 +87,10 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}) => {
       release: filename || null,
       videoHash: file.videoHash || null,
       videoSize: file.videoSize || null,
-      log: (l) => log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n')),
+      log: (l) => {
+        l.split('\n').forEach((x) => watchLine(seen, x));
+        log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n'));
+      },
       onTranslate: () => translating.add(key),
       ...extra,
     });
@@ -138,11 +143,15 @@ export function ensure(video, filename, log = console.log, file = {}) {
       if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
     }
     await slot();
+    const seen = {};
     try {
-      const saved = await save(key, await runPipeline(video, filename, log, file));
+      const result = await runPipeline(video, filename, log, file, {}, seen);
+      const saved = await save(key, result);
+      await recordJob(video, filename, { result, seen });
       prefetchNext(video, filename, log);
       return saved;
     } catch (e) {
+      await recordJob(video, filename, { error: e, seen });
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
       const ttlMs = e.code === 'NO_SUBTITLES' && !e.transient ? FAIL_TTL_MS : RETRY_TTL_MS;
@@ -178,11 +187,15 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     }
     if (Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     await slot();
+    const seen = {};
     try {
-      await save(key, await runPipeline(video, filename, log, file));
+      const result = await runPipeline(video, filename, log, file, {}, seen);
+      await save(key, result);
+      await recordJob(video, filename, { result, seen });
       log(`${labelOf(video, filename)} saved subtitle rebuilt`);
       return true;
     } catch (e) {
+      await recordJob(video, filename, { error: e, seen });
       log(`${labelOf(video, filename)} rebuild failed, keeping the saved subtitle: ${e.message}`);
       // Note the attempt so it isn't repeated on every play.
       const again = e.code !== 'NO_SUBTITLES' || Boolean(e.transient);

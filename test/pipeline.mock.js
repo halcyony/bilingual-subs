@@ -90,6 +90,8 @@ let claudeMode = 'ok'; // 'ok' | 'down' | 'busy' (429 while another request is r
 let claudeInFlight = 0;
 let ssTraditional = false;
 let deeplGate = null;
+let deeplAnswer = null; // a scenario can change DeepL's translations (reorder, drop)
+let claudeAnswer = null; // a scenario can change Claude's answer lines: (lines, call) => lines
 const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, wyzieSearch: [], wyzieDownload: [], subsource: [], zhsub: [] };
 let zhsubMode = 'ok'; // 'ok' | 'down' | 'slow'
 // OpenSubtitles' episode titles by number (feature_details), or null for none.
@@ -203,7 +205,15 @@ globalThis.fetch = async (url, opts = {}) => {
     const body = JSON.parse(opts.body);
     assert.equal(body.target_lang, 'ZH-HANS');
     assert.ok(body.text.length <= 50, 'DeepL takes at most 50 texts per request');
-    return json({ translations: body.text.map((t) => ({ detected_source_language: 'EN', text: toZh(t) })) });
+    // Each text carries a numbered tag (tag_handling xml), handed back as is.
+    const xmlUn = (t) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const xmlEsc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let translations = body.text.map((t) => {
+      const tag = t.match(/^<x n="\d+"\/>/)?.[0] ?? '';
+      return { detected_source_language: 'EN', text: tag + xmlEsc(toZh(xmlUn(t.slice(tag.length)))) };
+    });
+    if (deeplAnswer) translations = deeplAnswer(translations);
+    return json({ translations });
   }
   if (u.host === 'api.anthropic.com' && u.pathname === '/v1/messages') {
     calls.claude++;
@@ -218,7 +228,9 @@ globalThis.fetch = async (url, opts = {}) => {
     assert.equal(body.output_config.format.type, 'json_schema');
     const prompt = body.messages[0].content;
     const items = JSON.parse(prompt.slice(prompt.indexOf('Translate:\n') + 'Translate:\n'.length));
-    const text = JSON.stringify({ lines: items.map((it) => ({ i: it.i, zh: toZh(it.en) })) });
+    let lines = items.map((it) => ({ i: it.i, en_start: it.en.split(' ').slice(0, 3).join(' '), zh: toZh(it.en) }));
+    if (claudeAnswer) lines = claudeAnswer(lines, calls.claude);
+    const text = JSON.stringify({ lines });
     return json({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
     } finally {
       claudeInFlight--;
@@ -605,6 +617,116 @@ r = await run({ imdbId: 'tt0111161', release, log: quiet });
 assert.equal(r.mode, 'translated');
 assert.ok(r.srt.includes('希望是一件好事。\nHope is a good thing.'), 'every line still translated');
 claudeMode = 'ok';
+
+console.log('\n### Scenario 17d: translated lines always belong to their own cue');
+{
+  const { translateCues } = await import('../src/translate.js');
+  // 1,200 different lines (ten chunks), each sentence running over two cues,
+  // as dialogue does (Hell's Kitchen S21E01, where the drift was seen).
+  const enLines = Array.from({ length: 1200 }, (_, k) =>
+    k % 2 ? `ends with words number ${k}.` : `Sentence ${k} starts here and`);
+  const reference = { cues: enLines.map((text) => ({ text })), hash: 'm11' };
+  const right = enLines.map((l) => toZh(l));
+  const saved = { deepl: config.translate.deeplKey, claude: config.translate.anthropicKey };
+  config.translate.anthropicKey = 'claude-test';
+  const touches = (lines, i) => lines.some((l) => l.i === i);
+  // The seen pattern: numbers in order, en_start right, but the Chinese runs
+  // further ahead through the request (sentences merged and split again), and
+  // the last numbers come back empty because the lines ran out.
+  const driftAhead = (lines) => {
+    const n = lines.length;
+    return lines
+      .map((l, k) => ({ ...l, zh: lines[k + Math.floor((3 * k) / n)]?.zh }))
+      .filter((l) => l.zh !== undefined);
+  };
+  // Skips three numbers, then answers each later line with the line before it.
+  const skipAndShift = (lines) => {
+    const s = lines[Math.floor(lines.length / 3)].i;
+    return lines
+      .filter((l) => l.i < s || l.i > s + 2)
+      .map((l) => (l.i <= s + 2 ? l : { ...l, en_start: lines.find((x) => x.i === l.i - 1).en_start, zh: lines.find((x) => x.i === l.i - 1).zh }));
+  };
+  const rightOrEmpty = (got) => got.forEach((zh, k) => assert.ok(zh === right[k] || zh === '', `line ${k} holds another line: ${zh}`));
+  const run_ = async (hash) => {
+    const logs = [];
+    const before = calls.claude;
+    const t = await translateCues({ ...reference, hash }, { log: (l) => logs.push(l) });
+    return { t, logs, asked: calls.claude - before };
+  };
+  config.translate.deeplKey = '';
+
+  // a correct answer is used as it is: one request per chunk, nothing retried
+  let { t, logs, asked } = await run_('m11-ok');
+  assert.deepEqual(t.lines, right, 'a correct answer is unchanged');
+  assert.equal(asked, 10, '1,200 lines in ten chunks, none asked again');
+  assert.ok(!logs.some((l) => /asking/.test(l)), logs.join('\n'));
+
+  // drift ahead with an empty end, in full chunks only: asked again, then the
+  // halves come back right, so every line is right
+  claudeAnswer = (lines) => (lines.length === 120 && touches(lines, 200) ? driftAhead(lines) : lines);
+  ({ t, logs, asked } = await run_('m11-drift'));
+  claudeAnswer = null;
+  assert.deepEqual(t.lines, right, 'every line its own after the halves');
+  assert.equal(asked, 10 + 1 + 2, 'asked again once, then in two halves');
+  assert.ok(logs.some((l) => /lines 121-240: 2 line\(s\) left out, from line 239; asking again/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /lines 121-240: .* again; asking in halves/.test(l)), logs.join('\n'));
+
+  // drift ahead every time, halves too: the half that drifts is left empty,
+  // no line ever holds another line's Chinese
+  claudeAnswer = (lines) => (touches(lines, 200) ? driftAhead(lines) : lines);
+  ({ t, logs, asked } = await run_('m11-drift-always'));
+  claudeAnswer = null;
+  rightOrEmpty(t.lines);
+  assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
+  assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''), 'the half that drifts has no Chinese');
+  assert.deepEqual(t.lines.slice(240), right.slice(240));
+  assert.ok(logs.some((l) => /lines 181-240: .*left out.*its 60 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
+
+  // skipped numbers, then every later line one off, every time: right or empty
+  claudeAnswer = (lines) => (touches(lines, 200) ? skipAndShift(lines) : lines);
+  ({ t, logs } = await run_('m11-skip'));
+  claudeAnswer = null;
+  rightOrEmpty(t.lines);
+  assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''));
+  assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
+  assert.ok(logs.some((l) => /lines 121-240: line 164 answered for "Sentence 162 starts"; asking again/.test(l)), logs.join('\n'));
+
+  // one line answered for the wrong English, numbering intact: caught too
+  let bad = 1;
+  claudeAnswer = (lines) =>
+    touches(lines, 30) && bad-- > 0 ? lines.map((l) => (l.i === 30 ? { ...l, en_start: lines[29].en_start, zh: lines[29].zh } : l)) : lines;
+  ({ t, logs } = await run_('m11-mismatch'));
+  claudeAnswer = null;
+  assert.deepEqual(t.lines, right);
+  assert.ok(logs.some((l) => /line 31 answered for "ends with words"/.test(l)), logs.join('\n'));
+
+  // DeepL: a batch in another order, or short, is never shifted onto the cues
+  config.translate.deeplKey = 'deepl-test:fx';
+  deeplMode = 'ok';
+  for (const [what, change] of [
+    ['out of order', (tr) => (tr.length > 10 ? [tr[1], tr[0], ...tr.slice(2)] : tr)],
+    ['short', (tr) => tr.slice(1)],
+  ]) {
+    deeplAnswer = change;
+    ({ t, logs } = await run_(`m11-deepl-${what}`));
+    deeplAnswer = null;
+    assert.deepEqual(t.lines, right, `DeepL ${what}: every line still its own`);
+    assert.match(t.engine, /claude/, `DeepL ${what}: Claude takes over`);
+    assert.ok(logs.some((l) => /DeepL failed/.test(l)), logs.join('\n'));
+  }
+  // and without Claude to take over, it fails rather than serve shifted lines
+  config.translate.anthropicKey = '';
+  deeplAnswer = (tr) => [tr[1], tr[0], ...tr.slice(2)];
+  await assert.rejects(translateCues({ ...reference, hash: 'm11-noclaude' }, { log: quiet }), /out of order/);
+  deeplAnswer = null;
+  // a DeepL batch in order is used as it is
+  ({ t } = await run_('m11-deepl'));
+  assert.equal(t.engine, 'DeepL');
+  assert.deepEqual(t.lines, right);
+
+  config.translate.deeplKey = saved.deepl;
+  config.translate.anthropicKey = saved.claude;
+}
 
 console.log('\n### Scenario 18: both translators fail → retried soon, not remembered for hours');
 deeplMode = 'down';

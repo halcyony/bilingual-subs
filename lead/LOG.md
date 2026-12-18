@@ -89,3 +89,4 @@ Open for the owner:
 - 2026-12-18 · lead · v0.9 · Build image run 28 ok; Dockhand Redeploy (Pull images); check-deploy in container: version 0.9.0, all checks passed, exit 0; bin/report.js runs (empty week, records start now)
 - 2026-12-18 · builder-18 · v0.9-M14 · DONE b36cc31 (report lead/reports/translation-comparison.md, about US$2.6). Finding: Haiku 5.5 thinking can pass max_tokens 8000 and fail a whole translation; server log shows 8 translations all completed, no 'stopped early' so far. Recommends cap 16000 + PARALLEL 5, then Haiku + show notes (~$0.04/episode). Lead merged b9ec85c; awaiting owner's choice
 - 2026-12-18 · owner · v0.9 · chose "Haiku + show notes"; lead wrote v0.9-M15 (cap 16000, fewer parallel, notes request)
+- 2026-12-18 · lead · v0.9-M15 · dispatched builder-19 (local_bf58abff, builder/v0.9-M15) · base 4677aa3

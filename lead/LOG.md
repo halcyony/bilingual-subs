@@ -73,3 +73,5 @@ Open for the owner:
 - 2026-12-18 · owner · v0.9 · drift was Hell's Kitchen (machine-translated Chinese), not Kitchen Nightmares: a few cues with no Chinese, then Chinese a few lines behind, English fine. Lead wrote v0.9-M11 (check translated lines belong to their cue)
 - 2026-12-18 · lead · v0.9-M11 · confirmed on server file (results/a570c7277ab8394ec34c.srt, Hell's Kitchen S21E01, claude-haiku-5-5, 1169 cues): empty zh at cues 118-119 and 236-239 (ends of 120-line chunks); within each chunk zh drifts ahead of en, about 3 cues by cue 143. Passed to builder-12
 - 2026-12-18 · owner · v0.9 · "start M10 and M3"; run in parallel, lead merges the pipeline overlap
+- 2026-12-18 · lead · v0.9-M10 · dispatched builder-13 (local_645a47c2, builder/v0.9-M10) · base ff0bbcd
+- 2026-12-18 · lead · v0.9-M3 · dispatched builder-14 (local_1a1507f8, builder/v0.9-M3) · base ff0bbcd

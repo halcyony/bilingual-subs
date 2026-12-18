@@ -90,6 +90,8 @@ let claudeMode = 'ok'; // 'ok' | 'down' | 'busy' (429 while another request is r
 let claudeInFlight = 0;
 let ssTraditional = false;
 let deeplGate = null;
+let deeplAnswer = null; // a scenario can change DeepL's translations (reorder, drop)
+let claudeAnswer = null; // a scenario can change Claude's answer lines: (lines, call) => lines
 const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, wyzieSearch: [], wyzieDownload: [], subsource: [], zhsub: [] };
 let zhsubMode = 'ok'; // 'ok' | 'down' | 'slow'
 // OpenSubtitles' episode titles by number (feature_details), or null for none.
@@ -203,7 +205,15 @@ globalThis.fetch = async (url, opts = {}) => {
     const body = JSON.parse(opts.body);
     assert.equal(body.target_lang, 'ZH-HANS');
     assert.ok(body.text.length <= 50, 'DeepL takes at most 50 texts per request');
-    return json({ translations: body.text.map((t) => ({ detected_source_language: 'EN', text: toZh(t) })) });
+    // Each text carries a numbered tag (tag_handling xml), handed back as is.
+    const xmlUn = (t) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const xmlEsc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let translations = body.text.map((t) => {
+      const tag = t.match(/^<x n="\d+"\/>/)?.[0] ?? '';
+      return { detected_source_language: 'EN', text: tag + xmlEsc(toZh(xmlUn(t.slice(tag.length)))) };
+    });
+    if (deeplAnswer) translations = deeplAnswer(translations);
+    return json({ translations });
   }
   if (u.host === 'api.anthropic.com' && u.pathname === '/v1/messages') {
     calls.claude++;
@@ -218,7 +228,9 @@ globalThis.fetch = async (url, opts = {}) => {
     assert.equal(body.output_config.format.type, 'json_schema');
     const prompt = body.messages[0].content;
     const items = JSON.parse(prompt.slice(prompt.indexOf('Translate:\n') + 'Translate:\n'.length));
-    const text = JSON.stringify({ lines: items.map((it) => ({ i: it.i, zh: toZh(it.en) })) });
+    let lines = items.map((it) => ({ i: it.i, en_start: it.en.split(' ').slice(0, 3).join(' '), zh: toZh(it.en) }));
+    if (claudeAnswer) lines = claudeAnswer(lines, calls.claude);
+    const text = JSON.stringify({ lines });
     return json({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
     } finally {
       claudeInFlight--;
@@ -605,6 +617,100 @@ r = await run({ imdbId: 'tt0111161', release, log: quiet });
 assert.equal(r.mode, 'translated');
 assert.ok(r.srt.includes('希望是一件好事。\nHope is a good thing.'), 'every line still translated');
 claudeMode = 'ok';
+
+console.log('\n### Scenario 17d: translated lines always belong to their own cue');
+{
+  const { translateCues } = await import('../src/translate.js');
+  // 300 different lines, so a line one off is told apart from the right one.
+  const enLines = Array.from({ length: 300 }, (_, k) => `Line number ${k} is spoken here.`);
+  const reference = { cues: enLines.map((text) => ({ text })), hash: 'm11' };
+  const right = enLines.map((l) => toZh(l));
+  const saved = { deepl: config.translate.deeplKey, claude: config.translate.anthropicKey };
+  config.translate.anthropicKey = 'claude-test';
+  // Skips 115-117, then answers each later line with the line before it.
+  const skipAndShift = (lines) => {
+    const kept = lines.filter((l) => l.i < 115 || l.i > 117);
+    return kept.map((l) => {
+      if (l.i < 118) return l;
+      const prev = lines.find((x) => x.i === l.i - 1) ?? { en_start: `Line number ${l.i - 1}`, zh: toZh(enLines[l.i - 1]) };
+      return { i: l.i, en_start: prev.en_start, zh: prev.zh };
+    });
+  };
+  const offByOne = (got) => got.some((zh, k) => k > 0 && zh !== '' && zh === right[k - 1]);
+
+  // a correct answer is used as it is: one request per chunk, nothing retried
+  config.translate.deeplKey = '';
+  let logs = [];
+  let base = calls.claude;
+  let t = await translateCues(reference, { log: (l) => logs.push(l) });
+  assert.deepEqual(t.lines, right, 'a correct answer is unchanged');
+  assert.equal(calls.claude - base, 3, '300 lines in three chunks, none asked again');
+  assert.ok(!logs.some((l) => /asking/.test(l)), logs.join('\n'));
+
+  // misnumbered every time: each line is right or empty, never another line's
+  logs = [];
+  base = calls.claude;
+  claudeAnswer = (lines) => (lines.some((l) => l.i === 116) ? skipAndShift(lines) : lines);
+  t = await translateCues(reference, { log: (l) => logs.push(l) });
+  claudeAnswer = null;
+  assert.equal(t.lines.length, 300);
+  t.lines.forEach((zh, k) => assert.ok(zh === right[k] || zh === '', `line ${k}: ${zh}`));
+  assert.ok(!offByOne(t.lines), 'no line holds the line before it');
+  assert.deepEqual(t.lines.slice(0, 115), right.slice(0, 115), 'lines before the skip are kept');
+  assert.deepEqual(t.lines.slice(115, 120), ['', '', '', '', ''], 'from the skip to the end of the chunk: empty');
+  assert.deepEqual(t.lines.slice(120), right.slice(120), 'the other chunks are untouched');
+  assert.equal(calls.claude - base, 3 + 1 + 2, 'asked again once, then in two halves');
+  assert.ok(logs.some((l) => /lines 1-120: skipped 3 line\(s\) from 116.*asking again/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /asking in halves/.test(l)));
+  assert.ok(logs.some((l) => /lines 61-120: .*5 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
+
+  // misnumbered once: the second answer is used, every line right
+  logs = [];
+  let bad = 1;
+  claudeAnswer = (lines) => (lines.some((l) => l.i === 116) && bad-- > 0 ? skipAndShift(lines) : lines);
+  t = await translateCues(reference, { log: (l) => logs.push(l) });
+  claudeAnswer = null;
+  assert.deepEqual(t.lines, right, 'the retry gives every line');
+  assert.equal(logs.filter((l) => /asking again/.test(l)).length, 1);
+
+  // one line answered for the wrong English, with numbering intact: caught too
+  logs = [];
+  bad = 1;
+  claudeAnswer = (lines) =>
+    lines.some((l) => l.i === 30) && bad-- > 0 ? lines.map((l) => (l.i === 30 ? { ...l, en_start: 'Line number 29', zh: right[29] } : l)) : lines;
+  t = await translateCues(reference, { log: (l) => logs.push(l) });
+  claudeAnswer = null;
+  assert.deepEqual(t.lines, right);
+  assert.ok(logs.some((l) => /line 31 answered for "Line number 29"/.test(l)), logs.join('\n'));
+
+  // DeepL: a batch in another order, or short, is never shifted onto the cues
+  config.translate.deeplKey = 'deepl-test:fx';
+  deeplMode = 'ok';
+  for (const [what, change] of [
+    ['out of order', (tr) => (tr.length > 10 ? [tr[1], tr[0], ...tr.slice(2)] : tr)],
+    ['short', (tr) => tr.slice(1)],
+  ]) {
+    logs = [];
+    deeplAnswer = change;
+    t = await translateCues({ ...reference, hash: `m11-${what}` }, { log: (l) => logs.push(l) });
+    deeplAnswer = null;
+    assert.deepEqual(t.lines, right, `DeepL ${what}: every line still its own`);
+    assert.match(t.engine, /claude/, `DeepL ${what}: Claude takes over`);
+    assert.ok(logs.some((l) => /DeepL failed/.test(l)), logs.join('\n'));
+  }
+  // and without Claude to take over, it fails rather than serve shifted lines
+  config.translate.anthropicKey = '';
+  deeplAnswer = (tr) => [tr[1], tr[0], ...tr.slice(2)];
+  await assert.rejects(translateCues({ ...reference, hash: 'm11-noclaude' }, { log: quiet }), /out of order/);
+  deeplAnswer = null;
+  // a DeepL batch in order is used as it is
+  t = await translateCues({ ...reference, hash: 'm11-deepl' }, { log: quiet });
+  assert.equal(t.engine, 'DeepL');
+  assert.deepEqual(t.lines, right);
+
+  config.translate.deeplKey = saved.deepl;
+  config.translate.anthropicKey = saved.claude;
+}
 
 console.log('\n### Scenario 18: both translators fail → retried soon, not remembered for hours');
 deeplMode = 'down';

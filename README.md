@@ -292,7 +292,13 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      when `DEEPL_API_KEY` or `ANTHROPIC_API_KEY` is set: DeepL first, Claude
      (`TRANSLATE_MODEL`) when DeepL's allowance is used up or it
      fails. DeepL's remaining allowance is checked first, so a translation is
-     never left half done. The result starts with a 【机器翻译】 line, is
+     never left half done. Every translated line is checked to belong to its
+     own cue: DeepL texts carry a numbered tag that must come back in order
+     (otherwise DeepL counts as failed), and Claude returns each line's first
+     English words (`en_start`) with its number. A Claude chunk with skipped,
+     reordered or mismatched lines is asked again once, then in two halves;
+     what still can't be matched is left without Chinese, never shifted onto
+     the wrong cue. The result starts with a 【机器翻译】 line, is
      cached per English file (translated once), and is rebuilt every 6 hours
      like a degraded result, so a human Chinese sub replaces it once uploaded.
 

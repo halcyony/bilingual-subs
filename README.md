@@ -350,16 +350,22 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      own cue: DeepL texts carry a numbered tag that must come back in order
      (otherwise DeepL counts as failed), and Claude returns each line's first
      English words (`en_start`) with its number, and is told to keep a
-     sentence that runs over several cues split as it is. A Claude chunk with
+     sentence that runs over several cues split as it is. Before the chunks,
+     one Claude request reads the whole episode and writes show notes: a short
+     summary, how people speak, and one fixed Chinese form for each name and
+     recurring term. Every chunk (120 lines, 5 at a time, `max_tokens` 16,000)
+     gets these notes, so names come out the same in every chunk; if the notes
+     request fails, the chunks go without them. A Claude chunk with
      a line left out (even at its end), reordered or mismatched is asked
-     again once, then in two halves; a half that still fails is left without
+     again once, then in two halves; a chunk that stops at `max_tokens` goes
+     straight to the halves. A half that still fails is left without
      Chinese, never shifted onto the wrong cue. The result starts with a 【机器翻译】 line, is
-     cached per English file (translated once), and is rebuilt every 6 hours
+     cached per English file (translated once, with its show notes), and is rebuilt every 6 hours
      like a degraded result, so a human Chinese sub replaces it once uploaded.
      Each translation's cost is counted from the usage the API reports
      (Claude tokens, DeepL characters; prices in `src/config.js`) and added
      to the month's total in `logs/spend.json`, which starts again at 0 each
-     calendar month (server time). Before translating, a rough estimate is
+     calendar month (server time), the show notes request included. Before translating, a rough estimate is
      checked: if it would take the month past `TRANSLATE_MONTHLY_LIMIT_USD`,
      nothing is translated, the job ends as "no Chinese found", and the
      subtitle list shows one entry labelled "Chinese-English: monthly

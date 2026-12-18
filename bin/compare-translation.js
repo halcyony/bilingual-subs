@@ -5,6 +5,12 @@
 // into each request on its way out (model, extra prompt text), through a
 // wrapper around fetch that also records the API usage of every request.
 //
+// Since v0.9-M15 src/translate.js writes its own show notes first and uses a
+// 16,000 cap. Option "prod" runs it exactly so (no switches). The other
+// options keep their M14 meaning: the production notes request is refused on
+// its way out (it costs nothing, and the chunks go without notes), and
+// "haiku-asis" puts the old 8,000 cap back.
+//
 //   node bin/compare-translation.js [--out out/compare-translation] [--budget 3]
 //        [--only hk:haiku,elsbeth:sonnet] [--opus-episode elsbeth] [--prepare-only]
 //
@@ -55,8 +61,10 @@ const EPISODES = [
 ];
 
 const OPTIONS = [
-  // Exactly what runs now: 8,000 max_tokens, thinking left to the model.
-  { key: 'haiku-asis', label: 'Haiku 5.5 as now (cap 8000)', model: 'claude-haiku-5-5', maxTokens: null },
+  // What ran before v0.9-M15: 8,000 max_tokens, thinking left to the model.
+  { key: 'haiku-asis', label: 'Haiku 5.5, cap 8000 (before v0.9-M15)', model: 'claude-haiku-5-5', maxTokens: 8000 },
+  // src/translate.js as it is, nothing changed on the way out (v0.9-M15).
+  { key: 'prod', label: 'Haiku 5.5 as in production (v0.9-M15)', model: 'claude-haiku-5-5', production: true },
   // The rest get a 16,000 cap: at 8,000 a chunk that Haiku thinks about runs
   // out of room and the whole translation fails (Hell's Kitchen S21E01).
   { key: 'haiku', label: 'Haiku 5.5', model: 'claude-haiku-5-5' },
@@ -84,6 +92,11 @@ globalThis.fetch = async (input, init = {}) => {
   if (!current || !url.includes('/v1/messages') || typeof init.body !== 'string') return realFetch(input, init);
   const run = current;
   const body = JSON.parse(init.body);
+  // src/translate.js's own show notes request: only the "prod" option sends it.
+  if (body.output_config?.format?.schema?.properties?.glossary && !run.production && !run.ownNotes) {
+    return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'notes left out for this option' } }),
+      { status: 400, headers: { 'content-type': 'application/json' } });
+  }
   body.model = run.model;
   if (run.maxTokens) body.max_tokens = run.maxTokens;
   if (run.thinking) body.thinking = run.thinking;
@@ -206,7 +219,8 @@ async function runOne(ep, ref, opt) {
   if (existsSync(file)) return JSON.parse(await readFile(file, 'utf8'));
   const lines = ref.cues.map((c) => speech(c.text));
   const run = { model: opt.model, systemExtra: null, usage: { input_tokens: 0, output_tokens: 0 }, requests: 0, perRequest: [], inflight: 0,
-    maxTokens: opt.maxTokens === undefined ? MAX_TOKENS : opt.maxTokens, thinking: opt.thinking ?? null };
+    maxTokens: opt.production ? null : opt.maxTokens === undefined ? MAX_TOKENS : opt.maxTokens, thinking: opt.thinking ?? null,
+    production: Boolean(opt.production), ownNotes: false };
   const events = [];
   const started = Date.now();
   current = run;
@@ -215,7 +229,8 @@ async function runOne(ep, ref, opt) {
   let notes = null;
   try {
     if (opt.notes) {
-      const n = await showNotes(ep, lines, run);
+      run.ownNotes = true;
+      const n = await showNotes(ep, lines, run).finally(() => { run.ownNotes = false; });
       notes = n.notes;
       run.systemExtra = n.text;
     }
@@ -224,6 +239,7 @@ async function runOne(ep, ref, opt) {
       { ...ref, hash: `${ref.hash}:${opt.key}:m14` },
       { title: ep.title, log: (m) => (events.push(String(m).trim()), log(m)) },
     );
+    if (opt.production) notes = result.notes;
   } catch (e) {
     failure = e.message;
     log(`  FAILED: ${e.message}`);
@@ -250,6 +266,7 @@ async function runOne(ep, ref, opt) {
     costUsd: cost(opt.model, run.usage),
     askedAgain: events.filter((e) => /asking again/.test(e)).length,
     askedInHalves: events.filter((e) => /asking in halves/.test(e)).length,
+    cappedRequests: run.perRequest.filter((q) => q.stop === 'max_tokens').length,
     empty,
     failure,
     events,
@@ -314,7 +331,8 @@ async function main() {
   config.translate.deeplKey = ''; // Claude only: DeepL is not part of this comparison
   await mkdir(OUT, { recursive: true });
   const refs = {};
-  for (const ep of EPISODES) {
+  // Only the episodes a chosen run needs: each English file not cached yet is a download.
+  for (const ep of EPISODES.filter((e) => values['prepare-only'] || OPTIONS.some((o) => wanted(e, o)))) {
     refs[ep.key] = await englishFor(ep);
     log(`${ep.label}: ${refs[ep.key].id} ${refs[ep.key].fileName} (${refs[ep.key].cues.length} cues)`);
   }
@@ -328,7 +346,7 @@ async function main() {
       if (!wanted(ep, opt)) continue;
       const existing = path.join(OUT, 'runs', `${ep.key}-${opt.key}.json`);
       // Estimate from this episode's Haiku run, by price ratio, with room to spare.
-      const ratio = (PRICES[opt.model].out / PRICES['claude-haiku-5-5'].out) * (opt.notes ? 1.5 : 1);
+      const ratio = (PRICES[opt.model].out / PRICES['claude-haiku-5-5'].out) * (opt.notes || opt.production ? 1.5 : 1);
       const estimate = existsSync(existing) ? 0 : (haikuCost[ep.key] ?? 0.05) * ratio * 1.5;
       if (spent + estimate > BUDGET) {
         log(`STOP: ${ep.key}:${opt.key} would pass the US$${BUDGET} budget (spent ${spent.toFixed(3)}, estimate ${estimate.toFixed(3)})`);
@@ -338,7 +356,7 @@ async function main() {
       const r = await runOne(ep, refs[ep.key], opt);
       spent += r.costUsd;
       if (opt.key === 'haiku-asis' || (opt.key === 'haiku' && !r.failure)) haikuCost[ep.key] = r.costUsd;
-      log(`  US$${r.costUsd.toFixed(4)}, ${r.seconds}s, ${r.requests} requests, ${r.empty ?? '-'} empty, asked again ${r.askedAgain}, halves ${r.askedInHalves}${r.failure ? `, FAILED ${r.failure}` : ''}`);
+      log(`  US$${r.costUsd.toFixed(4)}, ${r.seconds}s, ${r.requests} requests, ${r.empty ?? '-'} empty, asked again ${r.askedAgain}, halves ${r.askedInHalves}, at max_tokens ${r.cappedRequests}${r.failure ? `, FAILED ${r.failure}` : ''}`);
       all.push({ ep, opt, r });
     }
   }
@@ -353,7 +371,7 @@ async function main() {
       `| ${ep.label} | ${opt.label} | ${r.costUsd.toFixed(4)} | ${r.seconds} | ${r.requests} | ${r.usage.input_tokens} | ${r.usage.output_tokens} | ${r.askedAgain} | ${r.askedInHalves} | ${r.empty ?? '-'} / ${r.asked} | ${ls.mean.toFixed(1)} | ${ls.over20} | ${r.failure ?? ''} |`,
     );
   }
-  for (const ep of EPISODES) {
+  for (const ep of EPISODES.filter((e) => refs[e.key])) {
     const runs = all.filter((x) => x.ep.key === ep.key && x.r.zh.length).map((x) => ({ ...x.r, label: x.opt.label }));
     if (!runs.length) continue;
     const lines = refs[ep.key].cues.map((c) => speech(c.text));
@@ -366,7 +384,7 @@ async function main() {
     const withNotes = runs.find((r) => r.notes);
     if (withNotes) {
       const n = withNotes.notes;
-      md.push('Show notes written for the "+ show notes" option:', '', `- Summary: ${n.summary}`, `- Register: ${n.register}`, `- Glossary: ${n.glossary.map((g) => `${g.en} = ${g.zh}`).join('; ')}`);
+      md.push(`Show notes written for the "${withNotes.label}" option:`, '', `- Summary: ${n.summary}`, `- Register: ${n.register}`, `- Glossary: ${n.glossary.map((g) => `${g.en} = ${g.zh}`).join('; ')}`);
     }
   }
   await writeFile(path.join(OUT, 'samples.md'), md.join('\n'));

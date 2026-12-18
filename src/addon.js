@@ -40,6 +40,18 @@ function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
   return `${base}/sub/${videoKey(video).replace(/:/g, '_')}/${filename ? b64url(filename) : '_'}/${name}`;
 }
 
+// The video file's OpenSubtitles hash (16 hex digits) and size in bytes, which
+// Stremio and Nuvio send in the extras when they know them (not always on the
+// first request). Anything malformed is ignored.
+export function videoFile(extra) {
+  const hash = String(extra?.videoHash || '').trim().toLowerCase();
+  const size = Number(extra?.videoSize);
+  return {
+    videoHash: /^[0-9a-f]{16}$/.test(hash) ? hash : null,
+    videoSize: Number.isSafeInteger(size) && size > 0 ? size : null,
+  };
+}
+
 const timeout = (ms) => new Promise((r) => setTimeout(() => r(null), ms));
 
 // Nuvio's Android/iOS app (user agent "Nuvio/..." or its HTTP library
@@ -69,8 +81,9 @@ export function buildAddon(log = console.log) {
     if (type === 'movie' && isEpisode(video)) return { subtitles: [] };
     if (type === 'series' && !isEpisode(video)) return { subtitles: [] };
     const filename = extra?.filename || null;
+    const file = videoFile(extra);
     const via = isAnimeId(id) ? ` (from ${id})` : '';
-    log(`subtitles request ${videoLabel(video)}${via}${filename ? ` (${filename})` : ''}`);
+    log(`subtitles request ${videoLabel(video)}${via}${filename ? ` (${filename})` : ''}${file.videoHash ? ` [hash ${file.videoHash}]` : ''}`);
 
     // Per app: how often the list was ready, a placeholder, or empty (src/stats.js).
     const count = (outcome) => countAnswer(userAgent(), outcome).catch(() => {});
@@ -82,7 +95,10 @@ export function buildAddon(log = console.log) {
       return emptyFor(s.retryInMs);
     }
     // An old saved subtitle is rebuilt in the background; this one is served meanwhile.
-    if (s.state === 'ready') refreshIfStale(video, filename, log);
+    if (s.state === 'ready') refreshIfStale(video, filename, log, file);
+    // The job key is id + file name only, so a hash that turns up on a later
+    // request joins the search already made; a finished result is not rebuilt for it.
+    if (file.videoHash && s.state !== 'none') log(`  video hash ${file.videoHash} arrived after the search started (${s.state}): not searched again`);
 
     // Give a fresh search a head start (longer for Nuvio phones), then answer with the entry
     // anyway: Nuvio drops late answers. Until the search finishes, the file
@@ -90,7 +106,7 @@ export function buildAddon(log = console.log) {
     let ready = s.state === 'ready';
     let hasAlt = Boolean(s.altFile);
     if (!ready) {
-      const job = ensure(video, filename, log);
+      const job = ensure(video, filename, log, file);
       const done = await Promise.race([job, timeout(answerWaitMs())]);
       if (done && !done.ok) {
         await count('empty');

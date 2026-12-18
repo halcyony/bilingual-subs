@@ -969,4 +969,84 @@ console.log('\n### Scenario 29: compare-titles --compare exits 1 on a changed ch
   assert.ok(!changed.stdout.includes('tt0412142'), 'only the titles that differ are printed');
 }
 
+console.log('\n### Scenario M3: the player\'s video hash reaches OpenSubtitles; a file made for it wins over a better-named one');
+{
+  // Only OpenSubtitles answers here. Without a hash, per language: one file
+  // named exactly like the video (n) and one with a poor name (h). A search
+  // with moviehash behaves like the real API (it changes what comes back):
+  // it returns the poor-named file marked moviehash_match when the hash is
+  // the video's, plus a file the normal search never finds (x), unmarked.
+  // The texts differ a little so none is a duplicate.
+  const realFetch = globalThis.fetch;
+  const rot = (xs) => [...xs.slice(1), xs[0]];
+  const H = '8e245d9679d31e12';
+  const hashFiles = { hz: make(rot(zhS)), nz: make(zhS), xz: make(rot(rot(zhS))), he: make(rot(en)), ne: make(en), xe: make(rot(rot(en))) };
+  const searched = [];
+  const downloaded = [];
+  const named = (k, lang) => ({ attributes: { subtitle_id: `n${k}`, language: lang, download_count: 900, release: 'The.Shawshank.Redemption.1994.1080p.BluRay.x264-SPARKS', files: [{ file_id: `n${k}`, file_name: 'The.Shawshank.Redemption.1994.1080p.BluRay.x264-SPARKS.srt' }] } });
+  const poor = (k, lang, match) => ({ attributes: { subtitle_id: `h${k}`, language: lang, download_count: 10, moviehash_match: match, release: 'shawshank rip', files: [{ file_id: `h${k}`, file_name: 'shaw.srt' }] } });
+  const other = (k, lang) => ({ attributes: { subtitle_id: `x${k}`, language: lang, download_count: 5000, moviehash_match: false, release: 'The.Shawshank.Redemption.1994.1080p.BluRay.x264-SPARKS', files: [{ file_id: `x${k}`, file_name: 'other.srt' }] } });
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(url);
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+      const hash = u.searchParams.get('moviehash');
+      searched.push(`${u.searchParams.get('languages')} ${hash}`);
+      const langs = u.searchParams.get('languages').split(',');
+      const data = [];
+      for (const [k, lang] of [['e', 'en'], ['z', 'zh-cn']]) {
+        if (!langs.includes(lang)) continue;
+        if (hash == null) data.push(named(k, lang), poor(k, lang, false));
+        else data.push(...(hash === H ? [poor(k, lang, true)] : []), other(k, lang));
+      }
+      return json({ data });
+    }
+    const file = u.host === 'dl.example' && u.pathname.split('/').pop();
+    if (file && hashFiles[file]) {
+      downloaded.push(file);
+      return new Response(toSrt(hashFiles[file]));
+    }
+    return realFetch(url, opts);
+  };
+  withSubdl = false;
+  assrtMode = 'none';
+  try {
+    out = [];
+    r = await run({ imdbId: 'tt0111161', release, log: (l) => out.push(l) });
+    assert.deepEqual(searched.sort(), ['en null', 'ze,zh-ca,zh-cn,zh-tw null'], 'no hash, no moviehash in the search');
+    assert.equal(r.chosen.id, 'opensubtitles:nz', 'without a hash the better-named Chinese file wins, as before');
+    assert.equal(r.reference.id, 'opensubtitles:ne', 'without a hash the better-named English file is the reference');
+    assert.ok(!/hash match/.test(out.join('\n')));
+    const noHash = { downloaded: downloaded.splice(0).sort(), chosen: r.chosen.id, reference: r.reference.id };
+
+    // A hash that matches nothing: the same files found, downloaded and chosen.
+    searched.length = 0;
+    r = await run({ imdbId: 'tt0111161', release, videoHash: 'ffffffffffffffff', log: quiet });
+    assert.deepEqual(searched.sort(), ['en null', 'en,ze,zh-ca,zh-cn,zh-tw ffffffffffffffff', 'ze,zh-ca,zh-cn,zh-tw null'], 'the normal searches go without the hash; one extra search carries it');
+    assert.deepEqual({ downloaded: downloaded.splice(0).sort(), chosen: r.chosen.id, reference: r.reference.id }, noHash, 'an unmatched hash changes nothing');
+
+    searched.length = 0;
+    out = [];
+    r = await run({ imdbId: 'tt0111161', release, videoHash: H, videoSize: 1234567, log: (l) => out.push(l) });
+    assert.deepEqual(searched.sort(), ['en null', `en,ze,zh-ca,zh-cn,zh-tw ${H}`, 'ze,zh-ca,zh-cn,zh-tw null']);
+    assert.equal(r.chosen.id, 'opensubtitles:hz', `the hash-matched Chinese file is chosen:\n${out.join('\n')}`);
+    assert.equal(r.reference.id, 'opensubtitles:he', 'the hash-matched English file is the reference');
+    assert.match(out.join('\n'), /hash match: opensubtitles:hz/);
+    assert.match(out.join('\n'), /hash match: opensubtitles:he/);
+    assert.ok(!downloaded.some((f) => f.startsWith('x')), 'unmatched files of the hash search are not used');
+
+    // Even a name that matches perfectly (score 1) does not beat the hash.
+    const { pickEnglishReference } = await import('../src/pipeline.js');
+    const cues = make(en);
+    const best = pickEnglishReference([
+      { id: 'named', release: { score: 1 }, cues, downloads: 900 },
+      { id: 'hashed', release: { score: 1, hashMatch: true }, cues, downloads: 10 },
+    ]);
+    assert.equal(best.id, 'hashed');
+  } finally {
+    globalThis.fetch = realFetch;
+    withSubdl = true;
+    assrtMode = 'ok';
+  }
+}
+
 console.log('\npipeline mock: all assertions passed');

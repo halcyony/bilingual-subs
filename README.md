@@ -287,6 +287,18 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      also asks for episode N with no season; assrt searches "Title N". The
      episode title check does not run on these results. Downloaded files
      named `S01E1165` or `- 1165` count as this episode.
+
+   * **Video hash.** Stremio and Nuvio send the played file's OpenSubtitles
+     hash (`videoHash`) and size (`videoSize`) with the request when they know
+     them (not always on the first request). OpenSubtitles gets one extra
+     search with the hash (`moviehash`); the normal searches stay as they
+     are, because the hash changes what a search returns. Only files it marks
+     as made for that exact video (`moviehash_match`) are taken from it, so
+     the hash never removes a file. Such a file counts as a perfect release
+     match: it beats any release-name score, as the Chinese choice and as the
+     English reference, and is logged as `hash match: opensubtitles:<id>`.
+     Saved results stay keyed by id and file name, so a hash that arrives on a
+     later request starts no new search and does not rebuild a saved result.
 2. **AI / machine-translation policy.** First the film's original language is
    decided from the first country Cinemeta lists. China, Hong Kong, Taiwan or
    Macau means Chinese; anything else means English/other.

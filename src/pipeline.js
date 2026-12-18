@@ -113,6 +113,15 @@ async function searchAll(query, log, trouble) {
   return results;
 }
 
+// A subtitle OpenSubtitles found by the player's video hash was made for this
+// exact file: it counts as a perfect release match, and among equal scores it
+// goes before a file that only matches by name.
+function releaseOf(r, release, names) {
+  if (r.moviehashMatch) return { score: 1, why: ['video hash match'], hashMatch: true };
+  return releaseMatch(release, names);
+}
+const hashFirst = (a, b) => Boolean(b.release?.hashMatch) - Boolean(a.release?.hashMatch);
+
 // Tag AI/MT results, drop the ones not allowed for this film.
 function prefilter(results, release, orig, log) {
   const kept = [];
@@ -128,7 +137,8 @@ function prefilter(results, release, orig, log) {
       continue;
     }
     r.ai = marker || null;
-    r.release = releaseMatch(release, r.releases);
+    r.release = releaseOf(r, release, r.releases);
+    if (r.moviehashMatch) log(`  hash match: ${r.id}`);
     kept.push(r);
   }
   return kept;
@@ -153,7 +163,7 @@ function selectForDownload(results) {
   const picked = [];
   const deferred = [];
   for (const list of groups.values()) {
-    list.sort((a, b) => downloadPriority(b) - downloadPriority(a) || b.release.score - a.release.score || b.downloads - a.downloads);
+    list.sort((a, b) => hashFirst(a, b) || downloadPriority(b) - downloadPriority(a) || b.release.score - a.release.score || b.downloads - a.downloads);
     const { provider } = list[0];
     const english = list[0].side === 'en';
     let cap = config.maxDownloadsPerProvider;
@@ -215,7 +225,7 @@ async function downloadAndAnalyse(r, ctx) {
       t2sRatio: script.t2sRatio,
       contentMarker: machineTranslationMarker('', cues),
       hash: createHash('sha1').update(cues.map((c) => c.text).join('\n')).digest('hex'),
-      release: releaseMatch(release, [...r.releases, f.name]),
+      release: releaseOf(r, release, [...r.releases, f.name]),
     });
   }
   return out;
@@ -238,6 +248,7 @@ export function pickEnglishReference(all) {
     (a, b) =>
       Boolean(a.ai) - Boolean(b.ai) ||
       b.release.score - a.release.score ||
+      hashFirst(a, b) ||
       Math.abs(a.cues.length - med) - Math.abs(b.cues.length - med) ||
       b.downloads - a.downloads,
   )[0];
@@ -454,18 +465,19 @@ function describeTiming(a) {
 // `translate: false` never translates (mode 'would-translate' instead);
 // `cacheOnly: true` never downloads (files not in the download cache fail as
 // "not cached"). Both are for bin/compare-titles.js.
-export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false }) {
+export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const trouble = [];
   // Only assrt needs the title, so the IMDb-based searches start right away.
   const metaP = movieMeta(imdbId, log, isEpisode(video) ? 'series' : 'movie');
-  const searchP = searchAll({ imdbId, season, episode, meta: metaP }, log, trouble);
+  const searchP = searchAll({ imdbId, season, episode, meta: metaP, videoHash, videoSize }, log, trouble);
   const meta = await metaP;
   const orig = originalSide(meta);
   log(`${isEpisode(video) ? 'Episode' : 'Movie'}: ${meta.title || '?'} (${meta.year || '?'})  ${videoLabel(video)}  [${meta.countries.join(', ') || 'country ?'}]`);
   log(`Original language side: ${orig === 'zh' ? 'Chinese' : 'English/other'} — AI/MT files from sites allowed only for ${orig === 'zh' ? 'English' : 'Chinese'} (as a last resort)`);
   if (release) log(`Release: ${release}`);
+  if (videoHash) log(`Video hash: ${videoHash}${videoSize ? ` (${videoSize} bytes)` : ''}`);
   log(`Aligner: ${findAlass() ? `alass (${findAlass()})` : 'built-in offset search (alass not found)'}`);
 
   log('\n== Search');
@@ -476,7 +488,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   if (titleCheck?.episode != null) {
     episode = titleCheck.episode;
     video = { imdbId, season, episode };
-    found = await searchAll({ imdbId, season, episode, meta: metaP }, log, trouble);
+    found = await searchAll({ imdbId, season, episode, meta: metaP, videoHash, videoSize }, log, trouble);
   }
   let absolute = runningTotal(meta.seasonEpisodeCounts, season, episode);
   // Nothing at all under SxxEyy: try the absolute episode number.
@@ -602,12 +614,12 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   };
   const settle = () => {
     chinese = chinese.filter((c) => !c.rejected);
-    chinese.sort((a, b) => b.score - a.score);
+    chinese.sort((a, b) => b.score - a.score || hashFirst(a, b));
   };
   // Alignment is the slow part, so only the most promising few are aligned;
   // if an unaligned one still ends up on top, it gets aligned before it wins.
   chinese.forEach(rescore);
-  chinese.sort((a, b) => b.score - a.score);
+  chinese.sort((a, b) => b.score - a.score || hashFirst(a, b));
   if (refCues) {
     await Promise.all(chinese.slice(0, ALIGN_TOP).map(alignOne));
     settle();

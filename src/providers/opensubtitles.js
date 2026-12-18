@@ -35,7 +35,13 @@ async function runningTotalEpisode(meta, season, episode) {
   return runningTotal((await meta).seasonEpisodeCounts, season, episode);
 }
 
-export async function search({ imdbId, season, episode, meta, absolute = null }, log) {
+// `videoHash`: the player's OpenSubtitles hash of the video file, if it sent one.
+// Adding `moviehash` to a search changes what it returns (measured 2026-12-18:
+// Shawshank English, 148 results without it, 50 with a hash matching nothing),
+// so the normal searches go without it and one extra search with it only
+// marks or adds the files made for that exact video (`moviehash_match`,
+// carried as `moviehashMatch`). The hash never takes anything away.
+export async function search({ imdbId, season, episode, meta, absolute = null, videoHash = null }, log) {
   if (!config.opensubtitles.apiKey) {
     log(`[${NAME}] skipped: OPENSUBTITLES_API_KEY not set`);
     return [];
@@ -50,49 +56,70 @@ export async function search({ imdbId, season, episode, meta, absolute = null },
     const total = await runningTotalEpisode(meta, season, episode);
     if (total && total !== episode) episodeNumbers.push(total);
   }
+  // Episodes are looked up by the show's id (parent_imdb_id) + numbers.
+  const paramsFor = (ep, languages, extra = {}) =>
+    episodeQuery
+      ? { episode_number: String(ep), languages, ...extra, order_by: 'download_count', parent_imdb_id: numericId, season_number: String(season), type: 'episode' }
+      : { imdb_id: numericId, languages, ...extra, order_by: 'download_count', type: 'movie' };
+  const get = (params) => getJson(`${config.opensubtitles.baseUrl}/subtitles?${new URLSearchParams(params)}`, { headers: headers() });
   const queries = (episodeQuery ? episodeNumbers : [null]).flatMap((ep) =>
     // zh-ca is Cantonese: written Chinese too, used when nothing else is there.
-    ['en', 'ze,zh-ca,zh-cn,zh-tw'].map((languages) => {
-      // Episodes are looked up by the show's id (parent_imdb_id) + numbers.
-      const params = episodeQuery
-        ? { episode_number: String(ep), languages, order_by: 'download_count', parent_imdb_id: numericId, season_number: String(season), type: 'episode' }
-        : { imdb_id: numericId, languages, order_by: 'download_count', type: 'movie' };
-      const qs = new URLSearchParams(params);
-      return getJson(`${config.opensubtitles.baseUrl}/subtitles?${qs}`, { headers: headers() });
-    }),
+    ['en', 'ze,zh-ca,zh-cn,zh-tw'].map((languages) => get(paramsFor(ep, languages))),
   );
   // An absolute-number retry (pipeline.js) also asks with no season, for
   // shows filed under one season number other than 1.
   if (episodeQuery && absolute != null) queries.push(...absoluteQueries(numericId, absolute, log));
+  const hashQuery = videoHash
+    ? get(paramsFor(episode, 'en,ze,zh-ca,zh-cn,zh-tw', { moviehash: String(videoHash).toLowerCase() })).catch((e) => {
+        log(`[${NAME}] video hash search failed: ${e.message}`);
+        return { data: [] };
+      })
+    : null;
   const results = await Promise.all(queries);
   const out = [];
-  const seen = new Set();
+  const byId = new Map();
+  const toResult = (a, file) => ({
+    provider: NAME,
+    byId: true, // found by IMDb id, so it is for this title
+    id: `${NAME}:${a.subtitle_id}`,
+    releases: [a.release, file.file_name].filter(Boolean),
+    labelLang: String(a.language || '').toLowerCase(),
+    downloads: a.download_count || 0,
+    moviehashMatch: false,
+    flags: {
+      aiTranslated: Boolean(a.ai_translated),
+      machineTranslated: Boolean(a.machine_translated),
+      foreignPartsOnly: Boolean(a.foreign_parts_only),
+      // Films split over several CDs: only the first part is downloaded.
+      multiPart: (a.files?.length || 0) > 1,
+    },
+    text: [a.release, a.comments].filter(Boolean).join(' '),
+    // What OpenSubtitles files it under, for checking the episode title.
+    ...(episodeQuery ? episodeInfo(a) : {}),
+    download: () => download(file.file_id, file.file_name, log),
+  });
   for (const res of results) {
     for (const item of res.data || []) {
       const a = item.attributes;
       const file = a.files?.[0];
-      if (!file || seen.has(a.subtitle_id)) continue;
-      seen.add(a.subtitle_id);
-      out.push({
-        provider: NAME,
-        byId: true, // found by IMDb id, so it is for this title
-        id: `${NAME}:${a.subtitle_id}`,
-        releases: [a.release, file.file_name].filter(Boolean),
-        labelLang: String(a.language || '').toLowerCase(),
-        downloads: a.download_count || 0,
-        flags: {
-          aiTranslated: Boolean(a.ai_translated),
-          machineTranslated: Boolean(a.machine_translated),
-          foreignPartsOnly: Boolean(a.foreign_parts_only),
-          // Films split over several CDs: only the first part is downloaded.
-          multiPart: (a.files?.length || 0) > 1,
-        },
-        text: [a.release, a.comments].filter(Boolean).join(' '),
-        // What OpenSubtitles files it under, for checking the episode title.
-        ...(episodeQuery ? episodeInfo(a) : {}),
-        download: () => download(file.file_id, file.file_name, log),
-      });
+      if (!file || byId.has(a.subtitle_id)) continue;
+      const r = toResult(a, file);
+      byId.set(a.subtitle_id, r);
+      out.push(r);
     }
+  }
+  // Only the hash-matched files of the hash search count; the rest is ignored.
+  for (const item of (await hashQuery)?.data || []) {
+    const a = item.attributes;
+    const file = a.files?.[0];
+    if (!file || !a.moviehash_match) continue;
+    let r = byId.get(a.subtitle_id);
+    if (!r) {
+      r = toResult(a, file);
+      byId.set(a.subtitle_id, r);
+      out.push(r);
+    }
+    r.moviehashMatch = true;
   }
   return out;
 }

@@ -90,3 +90,4 @@ Open for the owner:
 - 2026-12-18 · builder-18 · v0.9-M14 · DONE b36cc31 (report lead/reports/translation-comparison.md, about US$2.6). Finding: Haiku 5.5 thinking can pass max_tokens 8000 and fail a whole translation; server log shows 8 translations all completed, no 'stopped early' so far. Recommends cap 16000 + PARALLEL 5, then Haiku + show notes (~$0.04/episode). Lead merged b9ec85c; awaiting owner's choice
 - 2026-12-18 · owner · v0.9 · chose "Haiku + show notes"; lead wrote v0.9-M15 (cap 16000, fewer parallel, notes request)
 - 2026-12-18 · lead · v0.9-M15 · dispatched builder-19 (local_bf58abff, builder/v0.9-M15) · base 4677aa3
+- 2026-12-18 · builder-19 · v0.9-M15 · DONE 8c7fe5f (max_tokens 16000, PARALLEL 5, notes request cached with the translation); real run 18 Again S01E03: $0.032, 54 s, 29 names, no chunk at the cap; used 2 unplanned OpenSubtitles downloads (script fixed). Lead merged 6f01cfc; npm test exit 0. Waiting for owner's go-ahead to deploy

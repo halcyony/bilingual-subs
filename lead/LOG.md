@@ -70,3 +70,4 @@ Open for the owner:
 - Stremio user-agent pattern in M6 stats is unverified until a real Stremio request is seen.
 - A fresh lead handover is due (several milestones since the last one).
 - 2026-12-18 01:32 · lead · v0.9 · all work done; PC shutdown issued (3 min). Backup task 'BilingualSubsLeadShutdown' (06:00) kept with wake-to-run off; owner may delete it
+- 2026-12-18 · owner · v0.9 · drift was Hell's Kitchen (machine-translated Chinese), not Kitchen Nightmares: a few cues with no Chinese, then Chinese a few lines behind, English fine. Lead wrote v0.9-M11 (check translated lines belong to their cue)

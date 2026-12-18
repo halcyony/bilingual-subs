@@ -621,67 +621,84 @@ claudeMode = 'ok';
 console.log('\n### Scenario 17d: translated lines always belong to their own cue');
 {
   const { translateCues } = await import('../src/translate.js');
-  // 300 different lines, so a line one off is told apart from the right one.
-  const enLines = Array.from({ length: 300 }, (_, k) => `Line number ${k} is spoken here.`);
+  // 1,200 different lines (ten chunks), each sentence running over two cues,
+  // as dialogue does (Hell's Kitchen S21E01, where the drift was seen).
+  const enLines = Array.from({ length: 1200 }, (_, k) =>
+    k % 2 ? `ends with words number ${k}.` : `Sentence ${k} starts here and`);
   const reference = { cues: enLines.map((text) => ({ text })), hash: 'm11' };
   const right = enLines.map((l) => toZh(l));
   const saved = { deepl: config.translate.deeplKey, claude: config.translate.anthropicKey };
   config.translate.anthropicKey = 'claude-test';
-  // Skips 115-117, then answers each later line with the line before it.
-  const skipAndShift = (lines) => {
-    const kept = lines.filter((l) => l.i < 115 || l.i > 117);
-    return kept.map((l) => {
-      if (l.i < 118) return l;
-      const prev = lines.find((x) => x.i === l.i - 1) ?? { en_start: `Line number ${l.i - 1}`, zh: toZh(enLines[l.i - 1]) };
-      return { i: l.i, en_start: prev.en_start, zh: prev.zh };
-    });
+  const touches = (lines, i) => lines.some((l) => l.i === i);
+  // The seen pattern: numbers in order, en_start right, but the Chinese runs
+  // further ahead through the request (sentences merged and split again), and
+  // the last numbers come back empty because the lines ran out.
+  const driftAhead = (lines) => {
+    const n = lines.length;
+    return lines
+      .map((l, k) => ({ ...l, zh: lines[k + Math.floor((3 * k) / n)]?.zh }))
+      .filter((l) => l.zh !== undefined);
   };
-  const offByOne = (got) => got.some((zh, k) => k > 0 && zh !== '' && zh === right[k - 1]);
+  // Skips three numbers, then answers each later line with the line before it.
+  const skipAndShift = (lines) => {
+    const s = lines[Math.floor(lines.length / 3)].i;
+    return lines
+      .filter((l) => l.i < s || l.i > s + 2)
+      .map((l) => (l.i <= s + 2 ? l : { ...l, en_start: lines.find((x) => x.i === l.i - 1).en_start, zh: lines.find((x) => x.i === l.i - 1).zh }));
+  };
+  const rightOrEmpty = (got) => got.forEach((zh, k) => assert.ok(zh === right[k] || zh === '', `line ${k} holds another line: ${zh}`));
+  const run_ = async (hash) => {
+    const logs = [];
+    const before = calls.claude;
+    const t = await translateCues({ ...reference, hash }, { log: (l) => logs.push(l) });
+    return { t, logs, asked: calls.claude - before };
+  };
+  config.translate.deeplKey = '';
 
   // a correct answer is used as it is: one request per chunk, nothing retried
-  config.translate.deeplKey = '';
-  let logs = [];
-  let base = calls.claude;
-  let t = await translateCues(reference, { log: (l) => logs.push(l) });
+  let { t, logs, asked } = await run_('m11-ok');
   assert.deepEqual(t.lines, right, 'a correct answer is unchanged');
-  assert.equal(calls.claude - base, 3, '300 lines in three chunks, none asked again');
+  assert.equal(asked, 10, '1,200 lines in ten chunks, none asked again');
   assert.ok(!logs.some((l) => /asking/.test(l)), logs.join('\n'));
 
-  // misnumbered every time: each line is right or empty, never another line's
-  logs = [];
-  base = calls.claude;
-  claudeAnswer = (lines) => (lines.some((l) => l.i === 116) ? skipAndShift(lines) : lines);
-  t = await translateCues(reference, { log: (l) => logs.push(l) });
+  // drift ahead with an empty end, in full chunks only: asked again, then the
+  // halves come back right, so every line is right
+  claudeAnswer = (lines) => (lines.length === 120 && touches(lines, 200) ? driftAhead(lines) : lines);
+  ({ t, logs, asked } = await run_('m11-drift'));
   claudeAnswer = null;
-  assert.equal(t.lines.length, 300);
-  t.lines.forEach((zh, k) => assert.ok(zh === right[k] || zh === '', `line ${k}: ${zh}`));
-  assert.ok(!offByOne(t.lines), 'no line holds the line before it');
-  assert.deepEqual(t.lines.slice(0, 115), right.slice(0, 115), 'lines before the skip are kept');
-  assert.deepEqual(t.lines.slice(115, 120), ['', '', '', '', ''], 'from the skip to the end of the chunk: empty');
-  assert.deepEqual(t.lines.slice(120), right.slice(120), 'the other chunks are untouched');
-  assert.equal(calls.claude - base, 3 + 1 + 2, 'asked again once, then in two halves');
-  assert.ok(logs.some((l) => /lines 1-120: skipped 3 line\(s\) from 116.*asking again/.test(l)), logs.join('\n'));
-  assert.ok(logs.some((l) => /asking in halves/.test(l)));
-  assert.ok(logs.some((l) => /lines 61-120: .*5 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
+  assert.deepEqual(t.lines, right, 'every line its own after the halves');
+  assert.equal(asked, 10 + 1 + 2, 'asked again once, then in two halves');
+  assert.ok(logs.some((l) => /lines 121-240: 2 line\(s\) left out, from line 239; asking again/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /lines 121-240: .* again; asking in halves/.test(l)), logs.join('\n'));
 
-  // misnumbered once: the second answer is used, every line right
-  logs = [];
+  // drift ahead every time, halves too: the half that drifts is left empty,
+  // no line ever holds another line's Chinese
+  claudeAnswer = (lines) => (touches(lines, 200) ? driftAhead(lines) : lines);
+  ({ t, logs, asked } = await run_('m11-drift-always'));
+  claudeAnswer = null;
+  rightOrEmpty(t.lines);
+  assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
+  assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''), 'the half that drifts has no Chinese');
+  assert.deepEqual(t.lines.slice(240), right.slice(240));
+  assert.ok(logs.some((l) => /lines 181-240: .*left out.*its 60 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
+
+  // skipped numbers, then every later line one off, every time: right or empty
+  claudeAnswer = (lines) => (touches(lines, 200) ? skipAndShift(lines) : lines);
+  ({ t, logs } = await run_('m11-skip'));
+  claudeAnswer = null;
+  rightOrEmpty(t.lines);
+  assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''));
+  assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
+  assert.ok(logs.some((l) => /lines 121-240: line 164 answered for "Sentence 162 starts"; asking again/.test(l)), logs.join('\n'));
+
+  // one line answered for the wrong English, numbering intact: caught too
   let bad = 1;
-  claudeAnswer = (lines) => (lines.some((l) => l.i === 116) && bad-- > 0 ? skipAndShift(lines) : lines);
-  t = await translateCues(reference, { log: (l) => logs.push(l) });
-  claudeAnswer = null;
-  assert.deepEqual(t.lines, right, 'the retry gives every line');
-  assert.equal(logs.filter((l) => /asking again/.test(l)).length, 1);
-
-  // one line answered for the wrong English, with numbering intact: caught too
-  logs = [];
-  bad = 1;
   claudeAnswer = (lines) =>
-    lines.some((l) => l.i === 30) && bad-- > 0 ? lines.map((l) => (l.i === 30 ? { ...l, en_start: 'Line number 29', zh: right[29] } : l)) : lines;
-  t = await translateCues(reference, { log: (l) => logs.push(l) });
+    touches(lines, 30) && bad-- > 0 ? lines.map((l) => (l.i === 30 ? { ...l, en_start: lines[29].en_start, zh: lines[29].zh } : l)) : lines;
+  ({ t, logs } = await run_('m11-mismatch'));
   claudeAnswer = null;
   assert.deepEqual(t.lines, right);
-  assert.ok(logs.some((l) => /line 31 answered for "Line number 29"/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /line 31 answered for "ends with words"/.test(l)), logs.join('\n'));
 
   // DeepL: a batch in another order, or short, is never shifted onto the cues
   config.translate.deeplKey = 'deepl-test:fx';
@@ -690,9 +707,8 @@ console.log('\n### Scenario 17d: translated lines always belong to their own cue
     ['out of order', (tr) => (tr.length > 10 ? [tr[1], tr[0], ...tr.slice(2)] : tr)],
     ['short', (tr) => tr.slice(1)],
   ]) {
-    logs = [];
     deeplAnswer = change;
-    t = await translateCues({ ...reference, hash: `m11-${what}` }, { log: (l) => logs.push(l) });
+    ({ t, logs } = await run_(`m11-deepl-${what}`));
     deeplAnswer = null;
     assert.deepEqual(t.lines, right, `DeepL ${what}: every line still its own`);
     assert.match(t.engine, /claude/, `DeepL ${what}: Claude takes over`);
@@ -704,7 +720,7 @@ console.log('\n### Scenario 17d: translated lines always belong to their own cue
   await assert.rejects(translateCues({ ...reference, hash: 'm11-noclaude' }, { log: quiet }), /out of order/);
   deeplAnswer = null;
   // a DeepL batch in order is used as it is
-  t = await translateCues({ ...reference, hash: 'm11-deepl' }, { log: quiet });
+  ({ t } = await run_('m11-deepl'));
   assert.equal(t.engine, 'DeepL');
   assert.deepEqual(t.lines, right);
 

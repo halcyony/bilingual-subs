@@ -295,10 +295,11 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      never left half done. Every translated line is checked to belong to its
      own cue: DeepL texts carry a numbered tag that must come back in order
      (otherwise DeepL counts as failed), and Claude returns each line's first
-     English words (`en_start`) with its number. A Claude chunk with skipped,
-     reordered or mismatched lines is asked again once, then in two halves;
-     what still can't be matched is left without Chinese, never shifted onto
-     the wrong cue. The result starts with a 【机器翻译】 line, is
+     English words (`en_start`) with its number, and is told to keep a
+     sentence that runs over several cues split as it is. A Claude chunk with
+     a line left out (even at its end), reordered or mismatched is asked
+     again once, then in two halves; a half that still fails is left without
+     Chinese, never shifted onto the wrong cue. The result starts with a 【机器翻译】 line, is
      cached per English file (translated once), and is rebuilt every 6 hours
      like a degraded result, so a human Chinese sub replaces it once uploaded.
 

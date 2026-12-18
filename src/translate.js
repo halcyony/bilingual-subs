@@ -101,6 +101,7 @@ const system = (title) =>
     `You translate English film and TV subtitles into Simplified Chinese${title ? ` for "${title}"` : ''}.`,
     'Write natural, spoken Mandarin as a professional subtitler would: short, idiomatic, matching each speaker\'s tone.',
     'Translate every numbered line on its own, one Chinese line per English line, keeping the same numbers. Never merge, split or skip lines.',
+    'A sentence often runs over two or more lines. Then translate only the words on each line, even if that leaves a fragment; never move words to the line before or after.',
     'With each line return en_start: the first three words of that English line, copied exactly.',
     'Keep names as commonly rendered in Chinese, or as is if there is no usual Chinese form. Use Chinese punctuation.',
     'Lines marked as context are only there for meaning; do not return them.',
@@ -119,32 +120,37 @@ function startsLine(enStart, en) {
 
 /**
  * Check an answer against the lines asked for. Returns { out, bad }: out holds
- * the Chinese per line (null where unknown) and bad says why the answer can't
- * be trusted (null when it can). Answers are trusted only up to the first sign
- * of misnumbering: a number out of range or out of order, en_start not matching
- * its line, or skipped lines followed by more answers. Everything from there on
- * is left null, so no line can hold another line's translation.
+ * the Chinese per line and bad says why the answer can't be trusted (null when
+ * it can). An answer is misnumbered when a number is out of range or out of
+ * order, an en_start doesn't start its line, or any line is left out. Left-out
+ * lines matter even at the end: when the model merges sentences that run over
+ * several cues and splits them again, its Chinese drifts ahead of the numbers
+ * and the last numbers of the chunk come back empty (Hell's Kitchen S21E01).
+ * Such drift can start anywhere before the gap, so a misnumbered answer is
+ * not used at all: every line of it is null.
  */
 export function checkAnswer(items, answer) {
-  const out = items.map((it) => (it.en ? null : ''));
+  const blank = () => items.map((it) => (it.en ? null : ''));
+  const out = blank();
   const from = items[0]?.i ?? 0;
+  const fail = (bad) => ({ out: blank(), bad });
   let last = -1;
   for (const a of Array.isArray(answer) ? answer : []) {
     const p = Number.isInteger(a?.i) ? a.i - from : -1;
-    if (p < 0 || p >= items.length || p <= last) return { out, bad: `line ${a?.i} out of order` };
-    const skipped = items.slice(last + 1, p).filter((it) => it.en);
-    if (skipped.length) return { out, bad: `skipped ${skipped.length} line(s) from ${skipped[0].i + 1} and answered on` };
+    if (p < 0 || p >= items.length || p <= last) return fail(`line ${a?.i} out of order`);
     if (items[p].en) {
-      if (!startsLine(a.en_start, items[p].en)) return { out, bad: `line ${a.i + 1} answered for "${a.en_start}"` };
-      out[p] = typeof a.zh === 'string' ? a.zh : null;
+      if (!startsLine(a.en_start, items[p].en)) return fail(`line ${a.i + 1} answered for "${a.en_start}"`);
+      if (typeof a.zh === 'string') out[p] = a.zh;
     }
     last = p;
   }
+  const left = items.filter((it, p) => out[p] === null);
+  if (left.length) return fail(`${left.length} line(s) left out, from line ${left[0].i + 1}`);
   return { out, bad: null };
 }
 
 // One chunk: asked again once if the answer looks misnumbered, then in two
-// halves. A half that still fails keeps only its trusted lines.
+// halves. A half that still fails is left without Chinese.
 async function claudeChunk(lines, from, title, log) {
   const count = Math.min(CHUNK, lines.length - from);
   const span = (f, n) => `lines ${f + 1}-${f + n}`;
@@ -159,7 +165,7 @@ async function claudeChunk(lines, from, title, log) {
   for (const [f, n] of [[from, half], [from + half, count - half]]) {
     if (n <= 0) continue;
     const h = await askClaude(lines, f, n, title);
-    if (h.bad) log(`  translation ${span(f, n)}: ${h.bad}; ${h.out.filter((l) => l === null).length} line(s) left without Chinese`);
+    if (h.bad) log(`  translation ${span(f, n)}: ${h.bad}; its ${h.out.filter((l) => l === null).length} line(s) left without Chinese`);
     out.push(...h.out);
   }
   return out;

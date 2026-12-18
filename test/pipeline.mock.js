@@ -94,7 +94,10 @@ let ssTraditional = false;
 let deeplGate = null;
 let deeplAnswer = null; // a scenario can change DeepL's translations (reorder, drop)
 let claudeAnswer = null; // a scenario can change Claude's answer lines: (lines, call) => lines
-const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, wyzieSearch: [], wyzieDownload: [], subsource: [], zhsub: [] };
+let claudeStop = null; // a scenario can end a chunk answer early: (items) => stop_reason or null
+let notesMode = 'ok'; // 'ok' | 'fail': the show notes request (v0.9-M15)
+const NOTES = { summary: 'A banker in prison.', register: 'Plain speech.', glossary: [{ en: 'Andy', zh: '安迪' }, { en: 'Red', zh: '瑞德' }] };
+const calls = { assrtDetail: 0, subdlEnglish: 0, subdlDownload: 0, deeplTranslate: 0, claude: 0, claudeModels: [], claudeMaxInFlight: 0, claudeNotes: 0, claudeSystems: [], claudeMaxTokens: [], notesPrompts: [], wyzieSearch: [], wyzieDownload: [], subsource: [], zhsub: [] };
 let zhsubMode = 'ok'; // 'ok' | 'down' | 'slow'
 // OpenSubtitles' episode titles by number (feature_details), or null for none.
 let osTitles = null;
@@ -248,6 +251,15 @@ globalThis.fetch = async (url, opts = {}) => {
     if (deeplAnswer) translations = deeplAnswer(translations);
     return json({ translations });
   }
+  if (u.host === 'api.anthropic.com' && u.pathname === '/v1/messages' && JSON.parse(opts.body).output_config?.format?.schema?.properties?.glossary) {
+    // The show notes request, once per translation; not counted in calls.claude (chunks).
+    calls.claudeNotes++;
+    if (claudeMode === 'down') return json({ type: 'error', error: { type: 'invalid_request_error', message: 'credit balance too low' } }, { status: 400 });
+    if (notesMode === 'fail') return json({ type: 'error', error: { type: 'invalid_request_error', message: 'notes refused' } }, { status: 400 });
+    const body = JSON.parse(opts.body);
+    calls.notesPrompts.push(body.messages[0].content);
+    return json({ id: 'msg_notes', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: JSON.stringify(NOTES) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
+  }
   if (u.host === 'api.anthropic.com' && u.pathname === '/v1/messages') {
     calls.claude++;
     if (claudeMode === 'down') return json({ type: 'error', error: { type: 'invalid_request_error', message: 'credit balance too low' } }, { status: 400 });
@@ -258,13 +270,16 @@ globalThis.fetch = async (url, opts = {}) => {
       if (claudeMode === 'busy' && claudeInFlight > 1) return json({ type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }, { status: 429, headers: { 'retry-after': '0' } });
     const body = JSON.parse(opts.body);
     calls.claudeModels.push(body.model);
+    calls.claudeSystems.push(body.system);
+    calls.claudeMaxTokens.push(body.max_tokens);
     assert.equal(body.output_config.format.type, 'json_schema');
     const prompt = body.messages[0].content;
     const items = JSON.parse(prompt.slice(prompt.indexOf('Translate:\n') + 'Translate:\n'.length));
     let lines = items.map((it) => ({ i: it.i, en_start: it.en.split(' ').slice(0, 3).join(' '), zh: toZh(it.en) }));
     if (claudeAnswer) lines = claudeAnswer(lines, calls.claude);
-    const text = JSON.stringify({ lines });
-    return json({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
+    const stop = claudeStop?.(items) ?? 'end_turn';
+    const text = stop === 'end_turn' ? JSON.stringify({ lines }) : JSON.stringify({ lines }).slice(0, 40);
+    return json({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text }], stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
     } finally {
       claudeInFlight--;
     }
@@ -801,6 +816,81 @@ console.log('\n### Scenario 17d: translated lines always belong to their own cue
   ({ t } = await run_('m11-deepl'));
   assert.equal(t.engine, 'DeepL');
   assert.deepEqual(t.lines, right);
+
+  config.translate.deeplKey = saved.deepl;
+  config.translate.anthropicKey = saved.claude;
+}
+
+console.log('\n### Scenario M15: a chunk stopped at max_tokens is redone in halves; show notes reach every chunk');
+{
+  const { translateCues } = await import('../src/translate.js');
+  const enLines = Array.from({ length: 1200 }, (_, k) => (k % 2 ? `ends with words number ${k}.` : `Sentence ${k} starts here and`));
+  const reference = { cues: enLines.map((text) => ({ text })), hash: 'm15' };
+  const right = enLines.map((l) => toZh(l));
+  const saved = { deepl: config.translate.deeplKey, claude: config.translate.anthropicKey };
+  config.translate.deeplKey = '';
+  config.translate.anthropicKey = 'claude-test';
+  const run_ = async (hash) => {
+    const logs = [];
+    const before = { chunks: calls.claude, notes: calls.claudeNotes, systems: calls.claudeSystems.length };
+    const t = await translateCues({ ...reference, hash }, { log: (l) => logs.push(l) });
+    return { t, logs, chunks: calls.claude - before.chunks, notes: calls.claudeNotes - before.notes, systems: calls.claudeSystems.slice(before.systems) };
+  };
+
+  // the whole chunk at lines 121-240 runs out of room: not failed, not asked
+  // again at the same size, but asked in halves, and every line comes back
+  claudeStop = (items) => (items.length === 120 && items.some((it) => it.i === 200) ? 'max_tokens' : null);
+  calls.claudeMaxInFlight = 0;
+  calls.claudeMaxTokens = [];
+  let { t, logs, chunks, notes, systems } = await run_('m15-cap');
+  claudeStop = null;
+  assert.deepEqual(t.lines, right, 'every line translated after the halves');
+  assert.equal(chunks, 10 + 2, 'ten chunks, then the capped one in two halves');
+  assert.ok(logs.some((l) => /lines 121-240: stopped at max_tokens \(16000\); asking in halves/.test(l)), logs.join('\n'));
+  assert.ok(calls.claudeMaxTokens.every((n) => n === 16000), `max_tokens: ${[...new Set(calls.claudeMaxTokens)]}`);
+  assert.ok(calls.claudeMaxInFlight >= 2 && calls.claudeMaxInFlight <= 5, `at most 5 at once under the output-token limit: ${calls.claudeMaxInFlight}`);
+
+  // show notes: one request per episode, reading all of it, and its text in every chunk's prompt
+  assert.equal(notes, 1, 'one notes request per episode');
+  const prompt = calls.notesPrompts.at(-1);
+  assert.ok(enLines.every((l) => prompt.includes(l)), 'the notes request reads the whole English');
+  assert.equal(systems.length, 12);
+  assert.ok(systems.every((sys) => sys.includes('Andy = 安迪') && sys.includes('Red = 瑞德') && sys.includes('A banker in prison.')), 'every chunk gets the notes');
+  assert.ok(logs.some((l) => /translation notes: 2 names \(claude-haiku-5-5\)/.test(l)), logs.join('\n'));
+  assert.deepEqual(t.notes, NOTES, 'the notes are kept with the translation');
+
+  // cached: no notes request, no chunk, and the notes come back from the cache
+  // (this file runs without a cache, so one is turned on here)
+  const cacheDir = config.cacheDir;
+  config.cacheDir = mkdtempSync(path.join(tmpdir(), 'bisubs-cache-'));
+  ({ notes } = await run_('m15-cached'));
+  assert.equal(notes, 1);
+  ({ t, chunks, notes } = await run_('m15-cached'));
+  config.cacheDir = cacheDir;
+  assert.equal(notes, 0, 'a cached translation makes no notes request');
+  assert.equal(chunks, 0);
+  assert.deepEqual(t.notes, NOTES);
+  assert.deepEqual(t.lines, right);
+
+  // the notes request fails: translated anyway, without notes, and logged
+  notesMode = 'fail';
+  ({ t, logs, chunks, notes, systems } = await run_('m15-nonotes'));
+  notesMode = 'ok';
+  assert.deepEqual(t.lines, right, 'translated without notes');
+  assert.equal(notes, 1);
+  assert.equal(chunks, 10);
+  assert.ok(systems.every((sys) => !sys.includes('安迪')), 'no notes in the prompt');
+  assert.ok(logs.some((l) => /translation notes failed: .*translating without notes/.test(l)), logs.join('\n'));
+  assert.equal(t.notes, null);
+
+  // a half that runs out of room too is left without Chinese, never failing the episode
+  claudeStop = (items) => (items.some((it) => it.i === 200) ? 'max_tokens' : null);
+  ({ t, logs } = await run_('m15-cap-always'));
+  claudeStop = null;
+  assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
+  assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''), 'the capped half has no Chinese');
+  assert.deepEqual(t.lines.slice(240), right.slice(240));
+  assert.ok(logs.some((l) => /lines 181-240: stopped at max_tokens .*its 60 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
 
   config.translate.deeplKey = saved.deepl;
   config.translate.anthropicKey = saved.claude;

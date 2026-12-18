@@ -21,12 +21,26 @@ delete process.env.TRANSLATE_MONTHLY_LIMIT_USD;
 // Every Claude request reports 1,000 input and 2,000 output tokens: at Haiku
 // 5.5 prices (0.10 / 0.50 US$ per million) that is US$0.0011 a request.
 const PER_REQUEST = (1000 * 0.1 + 2000 * 0.5) / 1e6;
-let claudeCalls = 0;
+let claudeCalls = 0; // chunk requests
+// The show notes request (v0.9-M15), once per translation: counted apart, and
+// reporting no tokens unless a test sets notesUsage, so the totals above are
+// the chunks' alone.
+let notesCalls = 0;
+let notesUsage = { input_tokens: 0, output_tokens: 0 };
+const NOTES = { summary: 'Friends talk.', register: 'Casual.', glossary: [{ en: 'Home', zh: '家' }] };
 globalThis.fetch = async (url, opts = {}) => {
   const u = new URL(typeof url === 'string' ? url : url.url);
   assert.equal(u.host, 'api.anthropic.com', `unexpected request to ${u.host}`);
-  claudeCalls++;
   const body = JSON.parse(opts.body);
+  if (body.output_config?.format?.schema?.properties?.glossary) {
+    notesCalls++;
+    return new Response(JSON.stringify({
+      id: 'msg_notes', type: 'message', role: 'assistant', model: body.model,
+      content: [{ type: 'text', text: JSON.stringify(NOTES) }],
+      stop_reason: 'end_turn', stop_sequence: null, usage: notesUsage,
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  claudeCalls++;
   const prompt = body.messages[0].content;
   const items = JSON.parse(prompt.slice(prompt.indexOf('Translate:\n') + 'Translate:\n'.length));
   const lines = items.map((it) => ({ i: it.i, en_start: it.en.split(' ').slice(0, 3).join(' '), zh: `中文${it.i}` }));
@@ -141,6 +155,28 @@ await test('a new month starts the total again from 0', async () => {
   assert.equal(saved.month, thisMonth());
   assert.ok(near(saved.usd, PER_REQUEST));
   assert.equal(saved.translations, 1);
+});
+
+await test('the show notes request is counted in the spend, and in the estimate before translating', async () => {
+  config.translate.monthlyLimitUsd = 2;
+  notesUsage = { input_tokens: 1000, output_tokens: 2000 };
+  const spent = (await tr.monthSpend()).usd;
+  const before = { chunks: claudeCalls, notes: notesCalls };
+  await tr.translateCues(ref('h'), { log: quiet });
+  assert.equal(notesCalls, before.notes + 1, 'one notes request');
+  assert.equal(claudeCalls, before.chunks + 1, 'one chunk');
+  assert.ok(near((await tr.monthSpend()).usd, spent + 2 * PER_REQUEST), 'the notes request and the chunk are both counted');
+  // A cached translation pays for neither.
+  await tr.translateCues(ref('h'), { log: quiet });
+  assert.equal(notesCalls, before.notes + 1);
+  // The estimate counts the notes request (about 6,000 tokens of answer, so
+  // about US$0.003 at Haiku prices): with US$0.002 left, nothing is asked.
+  config.translate.monthlyLimitUsd = (await tr.monthSpend()).usd + 0.002;
+  const asked = { chunks: claudeCalls, notes: notesCalls };
+  await assert.rejects(tr.translateCues(ref('i'), { log: quiet }), { code: 'TRANSLATE_LIMIT' });
+  assert.deepEqual({ chunks: claudeCalls, notes: notesCalls }, asked, 'neither request is made');
+  notesUsage = { input_tokens: 0, output_tokens: 0 };
+  config.translate.monthlyLimitUsd = 2;
 });
 
 console.log(`\n${passed} passed`);

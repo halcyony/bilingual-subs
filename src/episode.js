@@ -169,6 +169,42 @@ export function episodeTitleOf(name) {
   return /[a-z\p{L}]/u.test(title) ? title : null;
 }
 
+// The episode after this one, by Cinemeta's episodes per season: the next in
+// the season, or episode 1 of the next season after the last one. null when
+// Cinemeta does not know the season or there is no next one.
+export function nextEpisodeOf({ imdbId, season, episode }, seasonEpisodeCounts) {
+  const inSeason = seasonEpisodeCounts?.[season];
+  if (!inSeason || season == null || episode == null) return null;
+  if (episode < inSeason) return { imdbId, season, episode: episode + 1 };
+  if (seasonEpisodeCounts[season + 1]) return { imdbId, season: season + 1, episode: 1 };
+  return null;
+}
+
+// A guess at the next episode's release file name, from this one's: the same
+// release with the episode number changed ("Show.S01E04.1080p.WEB-GRP.mkv" ->
+// "Show.S01E05.1080p.WEB-GRP.mkv", also "1x04"). null when the name carries no
+// single SxxEyy / NxNN marker for `from`, or names its episode (an episode
+// title in the next one's name would differ, so the guess could not match).
+export function nextEpisodeFilename(name, from, to) {
+  if (!name || episodeTitleOf(name)) return null;
+  const e = episodeOf(name);
+  if (!e || e.season !== from.season || e.episodes[0] !== from.episode || e.episodes[1] !== from.episode) return null;
+  const pad = (n, like) => String(n).padStart(like.length, '0');
+  let out = null;
+  const sxe = name.replace(/(s)(\d{1,2})([ ._-]*e)(\d{1,4})/i, (m, s, sn, mid, en) => {
+    if (+sn !== from.season || +en !== from.episode) return m;
+    out = true;
+    return `${s}${pad(to.season, sn)}${mid}${pad(to.episode, en)}`;
+  });
+  if (out) return sxe;
+  const nx = name.replace(/(^|[^\d])(\d{1,2})(x)(\d{1,3})(?=[^\d]|$)/i, (m, pre, sn, x, en) => {
+    if (+sn !== from.season || +en !== from.episode) return m;
+    out = true;
+    return `${pre}${pad(to.season, sn)}${x}${pad(to.episode, en)}`;
+  });
+  return out ? nx : null;
+}
+
 const TITLE_FILLER = new Set(['the', 'a', 'an', 'part', 'pt']);
 const titleWords = (s) =>
   String(s || '')

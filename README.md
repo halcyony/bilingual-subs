@@ -94,6 +94,18 @@ How it behaves:
   second time is instant. A saved subtitle played again after 7 days is
   rebuilt in the background (after 6 hours if a provider failed while it was
   built); the saved one is served meanwhile.
+* The next episode is prepared while this one plays: when an episode's
+  subtitle is done (or a saved one is played), the next episode of the season
+  (or episode 1 of the next season, by Cinemeta's episode list) is searched in
+  the background and saved, so it is ready when it starts. Its release file
+  name is guessed from this one's by changing the episode number
+  (`Show.S01E04.1080p.WEB-GRP.mkv` -> `Show.S01E05...`); a name with no
+  SxxEyy / NxNN number, or with an episode title in it, gives no name. Only
+  one such search runs at a time; it starts only when no player's search is
+  running and never holds one up, and a prefetch never starts another. It never machine-translates: with no
+  Chinese subtitle it saves nothing, and the real request later takes the
+  normal path. It does use download quota like a normal search. Log lines
+  say "prefetch". `PREFETCH_NEXT_EPISODE=false` turns it off.
 * "No Chinese subtitles" is remembered for 6 hours when every search and
   download worked, and for 10 minutes when something failed on the way (a
   provider down, a download limit reached).
@@ -131,7 +143,8 @@ How it behaves:
 
 Settings in `.env`: `PORT` (7000), `HOST` (`0.0.0.0`, or `127.0.0.1` for
 this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`,
-`ANSWER_WAIT_MOBILE_MS`.
+`ANSWER_WAIT_MOBILE_MS`, `PREFETCH_NEXT_EPISODE` (on; `false` turns off preparing
+the next episode).
 
 Movies and TV series are both supported. For an episode, OpenSubtitles and
 SubDL are searched by the show's IMDb id plus the season and episode numbers,

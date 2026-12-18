@@ -73,13 +73,16 @@ const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${file
 // the "being prepared" placeholder can say so.
 const translating = new Set();
 export const isTranslating = (key) => translating.has(key);
-const runPipeline = async (video, filename, log) => {
+// `file`: { videoHash, videoSize } of the video, when the player sent them.
+const runPipeline = async (video, filename, log, file = {}) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   try {
     return await run({
       ...video,
       release: filename || null,
+      videoHash: file.videoHash || null,
+      videoSize: file.videoSize || null,
       log: (l) => log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n')),
       onTranslate: () => translating.add(key),
     });
@@ -114,19 +117,19 @@ export async function status(key) {
 }
 
 // Start (or join) the pipeline for this movie/episode + release. Resolves when done.
-export function ensure(video, filename, log = console.log) {
+export function ensure(video, filename, log = console.log, file = {}) {
   const key = jobKey(video, filename);
   if (inFlight.has(key)) return inFlight.get(key);
   const job = (async () => {
     const s = await status(key);
     if (s.state === 'ready') {
-      refreshIfStale(video, filename, log);
+      refreshIfStale(video, filename, log, file);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
     await slot();
     try {
-      return await save(key, await runPipeline(video, filename, log));
+      return await save(key, await runPipeline(video, filename, log, file));
     } catch (e) {
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
@@ -145,7 +148,7 @@ export function ensure(video, filename, log = console.log) {
 // Rebuild a saved subtitle in the background if it is old enough. The saved
 // one keeps being served meanwhile, and stays if the rebuild fails. Returns a
 // promise for "was it rebuilt", or null when a rebuild is already under way.
-export function refreshIfStale(video, filename, log = console.log) {
+export function refreshIfStale(video, filename, log = console.log, file = {}) {
   const key = jobKey(video, filename);
   if (refreshing.has(key) || inFlight.has(key)) return null;
   const job = (async () => {
@@ -164,7 +167,7 @@ export function refreshIfStale(video, filename, log = console.log) {
     if (Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     await slot();
     try {
-      await save(key, await runPipeline(video, filename, log));
+      await save(key, await runPipeline(video, filename, log, file));
       log(`${labelOf(video, filename)} saved subtitle rebuilt`);
       return true;
     } catch (e) {

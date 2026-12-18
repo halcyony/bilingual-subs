@@ -213,6 +213,73 @@ await test('a search still running at answer time is listed anyway, with a secon
   }
 });
 
+await test('a video hash in the extras reaches the OpenSubtitles search; one arriving on a later request starts no second search', async () => {
+  const { config } = await import('../src/config.js');
+  const { toSrt } = await import('../src/subtitle.js');
+  const realFetch = globalThis.fetch;
+  const zh = ['你好，我们走吧。', '这个地方真的很安静。', '他说他会回来的。'];
+  const en = ['Hello, let us go.', 'This place is really quiet.', 'He said he would come back.'];
+  const srt = toSrt(Array.from({ length: 300 }, (_, i) => ({ start: 5000 + i * 4000, end: 6500 + i * 4000, text: `${zh[i % 3]}\n${en[i % 3]}` })));
+  const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+  const searches = []; // [imdb_id, moviehash] per OpenSubtitles search
+  let gate = null; // while set, downloads wait for it
+  let fileId = 500;
+  config.opensubtitles.apiKey = 'test';
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(url);
+    if (u.host === 'v3-cinemeta.strem.io') return json({ meta: { name: 'Hash Film', releaseInfo: '2001', country: 'United States' } });
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+      searches.push([u.searchParams.get('imdb_id'), u.searchParams.get('moviehash')]);
+      if (u.searchParams.get('languages') === 'en') return json({ data: [] });
+      fileId++;
+      return json({ data: [{ attributes: { subtitle_id: String(fileId), language: 'zh-cn', download_count: 10, moviehash_match: Boolean(u.searchParams.get('moviehash')), release: 'Hash.Film.2001', files: [{ file_id: fileId, file_name: 'hash.zh' }] } }] });
+    }
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/${JSON.parse(opts.body).file_id}` });
+    if (u.host === 'dl.example') {
+      if (gate) await gate;
+      return new Response(srt);
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const logs = [];
+  const hashAddon = buildAddon((l) => logs.push(l));
+  const askH = (id, extra) => requestContext.run({ baseUrl: 'https://subs.example.test/tok', userAgent: 'Nuvio/1.1.1' }, () => hashAddon.get('subtitles', 'movie', id, extra));
+  try {
+    // Percent-decoded by the router already; upper case and size as text, as sent.
+    let res = await askH('tt0000991', { videoHash: '8E245D9679D31E12', videoSize: '1234567' });
+    assert.equal(res.subtitles.length, 1, 'the finished list');
+    assert.deepEqual(searches.map(String).sort(), ['991,', '991,', '991,8e245d9679d31e12'], 'the two normal searches as before, plus one with the hash as moviehash');
+    assert.ok(logs.some((l) => /hash match: opensubtitles:\d+/.test(l)), `hash match logged:\n${logs.join('\n')}`);
+
+    // Without a hash (or with a malformed one), the search is as before.
+    searches.length = 0;
+    res = await askH('tt0000992', { videoHash: 'not-a-hash' });
+    assert.deepEqual(searches.map(String), ['992,', '992,'], 'no moviehash without a valid hash');
+
+    // First request without a hash; while its search runs, a second one brings the hash.
+    searches.length = 0;
+    let open;
+    gate = new Promise((r) => { open = r; });
+    const first = askH('tt0000993', {});
+    while (searches.length < 2) await new Promise((r) => setTimeout(r, 10));
+    const second = askH('tt0000993', { videoHash: '8e245d9679d31e12', videoSize: '99' });
+    await new Promise((r) => setTimeout(r, 100));
+    open();
+    gate = null;
+    await Promise.all([first, second]);
+    // And once more after the result exists.
+    res = await askH('tt0000993', { videoHash: '8e245d9679d31e12' });
+    assert.equal(res.subtitles.length, 1);
+    assert.deepEqual(searches.map(String), ['993,', '993,'], 'one search only, without the late hash');
+    assert.ok(logs.some((l) => /video hash 8e245d9679d31e12 arrived after the search started \(running\)/.test(l)), 'the late hash is logged while running');
+    assert.ok(logs.some((l) => /video hash 8e245d9679d31e12 arrived after the search started \(ready\)/.test(l)), 'and once the result exists');
+  } finally {
+    gate = null;
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
+});
+
 await test('over HTTP: manifest, cache header, CORS and file names with "&" in them', async () => {
   const express = (await import('express')).default;
   const { addonRouter } = await import('../src/router.js');

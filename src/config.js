@@ -76,6 +76,29 @@ export const config = {
     deeplKey: process.env.DEEPL_API_KEY || '',
     anthropicKey: process.env.ANTHROPIC_API_KEY || '',
     claudeModel: process.env.TRANSLATE_MODEL || 'claude-haiku-5-5',
+    // Spending cap in US$ per calendar month (server time), kept in
+    // logs/spend.json. Default 2; 0 = never translate; empty = no limit.
+    // Anything that is not a number counts as 0, so a typo can't lift the cap.
+    monthlyLimitUsd: (() => {
+      const v = process.env.TRANSLATE_MONTHLY_LIMIT_USD;
+      if (v === undefined) return 2;
+      if (v.trim() === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    })(),
+    // US$ per million tokens (input, output). Source: platform.claude.com/docs/
+    // en/about-claude/pricing, checked 2026-12-18 (Haiku 5.5: prompts up to
+    // 100,000 tokens, which every request here is). A model not listed is
+    // counted at `other`, a deliberately high price, so the cap still holds.
+    claudePrices: {
+      'claude-haiku-5-5': { input: 0.1, output: 0.5 },
+      'claude-sonnet-5-5': { input: 2, output: 10 },
+      other: { input: 15, output: 75 },
+    },
+    // US$ per million characters sent. Source: deepl.com/pro (API Growth plan,
+    // extra characters), checked 2026-12-18. A free-plan key (ending ":fx")
+    // costs nothing.
+    deeplUsdPerMillionChars: 27.5,
   },
   alassPath: process.env.ALASS_PATH || BUNDLED_ALASS,
   // Set CACHE_DIR= (empty) to disable the download cache.

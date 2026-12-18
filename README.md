@@ -43,6 +43,7 @@ cp .env.example .env    # then fill in keys
 | `DEEPL_API_KEY` | optional: machine-translate the English when no Chinese subtitle exists (DeepL's free Developer plan: 1,000,000 characters once, not renewed) |
 | `ANTHROPIC_API_KEY` | optional: translate with Claude when DeepL's allowance is used up or it fails (or alone, without DeepL) |
 | `TRANSLATE_MODEL` | Claude model for translation (default `claude-haiku-5-5`) |
+| `TRANSLATE_MONTHLY_LIMIT_USD` | spending cap on translation per calendar month, in US$ (default `2`; `0` = never translate; empty = no limit). The month's spend is kept in `logs/spend.json` |
 
 Any provider without a key is skipped and logged as skipped.
 
@@ -355,6 +356,14 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      Chinese, never shifted onto the wrong cue. The result starts with a 【机器翻译】 line, is
      cached per English file (translated once), and is rebuilt every 6 hours
      like a degraded result, so a human Chinese sub replaces it once uploaded.
+     Each translation's cost is counted from the usage the API reports
+     (Claude tokens, DeepL characters; prices in `src/config.js`) and added
+     to the month's total in `logs/spend.json`, which starts again at 0 each
+     calendar month (server time). Before translating, a rough estimate is
+     checked: if it would take the month past `TRANSLATE_MONTHLY_LIMIT_USD`,
+     nothing is translated, the job ends as "no Chinese found", and the
+     subtitle list shows one entry labelled "Chinese-English: monthly
+     translation limit reached". A cached translation is still served.
 
    A sub counts as AI/MT if OpenSubtitles flags it (`ai_translated` /
    `machine_translated`), or if its name, comment or credit lines say so

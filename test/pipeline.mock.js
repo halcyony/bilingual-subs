@@ -14,7 +14,8 @@ process.env.SUBDL_API_KEY = 'test';
 process.env.ASSRT_TOKEN = 'test';
 process.env.CACHE_DIR = ''; // no cache: each scenario must really download
 process.env.RESULTS_DIR = mkdtempSync(path.join(tmpdir(), 'bisubs-results-'));
-process.env.LOGS_DIR = mkdtempSync(path.join(tmpdir(), 'bisubs-logs-')); // job records (src/report.js)
+process.env.LOGS_DIR = mkdtempSync(path.join(tmpdir(), 'bisubs-logs-')); // job records (src/report.js) and translation spend
+process.env.TRANSLATE_MONTHLY_LIMIT_USD = ''; // no cap unless a scenario sets one
 // Translation is off unless a scenario turns it on (keys in a local .env must not leak in).
 process.env.DEEPL_API_KEY = '';
 process.env.ANTHROPIC_API_KEY = '';
@@ -673,6 +674,27 @@ r = await run({ imdbId: 'tt0111161', release, log: quiet });
 assert.equal(r.mode, 'translated');
 assert.ok(r.srt.includes('希望是一件好事。\nHope is a good thing.'), 'every line still translated');
 claudeMode = 'ok';
+
+console.log('\n### Scenario M13: over the monthly translation limit → nothing translated, ends as "no Chinese", saying why');
+{
+  const saved = { deepl: config.translate.deeplKey, claude: config.translate.anthropicKey, limit: config.translate.monthlyLimitUsd, mode: deeplMode };
+  config.translate.deeplKey = 'deepl-test:fx';
+  config.translate.anthropicKey = 'claude-test';
+  config.translate.monthlyLimitUsd = 0.000001; // any translation passes it
+  deeplMode = 'ok';
+  const before = { deepl: calls.deeplTranslate, claude: calls.claude };
+  const out = [];
+  await assert.rejects(run({ imdbId: 'tt0111161', release, log: (l) => out.push(l) }), (e) => {
+    assert.equal(e.code, 'NO_SUBTITLES');
+    assert.match(e.message, /monthly translation limit reached/);
+    return true;
+  });
+  assert.equal(calls.deeplTranslate, before.deepl, 'DeepL is not asked');
+  assert.equal(calls.claude, before.claude, 'Claude is not asked');
+  assert.ok(out.some((l) => /not translated: monthly translation limit reached/.test(l)), 'it is logged');
+  Object.assign(config.translate, { deeplKey: saved.deepl, anthropicKey: saved.claude, monthlyLimitUsd: saved.limit });
+  deeplMode = saved.mode;
+}
 
 console.log('\n### Scenario 17d: translated lines always belong to their own cue');
 {

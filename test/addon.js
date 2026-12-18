@@ -28,10 +28,10 @@ const addon = buildAddon(() => {});
 const ask = (type, id, extra = {}, baseUrl = 'https://subs.example.test/tok') =>
   requestContext.run({ baseUrl }, () => addon.get('subtitles', type, id, extra));
 
-const save = (id, filename, { alt = false, fail = null } = {}) => {
+const save = (id, filename, { alt = false, fail = null, error = null } = {}) => {
   const key = jobKey(parseVideoId(id), filename);
   const dir = process.env.RESULTS_DIR;
-  if (fail) writeFileSync(path.join(dir, `${key}.fail.json`), JSON.stringify({ at: Date.now(), error: 'x', ttlMs: fail }));
+  if (fail) writeFileSync(path.join(dir, `${key}.fail.json`), JSON.stringify({ at: Date.now(), error: error ?? 'x', ttlMs: fail }));
   else writeFileSync(path.join(dir, `${key}.srt`), '1\n00:00:01,000 --> 00:00:02,000\nHi\n');
   if (alt) writeFileSync(path.join(dir, `${key}.alt.srt`), '1\n00:00:02,000 --> 00:00:03,000\nHi\n');
   // built just now: no background rebuild
@@ -818,6 +818,17 @@ await test('the report route answers with the token and refuses without it', asy
   } finally {
     srv.close();
   }
+});
+
+await test('over the monthly translation limit, one entry says so in its label', async () => {
+  save('tt0000013', null, { fail: 3600000, error: 'no usable Chinese or bilingual subtitles found; monthly translation limit reached' });
+  const res = await ask('movie', 'tt0000013');
+  assert.equal(res.subtitles.length, 1);
+  assert.equal(res.subtitles[0].label, 'Chinese-English: monthly translation limit reached');
+  assert.equal(res.subtitles[0].lang, 'chi-test');
+  // Any other failure still lists nothing.
+  save('tt0000014', null, { fail: 3600000, error: 'no usable Chinese or bilingual subtitles found' });
+  assert.deepEqual((await ask('movie', 'tt0000014')).subtitles, []);
 });
 
 console.log(`\n${passed} passed`);

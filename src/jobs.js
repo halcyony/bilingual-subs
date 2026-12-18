@@ -4,6 +4,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { run } from './pipeline.js';
 import { videoKey, videoLabel } from './episode.js';
+import { recordJob, watchLine } from './report.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -73,14 +74,18 @@ const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${file
 // the "being prepared" placeholder can say so.
 const translating = new Set();
 export const isTranslating = (key) => translating.has(key);
-const runPipeline = async (video, filename, log) => {
+// `seen` collects what the weekly report needs from the log (see report.js).
+const runPipeline = async (video, filename, log, seen = {}) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   try {
     return await run({
       ...video,
       release: filename || null,
-      log: (l) => log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n')),
+      log: (l) => {
+        l.split('\n').forEach((x) => watchLine(seen, x));
+        log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n'));
+      },
       onTranslate: () => translating.add(key),
     });
   } finally {
@@ -125,9 +130,14 @@ export function ensure(video, filename, log = console.log) {
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
     await slot();
+    const seen = {};
     try {
-      return await save(key, await runPipeline(video, filename, log));
+      const result = await runPipeline(video, filename, log, seen);
+      const saved = await save(key, result);
+      await recordJob(video, filename, { result, seen });
+      return saved;
     } catch (e) {
+      await recordJob(video, filename, { error: e, seen });
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
       const ttlMs = e.code === 'NO_SUBTITLES' && !e.transient ? FAIL_TTL_MS : RETRY_TTL_MS;
@@ -163,11 +173,15 @@ export function refreshIfStale(video, filename, log = console.log) {
     }
     if (Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     await slot();
+    const seen = {};
     try {
-      await save(key, await runPipeline(video, filename, log));
+      const result = await runPipeline(video, filename, log, seen);
+      await save(key, result);
+      await recordJob(video, filename, { result, seen });
       log(`${labelOf(video, filename)} saved subtitle rebuilt`);
       return true;
     } catch (e) {
+      await recordJob(video, filename, { error: e, seen });
       log(`${labelOf(video, filename)} rebuild failed, keeping the saved subtitle: ${e.message}`);
       // Note the attempt so it isn't repeated on every play.
       const again = e.code !== 'NO_SUBTITLES' || Boolean(e.transient);

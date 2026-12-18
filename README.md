@@ -128,6 +128,23 @@ How it behaves:
   the day. The line comes with the housekeeping pass (every 6 hours), so
   between 24 and 30 hours after the day started; after a long stop the
   "24h" covers the time the server was down too.
+* Weekly problem report. Every finished search (and background rebuild)
+  adds one line to `logs/jobs.jsonl`: date, id, file name, outcome
+  (`merged`, `bilingual`, `translated`, `chinese-only`, `nothing`,
+  `title-mismatch`, `failed: <reason>`), the Chinese and English subtitle
+  ids, the translation engine, and warning signs (more than 1% of cues
+  without Chinese or a run of 2 or more, an alternative timing offered, an
+  English reference that matches nothing in the file name). Lines older than
+  8 weeks are dropped. Once a week the housekeeping pass writes
+  `logs/report-<YYYY-MM-DD>.md` (and `.json`): every title built that week
+  that did not end as a clean `merged` or `bilingual` result, or shows a
+  warning sign, grouped by show with the reason, then a count per outcome,
+  and logs one line pointing at it. The latest report is at
+  `PUBLIC_URL/<ADDON_TOKEN>/report` (text) and `.../report.json`
+  (`/report` when no token is set). `node bin/report.js` (`--json`) prints
+  the report for the last 7 days now. A title played from a saved result
+  (no new search) adds no line; it is rebuilt, and recorded, when played
+  after a week.
 
 Settings in `.env`: `PORT` (7000), `HOST` (`0.0.0.0`, or `127.0.0.1` for
 this PC only), `SUBTITLE_LANG`, `SUBTITLE_LABEL`, `ANSWER_WAIT_MS`,
@@ -385,8 +402,10 @@ src/merge.js             two-line merge
 src/translate.js         DeepL / Claude translation when no Chinese exists
 src/episode.js           episode ids, episode matching in file names
 src/anime.js             Kitsu/MAL id → IMDb show + season
-src/housekeeping.js      prunes old downloads and results, rotates the log, logs the daily stats
+src/housekeeping.js      prunes old downloads and results, rotates the log, logs the daily stats, writes the weekly report
 src/stats.js             per-app counts of ready / placeholder / empty lists
+src/report.js            per-job records and the weekly problem report
+bin/report.js            prints the problem report for the last 7 days
 tools/alass/             local alass-cli.exe (not in git; see "alass")
 .github/workflows/        image build for GHCR
 ```

@@ -14,6 +14,7 @@ process.env.SUBDL_API_KEY = 'test';
 process.env.ASSRT_TOKEN = 'test';
 process.env.CACHE_DIR = ''; // no cache: each scenario must really download
 process.env.RESULTS_DIR = mkdtempSync(path.join(tmpdir(), 'bisubs-results-'));
+process.env.LOGS_DIR = mkdtempSync(path.join(tmpdir(), 'bisubs-logs-')); // job records (src/report.js)
 // Translation is off unless a scenario turns it on (keys in a local .env must not leak in).
 process.env.DEEPL_API_KEY = '';
 process.env.ANTHROPIC_API_KEY = '';

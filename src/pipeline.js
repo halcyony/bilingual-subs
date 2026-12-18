@@ -17,7 +17,7 @@ import { scoreCandidate } from './score.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
-import { translateCues, translationConfigured } from './translate.js';
+import { translateCues, translationConfigured, LIMIT_REACHED } from './translate.js';
 
 const PROVIDERS = { opensubtitles, subdl, assrt, wyzie, subsource, zhsubtitle };
 const MIN_CUES = 20;
@@ -385,8 +385,8 @@ async function searchByAbsolute({ imdbId, season, episode, release, meta, metaP,
   return { absolute, found };
 }
 
-function noSubtitles(trouble) {
-  const e = new Error('no usable Chinese or bilingual subtitles found');
+function noSubtitles(trouble, why = '') {
+  const e = new Error(`no usable Chinese or bilingual subtitles found${why ? `; ${why}` : ''}`);
   e.code = 'NO_SUBTITLES';
   // "Nothing exists" is only certain when every search and download worked.
   e.transient = trouble.length > 0;
@@ -414,6 +414,8 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     onTranslate?.();
     t = await translateCues(reference, { title: meta.title, log });
   } catch (e) {
+    // Over the monthly spending cap: ends like "no Chinese found", saying why.
+    if (e.code === 'TRANSLATE_LIMIT') { log(`  not translated: ${e.message}`); throw noSubtitles(trouble, LIMIT_REACHED); }
     trouble.push(`translation: ${e.message}`);
     log(`  translation failed: ${e.message}`);
     return null;

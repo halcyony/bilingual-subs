@@ -1,3 +1,5 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from './config.js';
 import { getJson } from './http.js';
@@ -13,9 +15,94 @@ const oneLine = (t) => String(t).split('\n').map((s) => s.trim()).filter(Boolean
 // Sound tags like "[door slams]" or "(laughs)" are left out of what is sent.
 const speech = (t) => oneLine(t).replace(/[[(][^\])]*[\])]/g, ' ').replace(/\s+/g, ' ').trim();
 
-export const translationConfigured = () => Boolean(config.translate.deeplKey || config.translate.anthropicKey);
+// A monthly limit of 0 means no translation at all, like having no key.
+export const translationConfigured = () =>
+  Boolean(config.translate.deeplKey || config.translate.anthropicKey) && config.translate.monthlyLimitUsd !== 0;
 
 class QuotaError extends Error {}
+
+// ---- Monthly spend --------------------------------------------------------
+// What translation cost this calendar month (server time), in logs/spend.json:
+// { month: "2026-12", usd, translations }. A new month starts at 0. Counted
+// from the usage each API answer reports, as it comes in, so a translation
+// that fails half way still counts what it cost.
+
+export const LIMIT_REACHED = 'monthly translation limit reached';
+
+const spendFile = () => path.join(config.logsDir, 'spend.json');
+const monthOf = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+async function readSpend() {
+  const month = monthOf();
+  try {
+    const s = JSON.parse(await readFile(spendFile(), 'utf8'));
+    if (s.month === month && Number.isFinite(s.usd)) return { month, usd: s.usd, translations: s.translations || 0 };
+  } catch {
+    // no file yet, or unreadable: nothing spent this month
+  }
+  return { month, usd: 0, translations: 0 };
+}
+
+// Changes are written one after another, through a temp file.
+let spendQueue = Promise.resolve();
+function changeSpend(fn) {
+  const done = spendQueue.then(async () => {
+    const s = await readSpend();
+    fn(s);
+    await mkdir(config.logsDir, { recursive: true });
+    const tmp = `${spendFile()}.tmp`;
+    await writeFile(tmp, JSON.stringify(s));
+    await rename(tmp, spendFile());
+    return s;
+  });
+  spendQueue = done.catch(() => {});
+  return done;
+}
+
+/** This month's translation spend: { month, usd, translations }. */
+export async function monthSpend() {
+  await spendQueue;
+  return readSpend();
+}
+
+const addSpend = (usd) => (usd > 0 ? changeSpend((s) => { s.usd += usd; }) : Promise.resolve());
+
+const claudePrice = () => config.translate.claudePrices[config.translate.claudeModel] ?? config.translate.claudePrices.other;
+const claudeCost = (usage = {}) => {
+  const p = claudePrice();
+  const input = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
+  return (input * p.input + (usage.output_tokens || 0) * p.output) / 1e6;
+};
+const deeplFree = () => config.translate.deeplKey.endsWith(':fx');
+const deeplCost = (chars) => (deeplFree() ? 0 : (chars * config.translate.deeplUsdPerMillionChars) / 1e6);
+
+// Rough cost of translating these lines, to check before starting. Claude:
+// about 3.5 characters a token plus the numbering of each line, the system
+// prompt per 120-line request, and about 30 tokens of answer a line (a
+// 120-line chunk comes back as about 3,300). The dearer engine counts, as
+// DeepL can hand over to Claude.
+function estimateCost(lines) {
+  const chars = lines.reduce((n, l) => n + l.length, 0);
+  const costs = [];
+  if (config.translate.deeplKey) costs.push(deeplCost(chars));
+  if (config.translate.anthropicKey) {
+    const p = claudePrice();
+    const input = chars / 3.5 + lines.length * 15 + Math.ceil(lines.length / 120) * 500;
+    costs.push((input * p.input + lines.length * 30 * p.output) / 1e6);
+  }
+  return Math.max(0, ...costs);
+}
+
+async function checkLimit(lines) {
+  const limit = config.translate.monthlyLimitUsd;
+  if (limit == null) return;
+  const spent = (await monthSpend()).usd;
+  const next = estimateCost(lines);
+  if (limit > 0 && spent + next <= limit) return;
+  const e = new Error(`${LIMIT_REACHED}: US$${spent.toFixed(4)} of US$${limit} spent this month, this one about US$${next.toFixed(4)}`);
+  e.code = 'TRANSLATE_LIMIT';
+  throw e;
+}
 
 // ---- DeepL ----------------------------------------------------------------
 
@@ -56,6 +143,7 @@ async function deepl(lines) {
       if (e.status === 456) throw new QuotaError('DeepL allowance used up');
       throw e;
     }
+    await addSpend(deeplCost(batch.reduce((n, l) => n + l.length, 0)));
     const got = (res.translations || []).map((t) => t.text);
     if (got.length !== batch.length) throw new Error(`DeepL returned ${got.length} lines for ${batch.length}`);
     const zh = got.map((t, k) => untag(t, i + k));
@@ -181,6 +269,7 @@ async function askClaude(lines, from, count, title) {
     output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
     messages: [{ role: 'user', content: `${before.length ? `${before.join('\n')}\n\n` : ''}Translate:\n${JSON.stringify(items)}` }],
   });
+  await addSpend(claudeCost(res.usage));
   if (res.stop_reason !== 'end_turn') throw new Error(`Claude stopped early (${res.stop_reason})`);
   const text = res.content.find((b) => b.type === 'text')?.text;
   return checkAnswer(items, JSON.parse(text).lines);
@@ -240,7 +329,11 @@ async function translateLines(lines, title, log) {
 export async function translateCues(reference, { title = null, log = console.log } = {}) {
   const lines = reference.cues.map((c) => speech(c.text));
   const { files, hit } = await cached(`translate:zh-hans:v2:${reference.hash}`, async () => {
+    // A cached translation costs nothing, so the limit is only checked here.
+    await checkLimit(lines);
     const t = await translateLines(lines, title, log);
+    const s = await changeSpend((sp) => { sp.translations++; }).catch(() => null);
+    if (s) log(`  translation spend this month: US$${s.usd.toFixed(4)} (${s.translations} translation(s))`);
     return [{ name: 'zh.json', data: Buffer.from(JSON.stringify(t)) }];
   });
   const t = JSON.parse(files[0].data.toString('utf8'));

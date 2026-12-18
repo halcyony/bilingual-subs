@@ -76,3 +76,4 @@ Open for the owner:
 - 2026-12-18 · lead · v0.9-M10 · dispatched builder-13 (local_645a47c2, builder/v0.9-M10) · base ff0bbcd
 - 2026-12-18 · lead · v0.9-M3 · dispatched builder-14 (local_1a1507f8, builder/v0.9-M3) · base ff0bbcd
 - 2026-12-18 · owner · v0.9-M3 · asked that hash matching never reduce what is found; lead told builder-14: preference only, separate hash search if the API filters, test with a non-matching hash
+- 2026-12-18 · owner · v0.9 · "start M4 and the weekly problem report"; translation comparison first ("various comparisons, and their costs too"); spending cap: sure; version bump and lead handover: sure. Lead wrote M12 (weekly report, now), M13 (spend cap, after M11), M14 (translation comparison report, after M11)

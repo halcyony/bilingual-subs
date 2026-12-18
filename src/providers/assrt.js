@@ -29,7 +29,9 @@ const TV_MARKER = /\bS\d{1,2}(E\d{1,3})?\b|\bseason\s*\d+|第\s*[\d一二三四�
 
 // assrt has no IMDb lookup, so we search by title and drop hits whose
 // name carries a different year.
-export async function search({ meta, season, episode }, log) {
+// An absolute-number retry (pipeline.js: season 1, episode = absolute) is
+// searched as "Title 1165", the way anime are named there.
+export async function search({ meta, season, episode, absolute = null }, log) {
   if (!config.assrt.token) {
     log(`[${NAME}] skipped: ASSRT_TOKEN not set`);
     return [];
@@ -40,7 +42,7 @@ export async function search({ meta, season, episode }, log) {
     return [];
   }
   const episodeQuery = season != null && episode != null;
-  const sxe = episodeQuery ? `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` : '';
+  const sxe = !episodeQuery ? '' : absolute != null ? String(absolute) : `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
   const qs = new URLSearchParams({ token: config.assrt.token, q: episodeQuery ? `${title} ${sxe}` : title, cnt: '15', pos: '0' });
   const res = await getJson(`${config.assrt.baseUrl}/sub/search?${qs}`);
   if (res.status !== 0) throw new Error(`status ${res.status}: ${res.errmsg || 'search failed'}`);

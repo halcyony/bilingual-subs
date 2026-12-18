@@ -276,6 +276,17 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
      show's name and "the", "a", "part"; they match when every word of the
      shorter is in the longer. When the name has no title, or OpenSubtitles
      has none (or only the show's name) for the number, nothing changes.
+   * **Absolute episode numbers.** Long-running anime (One Piece, Detective
+     Conan, Naruto Shippuden) are filed by absolute episode number, often as
+     season 1. When the SxxEyy search returns no results at all from any
+     source, the number is taken from the release name (`Episode.1165`,
+     `E1165`, `- 1165`, or a 3-4 digit number right after the show's name;
+     `One.Piece.S23E10.Episode.1165...` gives 1165), else from the running
+     total of Cinemeta's season lengths, and every provider is searched again
+     as season 1 episode N (log: `absolute episode N: retrying`). OpenSubtitles
+     also asks for episode N with no season; assrt searches "Title N". The
+     episode title check does not run on these results. Downloaded files
+     named `S01E1165` or `- 1165` count as this episode.
 2. **AI / machine-translation policy.** First the film's original language is
    decided from the first country Cinemeta lists. China, Hong Kong, Taiwan or
    Macau means Chinese; anything else means English/other.

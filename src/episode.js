@@ -23,11 +23,15 @@ function zhNumber(s) {
   return ZH_NUM[s] ?? NaN;
 }
 
+// A four-digit number that looks like a year (19xx, 20xx) is not an episode.
+const notYear = (d) => d.length < 4 || !/^(19|20)/.test(d);
+
 // What episode(s) a subtitle file name refers to:
 //   { season, episodes: [from, to] } or null when the name carries no marker.
+// Up to four digits: long-running anime are numbered past 999 (One Piece 1165).
 export function episodeOf(name) {
   const n = String(name || '').replace(/\.(srt|ass|ssa|vtt|zip|rar|7z)$/i, '');
-  let m = n.match(/s(\d{1,2})[ ._-]*e(\d{1,3})(?:[ ._-]*(?:-|e|~)[ ._-]*e?(\d{1,3}))?/i);
+  let m = n.match(/s(\d{1,2})[ ._-]*e(\d{1,4})(?:[ ._-]*(?:-|e|~)[ ._-]*e?(\d{1,4}))?/i);
   if (m) return { season: +m[1], episodes: [+m[2], m[3] ? +m[3] : +m[2]] };
   m = n.match(/(?:^|[^\d])(\d{1,2})x(\d{1,3})(?:[^\d]|$)/i);
   if (m) return { season: +m[1], episodes: [+m[2], +m[2]] };
@@ -35,11 +39,38 @@ export function episodeOf(name) {
   if (m) return { season: zhNumber(m[1]), episodes: [zhNumber(m[2]), zhNumber(m[2])] };
   m = n.match(/第\s*([\d一二三四五六七八九十]+)\s*集/);
   if (m) return { season: null, episodes: [zhNumber(m[1]), zhNumber(m[1])] };
-  m = n.match(/(?:^|[^a-z])(?:ep?|episode)[ ._-]*(\d{1,3})(?:[^\d]|$)/i);
-  if (m) return { season: null, episodes: [+m[1], +m[1]] };
+  m = n.match(/(?:^|[^a-z])(?:ep?|episode)[ ._-]*(\d{1,4})(?:[^\d]|$)/i);
+  if (m && notYear(m[1])) return { season: null, episodes: [+m[1], +m[1]] };
   // Anime fansub style: "[Group] Title - 02 (1080p)", "Title - 26v2 [ABCD]".
-  m = n.match(/\s-\s*(\d{1,3})(?:v\d+)?(?=\s|$|[[(])/);
-  if (m) return { season: null, episodes: [+m[1], +m[1]] };
+  m = n.match(/\s-\s*(\d{1,4})(?:v\d+)?(?=\s|$|[[(])/);
+  if (m && notYear(m[1])) return { season: null, episodes: [+m[1], +m[1]] };
+  return null;
+}
+
+// Long-running anime (One Piece, Detective Conan, Naruto Shippuden) are filed
+// on subtitle sites by absolute episode number, often as season 1: the video
+// "One.Piece.S23E10.Episode.1165..." is episode 1165 there. The number from a
+// release name: "Episode.1165" / "Ep 1165", "E1165" (not the E of "S23E10"),
+// "- 1165", or a three/four-digit number right after the show's name
+// ("One.Piece.1165.1080p"). null when the name carries none.
+export function absoluteEpisodeOf(name, showNames = []) {
+  const n = String(name || '').replace(/\.(mkv|mp4|avi|m4v|ts|webm)$/i, '');
+  const num = (d) => (d && notYear(d) && +d > 0 ? +d : null);
+  let m = n.match(/(?:^|[^a-z])ep(?:isode)?[ ._-]*(\d{1,4})(?!\d)/i);
+  if (m) return num(m[1]);
+  m = n.match(/(?:^|[ ._\-[(])e(\d{3,4})(?!\d)/i);
+  if (m) return num(m[1]);
+  m = n.match(/\s-\s*(\d{2,4})(?:v\d+)?(?=[\s.[(]|$)/);
+  if (m) return num(m[1]);
+  for (const show of showNames) {
+    const words = titleWords(show);
+    if (!words.length) continue;
+    const esc = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    // "[Group] " in front is allowed; "1080p" / "1080i" is a resolution, not an episode.
+    const re = new RegExp(`^(?:\\[[^\\]]*\\][ ._-]*)?${esc.join('[^\\p{L}\\p{N}]+')}[^\\p{L}\\p{N}]+(\\d{3,4})(?!\\d)(?![pi](?![a-z]))`, 'iu');
+    m = n.match(re);
+    if (m && num(m[1])) return num(m[1]);
+  }
   return null;
 }
 
@@ -65,13 +96,15 @@ export function runningTotal(seasonEpisodeCounts, season, episode) {
 
 // From a pack's files, the ones for this episode. `absolute` is the episode's
 // running-total number (see above), used by packs that number a whole show
-// 01, 02 … 48 without seasons. A lone file with no episode marker is kept.
+// 01, 02 … 48 without seasons, or file it all as season 1 ("S01E1165" for
+// season 23's episode 10). A lone file with no episode marker is kept.
 export function pickEpisodeFiles(files, season, episode, absolute = null) {
   const info = files.map((f) => episodeOf(f.name));
   const inRange = (ep, n) => n >= ep.episodes[0] && n <= ep.episodes[1];
   const matches = files.filter((f) => nameMatchesEpisode(f.name, season, episode) === true);
   if (absolute != null) {
-    const byAbsolute = files.filter((_, i) => info[i] && info[i].season == null && inRange(info[i], absolute));
+    const absoluteSeason = (s) => s == null || (s === 1 && season > 1);
+    const byAbsolute = files.filter((_, i) => info[i] && absoluteSeason(info[i].season) && inRange(info[i], absolute));
     if (byAbsolute.length) {
       // In such a pack a bare "02" is season 1's episode 2, not this one.
       const withSeason = files.filter((_, i) => info[i]?.season === season && inRange(info[i], episode));

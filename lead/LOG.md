@@ -85,3 +85,4 @@ Open for the owner:
 - 2026-12-18 · owner · v0.9 · "push and deploy when everything's merged"
 - 2026-12-18 · lead · v0.9-M13 · dispatched builder-17 (local_2d18c811, builder/v0.9-M13) · base f7dc3c7
 - 2026-12-18 · lead · v0.9-M14 · dispatched builder-18 (local_6e9679bb, builder/v0.9-M14) · base f7dc3c7
+- 2026-12-18 · lead · v0.9-M3/M4/M12/M13 · merged: M3 5d15a19 (+94356fc leftover NOTES markers removed), M4 eca3654, M12, M13 (conflicts in opensubtitles.js, jobs.js, addon.js, tests, NOTES resolved by keeping both sides; runPipeline(video, filename, log, file, extra, seen)). M13 goal 4 (spend in stats line) left for later. Version 0.9.0. npm test exit 0. Offline compare: only the known Shawshank assrt difference

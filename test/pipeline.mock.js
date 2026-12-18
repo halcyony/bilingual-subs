@@ -100,8 +100,39 @@ const osCalls = { season: 0, episodes: [], dialogue: [] };
 const toZh = (line) => zhS[en.indexOf(line)] ?? `译${line}`;
 
 const json = (o, init = {}) => new Response(JSON.stringify(o), { ...init, headers: { 'content-type': 'application/json' } });
+
+// Scenario 5d: a long-running anime filed by absolute episode number.
+// OpenSubtitles has episode 1165 as season 1 (or with no season); with
+// `underSxE` it also has it as S23E10. SubDL and assrt have nothing.
+let onePiece = null; // { underSxE, osQueries: [], assrtQueries: [] }
+function onePieceFetch(u, opts) {
+  if (u.host === 'v3-cinemeta.strem.io') return json({ meta: { name: 'One Piece', releaseInfo: '1999', country: 'Japan' } });
+  if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+    const s = u.searchParams.get('season_number');
+    const e = u.searchParams.get('episode_number');
+    onePiece.osQueries.push(`${s ?? '-'}:${e}`);
+    const hit = (e === '1165' && (s === '1' || s == null)) || (onePiece.underSxE && s === '23' && e === '10');
+    if (!hit) return json({ data: [] });
+    const isEn = u.searchParams.get('languages') === 'en';
+    const name = s === '23' ? 'One.Piece.S23E10' : isEn ? 'One.Piece.Episode.1165' : 'One.Piece.S01E1165';
+    const file = { file_id: isEn ? 'opEn' : 'opZh', file_name: `${name}.${isEn ? 'en' : 'chs'}.srt` };
+    return json({ data: [{ attributes: { subtitle_id: isEn ? 'op1' : 'op2', language: isEn ? 'en' : 'zh-cn', download_count: 100, release: 'One.Piece.1165.1080p.CR.WEB', files: [file] } }] });
+  }
+  if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/onepiece/${JSON.parse(opts.body).file_id}` });
+  if (u.host === 'dl.example' && u.pathname.startsWith('/onepiece/')) return new Response(toSrt(make(u.pathname.endsWith('opEn') ? en : zhS)));
+  if (u.host === 'api.subdl.com') return json({ status: true, subtitles: [] });
+  if (u.host === 'api.assrt.net' && u.pathname.endsWith('/search')) {
+    onePiece.assrtQueries.push(u.searchParams.get('q'));
+    return json({ status: 0, sub: { subs: [] } });
+  }
+  return null;
+}
 globalThis.fetch = async (url, opts = {}) => {
   const u = new URL(url);
+  if (onePiece) {
+    const answer = onePieceFetch(u, opts);
+    if (answer) return answer;
+  }
   if (u.host === 'v3-cinemeta.strem.io') return json({ meta: { name: 'The Shawshank Redemption', releaseInfo: '1994', country } });
   if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
     const epParam = u.searchParams.get('episode_number');
@@ -428,6 +459,30 @@ withSubdl = true;
 osTitles = null;
 osDialogue = null;
 cfg.translate.deeplKey = deeplKey;
+
+console.log('\n### Scenario 5d: long-running anime: nothing under S23E10, found as absolute episode 1165');
+{
+  const onePieceRelease = 'One.Piece.S23E10.Episode.1165.1080p.CR.WEB-DL.DDP2.0.H.264-Kitsune';
+  onePiece = { underSxE: false, osQueries: [], assrtQueries: [] };
+  out = [];
+  r = await run({ imdbId: 'tt0388629', season: 23, episode: 10, release: onePieceRelease, log: (l) => out.push(l) });
+  assert.ok(out.includes('absolute episode 1165: retrying'), out.join('\n'));
+  assert.ok(onePiece.osQueries.includes('1:1165'), `OpenSubtitles asked for season 1 episode 1165: ${onePiece.osQueries}`);
+  assert.ok(onePiece.osQueries.includes('-:1165'), `and for episode 1165 with no season: ${onePiece.osQueries}`);
+  assert.ok(onePiece.assrtQueries.includes('One Piece 1165'), `assrt asked by title + number: ${onePiece.assrtQueries}`);
+  assert.equal(r.mode, 'merged');
+  assert.equal(r.chosen.id, 'opensubtitles:op2', 'the season-1-named Chinese file is kept as this episode');
+  assert.ok(r.srt.includes('你好，我们走吧。\nHello, let us go.'));
+
+  // Results under S23E10: no retry.
+  onePiece = { underSxE: true, osQueries: [], assrtQueries: [] };
+  out = [];
+  r = await run({ imdbId: 'tt0388629', season: 23, episode: 10, release: onePieceRelease, log: (l) => out.push(l) });
+  assert.ok(!out.some((l) => l.startsWith('absolute episode')), 'no retry when the first search found results');
+  assert.ok(!onePiece.osQueries.some((q) => q.endsWith(':1165')), `no absolute search: ${onePiece.osQueries}`);
+  assert.equal(r.mode, 'merged');
+  onePiece = null;
+}
 
 console.log('\n### Scenario 6: assrt hits named for another title are not downloaded');
 assrtMode = 'wrongNames';

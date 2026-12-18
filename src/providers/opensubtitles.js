@@ -35,7 +35,7 @@ async function runningTotalEpisode(meta, season, episode) {
   return runningTotal((await meta).seasonEpisodeCounts, season, episode);
 }
 
-export async function search({ imdbId, season, episode, meta }, log) {
+export async function search({ imdbId, season, episode, meta, absolute = null }, log) {
   if (!config.opensubtitles.apiKey) {
     log(`[${NAME}] skipped: OPENSUBTITLES_API_KEY not set`);
     return [];
@@ -61,6 +61,9 @@ export async function search({ imdbId, season, episode, meta }, log) {
       return getJson(`${config.opensubtitles.baseUrl}/subtitles?${qs}`, { headers: headers() });
     }),
   );
+  // An absolute-number retry (pipeline.js) also asks with no season, for
+  // shows filed under one season number other than 1.
+  if (episodeQuery && absolute != null) queries.push(...absoluteQueries(numericId, absolute, log));
   const results = await Promise.all(queries);
   const out = [];
   const seen = new Set();
@@ -92,6 +95,20 @@ export async function search({ imdbId, season, episode, meta }, log) {
     }
   }
   return out;
+}
+
+// The season-less form is an extra: if the API refuses it, the season 1
+// results still count.
+function absoluteQueries(numericId, absolute, log) {
+  return ['en', 'ze,zh-ca,zh-cn,zh-tw'].map(async (languages) => {
+    const qs = new URLSearchParams({ episode_number: String(absolute), languages, order_by: 'download_count', parent_imdb_id: numericId, type: 'episode' });
+    try {
+      return await getJson(`${config.opensubtitles.baseUrl}/subtitles?${qs}`, { headers: headers() });
+    } catch (e) {
+      log(`[${NAME}] episode ${absolute} with no season: ${e.message}`);
+      return { data: [] };
+    }
+  });
 }
 
 function episodeInfo(a) {

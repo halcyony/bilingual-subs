@@ -15,7 +15,7 @@ import { releaseMatch } from './release.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
-import { distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
+import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
 import { translateCues, translationConfigured } from './translate.js';
 
@@ -369,6 +369,22 @@ export function dialogueWinner(words, scored) {
   return best.episode;
 }
 
+// Long-running anime (One Piece, Detective Conan) are filed by absolute
+// episode number, often as season 1, so a SxxEyy search finds nothing. Then
+// the search is run again as season 1 episode N, N from the release name
+// ("One.Piece.S23E10.Episode.1165") or else the running total. Providers see
+// `absolute: N` in the query for a search form of their own (OpenSubtitles
+// also asks without a season, assrt by title + N). The episode title check is
+// not run on these results: anime names rarely carry one. Returns
+// { absolute, found }, or null when there is no other number to try.
+async function searchByAbsolute({ imdbId, season, episode, release, meta, metaP, log, trouble }) {
+  const absolute = absoluteEpisodeOf(release, [meta.title].filter(Boolean)) ?? runningTotal(meta.seasonEpisodeCounts, season, episode);
+  if (absolute == null || (season === 1 && absolute === episode)) return null;
+  log(`absolute episode ${absolute}: retrying`);
+  const found = await searchAll({ imdbId, season: 1, episode: absolute, absolute, meta: metaP }, log, trouble);
+  return { absolute, found };
+}
+
 function noSubtitles(trouble) {
   const e = new Error('no usable Chinese or bilingual subtitles found');
   e.code = 'NO_SUBTITLES';
@@ -462,12 +478,18 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     video = { imdbId, season, episode };
     found = await searchAll({ imdbId, season, episode, meta: metaP }, log, trouble);
   }
+  let absolute = runningTotal(meta.seasonEpisodeCounts, season, episode);
+  // Nothing at all under SxxEyy: try the absolute episode number.
+  if (isEpisode(video) && !found.length) {
+    const retry = await searchByAbsolute({ imdbId, season, episode, release, meta, metaP, log, trouble });
+    if (retry) ({ absolute, found } = retry);
+  }
   const results = prefilter(found, release, orig, log);
 
   // Human-made subs first. AI/MT ones are only downloaded for a side that
   // ends up with no human candidate, to save download quota.
   log('\n== Download');
-  const ctx = { release, video, log, trouble, cacheOnly, absolute: runningTotal(meta.seasonEpisodeCounts, season, episode) };
+  const ctx = { release, video, log, trouble, cacheOnly, absolute };
   const fetchAll = async (list) => (await Promise.all(list.map((s) => downloadAndAnalyse(s, ctx)))).flat();
   const { picked: human, deferred } = selectForDownload(results.filter((r) => !r.ai));
   log(`  downloading ${human.length} human-made of ${results.length}`);

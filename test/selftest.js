@@ -13,7 +13,7 @@ import { mergeBilingual } from '../src/merge.js';
 import { pickEnglishReference, alternateTiming, dialogueWinner } from '../src/pipeline.js';
 import { extractArchive, looksLikeSubtitle } from '../src/archive.js';
 import { scoreCandidate } from '../src/score.js';
-import { parseVideoId, nameMatchesEpisode, pickEpisodeFiles, runningTotal, episodeTitleOf, episodeTitlesMatch, distinctiveWords, wordCounts } from '../src/episode.js';
+import { parseVideoId, absoluteEpisodeOf, nameMatchesEpisode, pickEpisodeFiles, runningTotal, episodeTitleOf, episodeTitlesMatch, distinctiveWords, wordCounts } from '../src/episode.js';
 import { titleInNames } from '../src/providers/assrt.js';
 import { resolveAnimeId } from '../src/anime.js';
 import { config } from '../src/config.js';
@@ -359,6 +359,25 @@ await test('anime pack file names and running-total episode numbers', () => {
   const seasoned = ['Show.S02E02.srt', 'Show.S02E03.srt'].map((name) => ({ name }));
   assert.deepEqual(pickEpisodeFiles(seasoned, 2, 2, 26).map((f) => f.name), ['Show.S02E02.srt']);
   assert.deepEqual(pickEpisodeFiles([{ name: 'whatever.srt' }], 2, 2, 26).map((f) => f.name), ['whatever.srt']);
+});
+
+await test('long-running anime: absolute episode number from the release name', () => {
+  const op = ['One Piece'];
+  assert.equal(absoluteEpisodeOf('One.Piece.S23E10.Episode.1165.1080p.CR.WEB-DL.DDP2.0.H.264-Kitsune', op), 1165);
+  assert.equal(absoluteEpisodeOf('One.Piece.E1165.1080p.WEB.mkv', op), 1165);
+  assert.equal(absoluteEpisodeOf('[SubsPlease] One Piece - 1165 (1080p) [ABCD1234].mkv', op), 1165);
+  assert.equal(absoluteEpisodeOf('One.Piece.1165.1080p.WEB.mkv', op), 1165);
+  assert.equal(absoluteEpisodeOf('Detective.Conan.1150.720p.WEB.mkv', ['Detective Conan']), 1150);
+  // No absolute number: the E of S23E10, a resolution or a year is not one.
+  assert.equal(absoluteEpisodeOf('One.Piece.S23E10.1080p.WEB.mkv', op), null);
+  assert.equal(absoluteEpisodeOf('One.Piece.1080p.WEB.mkv', op), null);
+  assert.equal(absoluteEpisodeOf('House.S01E05.Paternity.1080p.mkv', ['House']), null);
+  assert.equal(absoluteEpisodeOf('Show - 2019 (1080p).mkv', ['Show']), null);
+  // Subtitle files named by the absolute number, as season 1 or with none.
+  assert.deepEqual(pickEpisodeFiles([{ name: 'One.Piece.S01E1165.chs.srt' }], 23, 10, 1165).map((f) => f.name), ['One.Piece.S01E1165.chs.srt']);
+  const pack = ['One Piece - 1164.ass', 'One Piece - 1165.ass', 'One.Piece.Episode.1166.ass'].map((name) => ({ name }));
+  assert.deepEqual(pickEpisodeFiles(pack, 23, 10, 1165).map((f) => f.name), ['One Piece - 1165.ass']);
+  assert.equal(nameMatchesEpisode('Show - 2019 (1080p).srt', 1, 2), null);
 });
 
 await test('error pages are not mistaken for subtitles', () => {

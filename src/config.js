@@ -116,5 +116,9 @@ export const config = {
   // returning the "being prepared" placeholder. Players can freeze while
   // waiting, so keep this short.
   subWaitMs: int(process.env.SUB_WAIT_MS, 3000),
+  // When an episode's subtitle is done (or played from a saved one), search
+  // the next episode in the background so it is ready when it starts. Never
+  // machine-translates. PREFETCH_NEXT_EPISODE=false turns it off.
+  prefetchNextEpisode: !/^(false|0|off|no)$/i.test(process.env.PREFETCH_NEXT_EPISODE || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
 };

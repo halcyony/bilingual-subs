@@ -45,6 +45,8 @@ async function movieMeta(imdbId, log, type = 'movie') {
     return { title: null, year: null, countries: [], seasonEpisodeCounts: {} };
   }
 }
+// The series' Cinemeta meta on its own (src/jobs.js: which episode comes next).
+export const seriesMeta = (imdbId, log = console.log) => movieMeta(imdbId, log, 'series');
 
 // Which side of the pair is the film's original dialogue. The original side
 // must be human-made; the translated side may fall back to AI/MT.

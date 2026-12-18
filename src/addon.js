@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, VERSION } from './config.js';
-import { ensure, status, jobKey, refreshIfStale } from './jobs.js';
+import { ensure, status, jobKey, refreshIfStale, prefetchNext } from './jobs.js';
 import { parseVideoId, isEpisode, videoKey, videoLabel } from './episode.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
 import { countAnswer } from './stats.js';
@@ -82,7 +82,10 @@ export function buildAddon(log = console.log) {
       return emptyFor(s.retryInMs);
     }
     // An old saved subtitle is rebuilt in the background; this one is served meanwhile.
-    if (s.state === 'ready') refreshIfStale(video, filename, log);
+    if (s.state === 'ready') {
+      refreshIfStale(video, filename, log);
+      prefetchNext(video, filename, log); // the next episode, in the background
+    }
 
     // Give a fresh search a head start (longer for Nuvio phones), then answer with the entry
     // anyway: Nuvio drops late answers. Until the search finishes, the file

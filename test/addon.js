@@ -14,6 +14,8 @@ process.env.LOGS_DIR = path.join(DATA, 'logs');
 process.env.SUBTITLE_LANG = 'chi-test';
 process.env.ANSWER_WAIT_MS = '200';
 process.env.ANSWER_WAIT_MOBILE_MS = '5000';
+// Next-episode prefetch would look the series up on Cinemeta; its own checks turn it on.
+process.env.PREFETCH_NEXT_EPISODE = 'false';
 // Only OpenSubtitles (mocked) searches; keys in a local .env must not leak in.
 for (const k of ['OPENSUBTITLES_API_KEY', 'SUBDL_API_KEY', 'ASSRT_TOKEN', 'DEEPL_API_KEY', 'ANTHROPIC_API_KEY', 'WYZIE_API_KEY', 'SUBSOURCE_API_KEY']) process.env[k] = '';
 mkdirSync(process.env.RESULTS_DIR, { recursive: true });
@@ -129,6 +131,180 @@ await test('the wrong kind of id for the type, and unreadable ids, get nothing',
   assert.deepEqual((await ask('series', 'tt0111161')).subtitles, [], 'a movie asked as a series');
   assert.deepEqual((await ask('movie', 'tt-nope')).subtitles, []);
   assert.deepEqual((await ask('series', 'tt0412142:x:y')).subtitles, []);
+});
+
+// ---- Next-episode prefetch (v0.9-M4) ----
+// A mocked series: season 1 has 3 episodes, season 2 has 2. OpenSubtitles
+// finds a bilingual file for every episode, except those listed in `noChinese`
+// (English only) and those in `hang` (their download never finishes until let go).
+let nextId = 5000; // never reused: downloads are cached by id
+const prefetchMock = async () => {
+  const { config } = await import('../src/config.js');
+  const { toSrt } = await import('../src/subtitle.js');
+  const realFetch = globalThis.fetch;
+  const zh = ['你好，我们走吧。', '这个地方真的很安静。', '他说他会回来的。'];
+  const en = ['Hello, let us go.', 'This place is really quiet.', 'He said he would come back.'];
+  const bilingual = toSrt(Array.from({ length: 300 }, (_, i) => ({ start: 5000 + i * 4000, end: 6500 + i * 4000, text: `${zh[i % 3]}\n${en[i % 3]}` })));
+  const english = toSrt(Array.from({ length: 300 }, (_, i) => ({ start: 5000 + i * 4000, end: 6500 + i * 4000, text: en[i % 3] })));
+  const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+  const m = { searches: [], translatorCalls: [], noChinese: new Set(), hang: new Set(), letGo: [] };
+  const videos = [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2]].map(([season, episode]) => ({ season, episode }));
+  const files = new Map(); // file id -> { body, hangKey }
+
+  config.opensubtitles.apiKey = 'test';
+  config.translate.deeplKey = 'test-key';
+  config.prefetchNextEpisode = true;
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(url);
+    if (u.hostname === '127.0.0.1') return realFetch(url, opts);
+    if (/deepl|anthropic/.test(u.host)) {
+      m.translatorCalls.push(url);
+      throw new Error('translator must not be called');
+    }
+    if (u.host === 'v3-cinemeta.strem.io') return json({ meta: { name: 'Mock Show', releaseInfo: '2020-', country: 'United States', videos } });
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+      const ep = `tt${u.searchParams.get('parent_imdb_id')}:${u.searchParams.get('season_number')}:${u.searchParams.get('episode_number')}`;
+      const isEn = u.searchParams.get('languages') === 'en';
+      if (!isEn) m.searches.push(ep);
+      const s = String(u.searchParams.get('season_number')).padStart(2, '0');
+      const e = String(u.searchParams.get('episode_number')).padStart(2, '0');
+      if (!isEn && m.noChinese.has(ep)) return json({ data: [] });
+      const id = ++nextId;
+      files.set(id, { body: isEn ? english : m.noChinese.has(ep) ? english : bilingual, hangKey: m.hang.has(ep) ? ep : null });
+      const lang = isEn ? 'en' : 'zh-cn';
+      if (isEn && !m.noChinese.has(ep)) return json({ data: [] });
+      return json({ data: [{ attributes: { subtitle_id: String(id), language: lang, download_count: 10, release: `Mock.Show.S${s}E${e}.1080p.WEB-GRP`, feature_details: { season_number: +s, episode_number: +e }, files: [{ file_id: id, file_name: `Mock.Show.S${s}E${e}.${lang}.srt` }] } }] });
+    }
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/${JSON.parse(opts.body).file_id}` });
+    if (u.host === 'dl.example') {
+      const f = files.get(Number(u.pathname.slice(1)));
+      if (f.hangKey) await new Promise((r) => m.letGo.push(r));
+      return new Response(f.body);
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  m.restore = () => {
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+    config.translate.deeplKey = '';
+    config.prefetchNextEpisode = false;
+  };
+  return m;
+};
+const jobsApi = await import('../src/jobs.js');
+const { nextEpisodeOf, nextEpisodeFilename } = await import('../src/episode.js');
+const ep = (imdbId, season, episode) => ({ imdbId, season, episode });
+const searchesOf = (m, key) => m.searches.filter((s) => s === key).length;
+const quietLog = () => {};
+
+await test('prefetch: the next episode and its release name are worked out from this one', () => {
+  const counts = { 1: 3, 2: 2 };
+  assert.deepEqual(nextEpisodeOf(ep('tt1', 1, 2), counts), ep('tt1', 1, 3));
+  assert.deepEqual(nextEpisodeOf(ep('tt1', 1, 3), counts), ep('tt1', 2, 1), 'after the last of a season: episode 1 of the next');
+  assert.equal(nextEpisodeOf(ep('tt1', 2, 2), counts), null, 'the last episode Cinemeta knows');
+  assert.equal(nextEpisodeOf(ep('tt1', 3, 1), counts), null, 'a season Cinemeta does not know');
+  assert.equal(nextEpisodeOf(ep('tt1', 1, 1), {}), null, 'Cinemeta knows nothing');
+  const n = (name, from, to) => nextEpisodeFilename(name, from, to);
+  assert.equal(n('Show.S01E04.1080p.WEB.H264-GRP.mkv', ep('t', 1, 4), ep('t', 1, 5)), 'Show.S01E05.1080p.WEB.H264-GRP.mkv');
+  assert.equal(n('show.s01e09.720p.mkv', ep('t', 1, 9), ep('t', 1, 10)), 'show.s01e10.720p.mkv');
+  assert.equal(n('Show.S01E10.1080p.mkv', ep('t', 1, 10), ep('t', 2, 1)), 'Show.S02E01.1080p.mkv', 'next season keeps the padding');
+  assert.equal(n('Show 2x07 HDTV.avi', ep('t', 2, 7), ep('t', 2, 8)), 'Show 2x08 HDTV.avi');
+  assert.equal(n(null, ep('t', 1, 1), ep('t', 1, 2)), null, 'no file name: none guessed');
+  assert.equal(n('Show.1080p.WEB.mkv', ep('t', 1, 1), ep('t', 1, 2)), null, 'no episode number in it');
+  assert.equal(n('Show.S01E03.1080p.mkv', ep('t', 1, 4), ep('t', 1, 5)), null, 'it names another episode');
+  assert.equal(n('Show.S01E01E02.1080p.mkv', ep('t', 1, 1), ep('t', 1, 2)), null, 'a double episode');
+  assert.equal(n('Kitchen.Nightmares.US.S09E01.Freddys.Steak.House.1080p.DSNP.WEB-DL.mkv', ep('t', 9, 1), ep('t', 9, 2)), null, 'it carries the episode title');
+});
+
+await test('prefetch: a finished episode starts exactly one prefetch for the next, which starts no other', async () => {
+  const m = await prefetchMock();
+  try {
+    const r = await jobsApi.ensure(ep('tt0900001', 1, 1), 'Mock.Show.S01E01.1080p.WEB-GRP.mkv', quietLog);
+    assert.equal(r.ok, true);
+    assert.equal(await jobsApi.prefetchSettled(), true, 'the prefetch saved a result');
+    const next = await jobsApi.status(jobsApi.jobKey(ep('tt0900001', 1, 2), 'Mock.Show.S01E02.1080p.WEB-GRP.mkv'));
+    assert.equal(next.state, 'ready', 'saved under the next episode and the guessed release name');
+    assert.equal(searchesOf(m, 'tt900001:1:2'), 1, 'one Chinese search for the next episode');
+    assert.equal(await jobsApi.prefetchSettled(), null, 'no other prefetch under way');
+    assert.equal(searchesOf(m, 'tt900001:1:3'), 0, 'the prefetch started no prefetch of its own');
+    // The real request for that episode is answered from it at once.
+    const started = Date.now();
+    const res = await ask('series', 'tt0900001:1:2', { filename: 'Mock.Show.S01E02.1080p.WEB-GRP.mkv' });
+    assert.ok(Date.now() - started < 150, `answered after ${Date.now() - started} ms`);
+    assert.equal(res.cacheMaxAge, 6 * 3600, 'a finished list');
+    // ...and, being a real request, that one prefetches episode 3.
+    assert.equal(await jobsApi.prefetchSettled(), true);
+    assert.equal(searchesOf(m, 'tt900001:1:3'), 1);
+    // The last episode of season 1 prefetches episode 1 of season 2.
+    await jobsApi.ensure(ep('tt0900001', 1, 3), 'Mock.Show.S01E03.1080p.WEB-GRP.mkv', quietLog);
+    assert.equal(await jobsApi.prefetchSettled(), true);
+    assert.equal((await jobsApi.status(jobsApi.jobKey(ep('tt0900001', 2, 1), 'Mock.Show.S02E01.1080p.WEB-GRP.mkv'))).state, 'ready');
+  } finally {
+    m.restore();
+  }
+});
+
+await test('prefetch: with no Chinese it calls no translator and saves nothing, not even a failure', async () => {
+  const m = await prefetchMock();
+  m.noChinese.add('tt900002:1:2');
+  const lines = [];
+  try {
+    const r = await jobsApi.ensure(ep('tt0900002', 1, 1), null, (l) => lines.push(l));
+    assert.equal(r.ok, true);
+    assert.equal(await jobsApi.prefetchSettled(), false, 'nothing saved');
+    assert.ok(searchesOf(m, 'tt900002:1:2') >= 1, 'the next episode was searched');
+    assert.deepEqual(m.translatorCalls, [], 'no translator called');
+    assert.equal((await jobsApi.status(jobsApi.jobKey(ep('tt0900002', 1, 2), null))).state, 'none', 'no result and no failure note');
+    assert.ok(lines.some((l) => /prefetch/.test(l) && /no Chinese/.test(l)), 'the log says so');
+  } finally {
+    m.restore();
+  }
+});
+
+await test('prefetch: a real request is not slowed by a running prefetch', async () => {
+  const m = await prefetchMock();
+  m.hang.add('tt900003:1:2');
+  try {
+    await jobsApi.ensure(ep('tt0900003', 1, 1), null, quietLog);
+    const pending = jobsApi.prefetchSettled();
+    // wait until the prefetch is stuck in its download
+    for (let i = 0; i < 100 && !m.letGo.length; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(m.letGo.length, 1, 'the prefetch is running');
+    // As many real searches as there are job slots, all finish meanwhile.
+    const started = Date.now();
+    const real = await Promise.race([
+      Promise.all([jobsApi.ensure(ep('tt0900004', 1, 1), null, quietLog), jobsApi.ensure(ep('tt0900005', 1, 1), null, quietLog)]),
+      new Promise((r) => setTimeout(() => r(null), 5000)),
+    ]);
+    assert.ok(real, `real requests still waiting after ${Date.now() - started} ms`);
+    assert.ok(real.every((x) => x.ok));
+    assert.equal(m.letGo.length, 1, 'still the one prefetch: one at a time, the others were dropped');
+    m.letGo.splice(0).forEach((r) => r());
+    await pending;
+    await jobsApi.prefetchSettled();
+  } finally {
+    m.restore();
+  }
+});
+
+await test('prefetch: PREFETCH_NEXT_EPISODE=false turns it off', async () => {
+  const m = await prefetchMock();
+  const { config } = await import('../src/config.js');
+  try {
+    config.prefetchNextEpisode = false;
+    await jobsApi.ensure(ep('tt0900006', 1, 1), null, quietLog);
+    assert.equal(await jobsApi.prefetchSettled(), null, 'none started');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(searchesOf(m, 'tt900006:1:2'), 0);
+    for (const [v, want] of [['false', false], ['0', false], ['off', false], ['', true], [undefined, true], ['true', true]]) {
+      if (v === undefined) delete process.env.PREFETCH_NEXT_EPISODE; else process.env.PREFETCH_NEXT_EPISODE = v;
+      const { config: c } = await import(`../src/config.js?prefetch=${Math.random()}`);
+      assert.equal(c.prefetchNextEpisode, want, `PREFETCH_NEXT_EPISODE=${v}`);
+    }
+  } finally {
+    process.env.PREFETCH_NEXT_EPISODE = 'false';
+    m.restore();
+  }
 });
 
 await test('Nuvio phones (Nuvio/, okhttp/) wait for a slow search; other players get the short wait', async () => {

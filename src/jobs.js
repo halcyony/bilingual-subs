@@ -2,8 +2,8 @@ import { mkdir, readFile, rename, rm, writeFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
-import { run } from './pipeline.js';
-import { videoKey, videoLabel } from './episode.js';
+import { run, seriesMeta } from './pipeline.js';
+import { videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -66,6 +66,7 @@ async function slot() {
 function release() {
   running--;
   waiting.shift()?.();
+  if (!running && !waiting.length) idleWaiters.splice(0).forEach((r) => r());
 }
 
 const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${filename.slice(0, 40)}` : ''}]`;
@@ -73,7 +74,8 @@ const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${file
 // the "being prepared" placeholder can say so.
 const translating = new Set();
 export const isTranslating = (key) => translating.has(key);
-const runPipeline = async (video, filename, log) => {
+// `extra`: more run() options (a prefetch passes translate: false).
+const runPipeline = async (video, filename, log, extra = {}) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   try {
@@ -82,6 +84,7 @@ const runPipeline = async (video, filename, log) => {
       release: filename || null,
       log: (l) => log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n')),
       onTranslate: () => translating.add(key),
+      ...extra,
     });
   } finally {
     translating.delete(key);
@@ -121,12 +124,21 @@ export function ensure(video, filename, log = console.log) {
     const s = await status(key);
     if (s.state === 'ready') {
       refreshIfStale(video, filename, log);
+      prefetchNext(video, filename, log);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
+    // A prefetch of this very episode is running: its result may be enough.
+    if (prefetch?.key === key) {
+      await prefetch.job;
+      const after = await status(key);
+      if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
+    }
     await slot();
     try {
-      return await save(key, await runPipeline(video, filename, log));
+      const saved = await save(key, await runPipeline(video, filename, log));
+      prefetchNext(video, filename, log);
+      return saved;
     } catch (e) {
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
@@ -180,3 +192,60 @@ export function refreshIfStale(video, filename, log = console.log) {
   refreshing.set(key, job);
   return job;
 }
+
+// Next-episode prefetch (v0.9-M4). When a real request finishes an episode
+// with a result (or plays a saved one), the next episode is searched in the
+// background so it is ready when it starts. Its release file name is guessed
+// from this one's (nextEpisodeFilename in src/episode.js). Rules:
+// - one prefetch at a time across the server; others are dropped;
+// - it starts only when no real job is running or waiting and takes no job
+//   slot, so a real request never waits for it;
+// - it never machine-translates: with no Chinese it saves nothing (no result,
+//   no failure note), so a real request later takes the normal path;
+// - only real requests start one (a prefetch never starts another).
+let prefetch = null; // { key, job } while one is under way
+const idleWaiters = [];
+const idle = () => (running || waiting.length ? new Promise((r) => idleWaiters.push(r)) : Promise.resolve());
+
+// Returns the prefetch's promise (true when a result was saved), or null when
+// none was started.
+export function prefetchNext(video, filename, log = console.log) {
+  if (!config.prefetchNextEpisode || !isEpisode(video) || prefetch) return null;
+  const state = { key: null, job: null };
+  prefetch = state;
+  state.job = (async () => {
+    const tag = `[${videoLabel(video)}] prefetch:`;
+    try {
+      const meta = await seriesMeta(video.imdbId, () => {});
+      const next = nextEpisodeOf(video, meta.seasonEpisodeCounts);
+      if (!next) {
+        log(`${tag} no next episode known to Cinemeta, nothing to prefetch`);
+        return false;
+      }
+      const name = nextEpisodeFilename(filename, video, next);
+      const key = jobKey(next, name);
+      const taken = async () => inFlight.has(key) || (await status(key)).state !== 'none';
+      if (await taken()) return false;
+      await idle();
+      if (await taken()) return false;
+      state.key = key;
+      log(`${tag} searching ${videoLabel(next)}${name ? ` (${name})` : ''} in the background`);
+      const result = await runPipeline(next, name, (l) => log(l.replace(/^\[/gm, '[prefetch ')), { translate: false });
+      if (!result?.srt || result.mode === 'would-translate') {
+        log(`${tag} ${videoLabel(next)} has no Chinese subtitle, nothing saved (no translation ahead of time)`);
+        return false;
+      }
+      await save(key, result);
+      log(`${tag} ${videoLabel(next)} ready`);
+      return true;
+    } catch (e) {
+      log(`${tag} nothing saved for the next episode: ${e.message}`);
+      return false;
+    }
+  })().finally(() => {
+    prefetch = null;
+  });
+  return state.job;
+}
+// For tests: resolves when the prefetch under way (if any) has ended.
+export const prefetchSettled = () => (prefetch ? prefetch.job : Promise.resolve(null));

@@ -83,3 +83,5 @@ Open for the owner:
 - 2026-12-18 · builder-13 · v0.9-M10 · DONE e24097b; real One Piece run: retry with 1165 found English, SubSource Chinese rejected as not real Chinese, translated (about 2 cents). Lead merged d77e668 (NOTES conflict, kept both); npm test exit 0
 - 2026-12-18 · lead · v0.9-M4 · builder-15 asked which filename a prefetch uses; lead chose option A (guess next filename by swapping the episode number)
 - 2026-12-18 · owner · v0.9 · "push and deploy when everything's merged"
+- 2026-12-18 · lead · v0.9-M13 · dispatched builder-17 (local_2d18c811, builder/v0.9-M13) · base f7dc3c7
+- 2026-12-18 · lead · v0.9-M14 · dispatched builder-18 (local_6e9679bb, builder/v0.9-M14) · base f7dc3c7

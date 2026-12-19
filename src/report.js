@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs
 import path from 'node:path';
 import { config } from './config.js';
 import { videoLabel } from './episode.js';
+import { formatSpend, spendForReport } from './translate.js';
 
 // Weekly problem report (v0.9-M12). Every finished job adds one line to
 // logs/jobs.jsonl: what was played, how it ended, which subtitles were used
@@ -137,7 +138,7 @@ const isProblem = (r) => !CLEAN.has(r.outcome) || r.warnings?.length > 0;
 
 // The report for records in [from, to): the latest record per title and file,
 // problem titles grouped by show, and a count per outcome.
-export function buildReport(records, { from, to }) {
+export function buildReport(records, { from, to, spend }) {
   const latest = new Map();
   for (const r of records) {
     if (!(r.at >= from && r.at < to)) continue;
@@ -166,13 +167,14 @@ export function buildReport(records, { from, to }) {
   const problems = [...shows.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([show, items]) => ({ show, items: items.sort((a, b) => a.id.localeCompare(b.id)) }));
-  return { from, to, titles: latest.size, problems, counts };
+  return { from, to, titles: latest.size, problems, counts, ...(spend && { spend }) };
 }
 
 export function formatReport(rep) {
   const lines = [`# Problem report ${localDate(rep.from)} to ${localDate(rep.to)}`, ''];
   const n = rep.problems.reduce((s, p) => s + p.items.length, 0);
   lines.push(`${rep.titles} title(s) built, ${n} with a problem.`, '');
+  if (rep.spend) lines.push(`Month ${formatSpend(rep.spend)}`, '');
   for (const p of rep.problems) {
     lines.push(`## ${p.show}`);
     for (const i of p.items) {
@@ -186,8 +188,10 @@ export function formatReport(rep) {
   return `${lines.join('\n')}\n`;
 }
 
-export async function reportFor(from, to) {
-  return buildReport(await readRecords(), { from, to });
+export async function reportFor(from, to, log = console.error) {
+  const records = await readRecords();
+  const spend = await spendForReport(log);
+  return buildReport(records, { from, to, spend });
 }
 
 // Called by housekeeping. Once 7 days have passed since the last report (or
@@ -210,7 +214,7 @@ export async function reportTick(log = () => {}, now = Date.now()) {
     return null;
   }
   if (now - since < WEEK_MS) return null;
-  const rep = await reportFor(now - WEEK_MS, now + 1);
+  const rep = await reportFor(now - WEEK_MS, now + 1, log);
   const name = `report-${localDate(now)}`;
   await writeFile(path.join(config.logsDir, `${name}.md`), formatReport(rep));
   await writeFile(path.join(config.logsDir, `${name}.json`), JSON.stringify(rep, null, 2));

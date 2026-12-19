@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
+import { formatSpend, spendForReport } from './translate.js';
 
 // Counts, per app, how each subtitle list was answered: ready (the finished
 // list), pending (listed while the search still runs, so the file link serves
@@ -79,7 +80,7 @@ export async function currentStats() {
 }
 
 // Called by housekeeping. Once the day is over, logs one line per app and
-// starts a new day. Returns the lines logged (none if the day is not over).
+// starts a new day. Returns the stats lines (none if the day is not over).
 export async function statsTick(log = () => {}, now = Date.now()) {
   const s = await load();
   if (now - s.since < DAY_MS) return [];
@@ -90,5 +91,11 @@ export async function statsTick(log = () => {}, now = Date.now()) {
   for (const l of lines) log(l);
   state = { since: now, counts: empty() };
   await save();
+  const spend = await spendForReport(log);
+  if (spend) {
+    const line = `stats month ${formatSpend(spend)}`;
+    lines.push(line);
+    log(line);
+  }
   return lines;
 }

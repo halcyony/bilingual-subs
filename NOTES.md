@@ -103,6 +103,10 @@ Checked and fine during the review: startup import takes 67 ms, a corrupt 7z doe
 
 **Zimuku & SubHD add-on as a source (v0.8-M4).** The owner's add-on (github.com/JinxAgain/stremio-zhsubtitle, stack `zhsubtitle` on the VPS) is a new Chinese source: `ZHSUB_URL`, provider `src/providers/zhsubtitle.js`. From its source: the config segment is optional (base64 JSON with `lang`, `source`, `max_results`, no credentials) and not used; the `filename` extra is only a fallback for titles Cinemeta doesn't know, so it is not sent. Every entry is `lang: "chi"`; its `movieReleaseName` is our title plus tags read from the subtitle's name, ending in `[Chs|Cht|Bilingual Zimuku|SubHD]`, which sets the label language. Its `url` is built from the Host header it sees, so the file is fetched from its `path` on `ZHSUB_URL` instead. Search timeout 20 s (`ZHSUB_TIMEOUT_MS`), not measured: it scrapes two sites, caching results 12 h. Not run on a real title yet (only reachable on the VPS).
 
+## v0.10
+
+**Translation spend in daily stats and weekly reports (v0.10-M1).** Both read `logs/spend.json` for the current server month. The weekly JSON includes the spend, configured limit and translation count. Missing data and prior months start at zero. Unreadable or corrupt data logs one failure per report or daily tick and leaves spend out.
+
 ## v0.9
 
 **Ambiguous service tags (v0.9-M5).** `next`, `max`, `cr`, `iq`, `ena` count as services only after the year / SxxEyy / Exx / date part of a release name, and not at all without one, so title words like "The Next Karate Kid" or "Mad Max" are not read as services. Other tags count anywhere; scores and families unchanged.

@@ -32,13 +32,18 @@ export const LIMIT_REACHED = 'monthly translation limit reached';
 const spendFile = () => path.join(config.logsDir, 'spend.json');
 const monthOf = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 
-async function readSpend() {
+async function readSpend({ strict = false } = {}) {
   const month = monthOf();
   try {
     const s = JSON.parse(await readFile(spendFile(), 'utf8'));
+    if (strict && (typeof s?.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(s.month) ||
+        !Number.isFinite(s.usd) || s.usd < 0 || !Number.isInteger(s.translations) || s.translations < 0)) {
+      throw new Error('invalid spend figures');
+    }
     if (s.month === month && Number.isFinite(s.usd)) return { month, usd: s.usd, translations: s.translations || 0 };
-  } catch {
-    // no file yet, or unreadable: nothing spent this month
+  } catch (err) {
+    if (strict && err.code !== 'ENOENT') throw err;
+    // No file yet. Translation accounting also keeps its existing read fallback.
   }
   return { month, usd: 0, translations: 0 };
 }
@@ -60,9 +65,27 @@ function changeSpend(fn) {
 }
 
 /** This month's translation spend: { month, usd, translations }. */
-export async function monthSpend() {
+export async function monthSpend(options) {
   await spendQueue;
-  return readSpend();
+  return readSpend(options);
+}
+
+// Daily stats and weekly reports share the same snapshot and error handling.
+export async function spendForReport(log) {
+  try {
+    return { ...await monthSpend({ strict: true }), limitUsd: config.translate.monthlyLimitUsd };
+  } catch (err) {
+    const reason = err.code || (err instanceof SyntaxError ? 'invalid JSON' : err.message);
+    log(`translation spend read failed: ${reason}`);
+    return undefined;
+  }
+}
+
+export function formatSpend({ month, usd, limitUsd, translations }) {
+  const prefix = `${month} translation: `;
+  if (limitUsd === 0) return `${prefix}translation off`;
+  const limit = limitUsd == null ? ', no limit' : ` of ${limitUsd.toFixed(2)}`;
+  return `${prefix}US$${usd.toFixed(2)}${limit}, ${translations} translations`;
 }
 
 const addSpend = (usd) => (usd > 0 ? changeSpend((s) => { s.usd += usd; }) : Promise.resolve());

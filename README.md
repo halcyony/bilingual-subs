@@ -140,7 +140,9 @@ How it behaves:
   `logs/stats.json` (counts only, no titles or addresses), so a restart keeps
   the day. The line comes with the housekeeping pass (every 6 hours), so
   between 24 and 30 hours after the day started; after a long stop the
-  "24h" covers the time the server was down too.
+  "24h" covers the time the server was down too. An extra line shows the
+  server month's translation spend, limit and translation count. It says
+  `no limit` for an empty limit or `translation off` when the limit is zero.
 * Weekly problem report. Every finished search (and background rebuild)
   adds one line to `logs/jobs.jsonl`: date, id, file name, outcome
   (`merged`, `bilingual`, `translated`, `chinese-only`, `nothing`,
@@ -151,8 +153,11 @@ How it behaves:
   8 weeks are dropped. Once a week the housekeeping pass writes
   `logs/report-<YYYY-MM-DD>.md` (and `.json`): every title built that week
   that did not end as a clean `merged` or `bilingual` result, or shows a
-  warning sign, grouped by show with the reason, then a count per outcome,
-  and logs one line pointing at it. The latest report is at
+  warning sign, grouped by show with the reason, then a count per outcome.
+  Both formats include translation spend for the server month when the
+  report is written. If `logs/spend.json` is unreadable or corrupt, the daily
+  stats and weekly report each log the read failure once and omit spend.
+  Housekeeping logs one line pointing at the report. The latest report is at
   `PUBLIC_URL/<ADDON_TOKEN>/report` (text) and `.../report.json`
   (`/report` when no token is set). `node bin/report.js` (`--json`) prints
   the report for the last 7 days now. A title played from a saved result

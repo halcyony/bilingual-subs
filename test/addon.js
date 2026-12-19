@@ -642,7 +642,9 @@ await test('once a day the housekeeping pass logs one line per app with the coun
   const { currentStats, flushStats } = await import('../src/stats.js');
   const { housekeeping } = await import('../src/housekeeping.js');
   const lines = [];
-  const log = (l) => lines.push(l);
+  const log = (l) => {
+    if (!l.startsWith('stats month ')) lines.push(l);
+  };
   await housekeeping(log);
   assert.deepEqual(lines.filter((l) => l.startsWith('stats')), [], 'not before the day is over');
 
@@ -830,6 +832,94 @@ await test('over the monthly translation limit, one entry says so in its label',
   save('tt0000014', null, { fail: 3600000, error: 'no usable Chinese or bilingual subtitles found' });
   assert.deepEqual((await ask('movie', 'tt0000014')).subtitles, []);
 });
+
+const { config: spendConfig } = await import('../src/config.js');
+const { currentStats, statsTick } = await import('../src/stats.js');
+const monthDate = new Date();
+const spendMonth = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`;
+const sampleSpend = { month: spendMonth, usd: 0.123, translations: 3 };
+
+async function withSpendFile(limitUsd, contents, fn) {
+  const { logsDir } = spendConfig;
+  const oldLimit = spendConfig.translate.monthlyLimitUsd;
+  const dir = mkdtempSync(path.join(DATA, 'spend-'));
+  const file = path.join(dir, 'spend.json');
+  if (contents === 'directory') mkdirSync(file);
+  else if (contents !== undefined) writeFileSync(file, contents);
+  spendConfig.logsDir = dir;
+  spendConfig.translate.monthlyLimitUsd = limitUsd;
+  try {
+    await fn(dir);
+  } finally {
+    spendConfig.logsDir = logsDir;
+    spendConfig.translate.monthlyLimitUsd = oldLimit;
+  }
+}
+
+async function dailySpendLines() {
+  const lines = [];
+  await statsTick((line) => lines.push(line), (await currentStats()).since + DAY);
+  return lines;
+}
+
+async function writeSpendReport(dir) {
+  // The report period is deliberately in a different month from the server clock.
+  const start = Date.UTC(2020, 0, 1, 12);
+  const lines = [];
+  const log = (line) => lines.push(line);
+  await report.reportTick(log, start);
+  const file = await report.reportTick(log, start + report.WEEK_MS);
+  return { lines, md: readFileSync(file, 'utf8'), json: JSON.parse(readFileSync(file.replace(/\.md$/, '.json'), 'utf8')) };
+}
+
+for (const [label, limit, spend, expected] of [
+  ['limit', 2, sampleSpend, 'US$0.12 of 2.00, 3 translations'],
+  ['no limit', null, sampleSpend, 'US$0.12, no limit, 3 translations'],
+  ['translation off', 0, sampleSpend, 'translation off'],
+  ['older month', 2, { ...sampleSpend, month: '2019-01' }, 'US$0.00 of 2.00, 0 translations'],
+  ['missing file', 2, undefined, 'US$0.00 of 2.00, 0 translations'],
+  ['genuine zero', 2, { ...sampleSpend, usd: 0, translations: 0 }, 'US$0.00 of 2.00, 0 translations'],
+]) {
+  await test(`spend daily: ${label}`, () => withSpendFile(limit, JSON.stringify(spend), async () => {
+    const lines = await dailySpendLines();
+    assert.deepEqual(lines.filter((line) => !line.startsWith('stats 24h ')), [`stats month ${spendMonth} translation: ${expected}`]);
+  }));
+}
+
+await test('spend weekly: JSON figures', () => withSpendFile(2, JSON.stringify(sampleSpend), async (dir) => {
+  const { json } = await writeSpendReport(dir);
+  assert.deepEqual(json.spend, { ...sampleSpend, limitUsd: 2 });
+}));
+
+await test('spend weekly: Markdown figures', () => withSpendFile(2, JSON.stringify(sampleSpend), async (dir) => {
+  const { md } = await writeSpendReport(dir);
+  assert.ok(md.split('\n').includes(`Month ${spendMonth} translation: US$0.12 of 2.00, 3 translations`));
+}));
+
+for (const [label, contents] of [
+  ['unreadable file', 'directory'],
+  ['malformed JSON', '{'],
+  ['invalid figures', JSON.stringify({ ...sampleSpend, translations: '3' })],
+]) {
+  await test(`spend daily: ${label}`, () => withSpendFile(2, contents, async () => {
+    const lines = await dailySpendLines();
+    assert.equal(lines.filter((line) => line.startsWith('stats 24h ')).length, 5);
+    const extra = lines.filter((line) => !line.startsWith('stats 24h '));
+    assert.equal(extra.length, 1);
+    assert.match(extra[0], /^translation spend read failed:/);
+  }));
+
+  await test(`spend weekly: ${label}`, () => withSpendFile(2, contents, async (dir) => {
+    const { lines, md, json } = await writeSpendReport(dir);
+    assert.match(md, /## Summary/);
+    assert.doesNotMatch(md, /Month .* translation:/);
+    assert.equal(Object.hasOwn(json, 'spend'), false);
+    assert.equal(lines.filter((line) => line.startsWith('report: weekly problem report written')).length, 1);
+    const extra = lines.filter((line) => !line.startsWith('report: weekly problem report written'));
+    assert.equal(extra.length, 1);
+    assert.match(extra[0], /^translation spend read failed:/);
+  }));
+}
 
 console.log(`\n${passed} passed`);
 process.exit(0);

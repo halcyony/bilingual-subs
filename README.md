@@ -440,6 +440,16 @@ npm test    # three files, no network or keys needed
 * `test/pipeline.mock.js`: the full pipeline and job handling against stubbed provider APIs.
 * `test/robustness.js`: timeouts, retries, the download cache, housekeeping and the server, using a local HTTP server and temp folders.
 
+Run `node test/subtitle-quality.js` for the pull request report. Pass a JSON
+output path as the first argument to save case IDs, descriptions and statuses.
+The report uses the existing mocked pipeline and the built-in aligner. It
+checks episode selection when release and provider episode numbers differ,
+correction of a 2.5 s offset between subtitle tracks, and the handling of
+missing Chinese when a mocked translation keeps returning incomplete results.
+Playback sync, live provider coverage and translation quality require separate
+checks. The suite stops at the first failure and marks unreached cases
+`not run`. Pull requests get the Markdown job summary and a small JSON artifact.
+
 ## Layout
 
 ```

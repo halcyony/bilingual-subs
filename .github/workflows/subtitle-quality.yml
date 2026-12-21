@@ -1,0 +1,28 @@
+name: Offline subtitle quality
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  subtitle-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Run mocked subtitle quality checks
+        id: report
+        run: node test/subtitle-quality.js "$RUNNER_TEMP/subtitle-quality.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.report.outcome == 'success' || steps.report.outcome == 'failure') }}
+        with:
+          name: subtitle-quality
+          path: ${{ runner.temp }}/subtitle-quality.json
+          if-no-files-found: ignore

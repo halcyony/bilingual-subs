@@ -31,6 +31,7 @@ const timing = [];
 for (const [id, offset] of Object.entries({
   unchanged: () => 0,
   'constant-offset': () => 2500,
+  'large-offset': () => 52000,
   'gradual-drift': (i) => 1000 + i * 30,
   'cut-step': (i) => i < 90 ? 0 : 6000,
 })) {
@@ -39,7 +40,13 @@ for (const [id, offset] of Object.entries({
   const before = summarizeCueStarts(reference, input).windows.map((window) => window.medianStartDeltaMs);
   const after = summarizeCueStarts(reference, result.cues).windows.map((window) => window.medianStartDeltaMs);
   timing.push({ id, method: result.method, kind: result.timing.kind, fixed: result.timing.fixed, beforeMs: before, afterMs: after });
-  if (id === 'unchanged' || id === 'constant-offset') assert.ok(after.every((ms) => Math.abs(ms) <= 150));
+  if (id === 'gradual-drift' || id === 'cut-step') {
+    assert.equal(result.timing.fixed, false, id);
+    assert.equal(result.timing.kind, 'drift', id);
+  } else {
+    assert.equal(result.timing.fixed, true, id);
+    assert.ok(after.every((ms) => Math.abs(ms) <= 150), id);
+  }
 }
 
 const english = [

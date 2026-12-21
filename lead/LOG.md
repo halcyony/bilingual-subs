@@ -128,3 +128,6 @@ Process notes for the next lead
 - 2026-12-22 | Codex lead | Follow-up | Isolated quality/v0.10-offline-followup based on 18bfc1a. Briefs and report template cc98344; offline ffsubsync tool 1b05b37. No changes to the PR branch or main.
 - 2026-12-22 | Codex lead | Follow-up | npm ci --offline, npm test, both quality reports and the fake ffsubsync invocation exited 0. Edition reasoning changed with scores preserved.
 - 2026-12-22 | Codex lead | Next checkpoint | Reproduce the gradual-drift false fixed verdict with independent synthetic controls before any sync behavior changes. Real media comparison and playback remain pending a lawful local reference.
+- 2026-12-22 | Codex lead | 560defa: gradual drift red exit 1, guarded baseline exit 0; true 2.5 s and 52 s offsets recover and cut-step is refused.
+- 2026-12-22 | Codex lead | 26a5fe1: SRT duration regression red exit 1, selftest green exit 0. Mock quality report and ffsubsync test also exit 0.
+- 2026-12-22 | Codex lead | Next checkpoint: trusted cut metadata and lawful playback controls before hard edition rejection or display-policy changes. Keep PR #1 and main fixed.

@@ -398,6 +398,23 @@ await test('assrt hits must carry the title', () => {
   assert.equal(titleInNames('The Shawshank Redemption', ['不知道', 'The.Shawshank.Redemption.1994.2160p']), true);
 });
 
+await test('SRT omits cues with no duration after rounding and keeps valid dialogue', () => {
+  const srt = toSrt([
+    { start: -2, end: 0.3, text: 'Before first millisecond' },
+    { start: 1250.1, end: 1250.4, text: 'Collapsed after rounding' },
+    { start: 1500, end: 1400, text: 'Reversed timing' },
+    { start: -10, end: 500, text: 'Still visible' },
+    { start: 2000, end: 3000, text: '\u4f60\u597d\nHello.' },
+    { start: 3010, end: 5030, text: 'Oh.' },
+  ]);
+  assert.doesNotMatch(srt, /Before first millisecond|Collapsed after rounding|Reversed timing/);
+  assert.deepEqual(parse(srt), [
+    { start: 0, end: 500, text: 'Still visible' },
+    { start: 2000, end: 3000, text: '\u4f60\u597d\nHello.' },
+    { start: 3010, end: 5030, text: 'Oh.' },
+  ]);
+});
+
 await test('cues shifted to before 0:00 are dropped, not written as zero-length cues', () => {
   const srt = toSrt([
     { start: -3000, end: -1000, text: 'gone' },

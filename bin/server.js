@@ -14,6 +14,7 @@ import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
 import { latestReport } from '../src/report.js';
+import { runSelfCheck, selfCheckLine } from '../src/selfcheck.js';
 
 const token = config.addonToken;
 const prefix = token ? `/${token}` : '';
@@ -110,6 +111,10 @@ const serveReport = (json) => async (req, res) => {
 routes.get('/report.json', serveReport(true));
 routes.get('/report', serveReport(false));
 
+// Which commit runs and whether its self-check passed, for the deploy workflow.
+// Behind the token, because Pangolin asks for a login everywhere else.
+routes.get('/health/deploy', (req, res) => res.set('Cache-Control', 'no-store').type('text/plain').send(selfCheckLine()));
+
 routes.get('/', (req, res) => res.redirect(`${prefix}/manifest.json`));
 routes.use(addonRouter(buildAddon(log)));
 
@@ -136,6 +141,7 @@ function start() {
     // Fetch the anime id list now, not inside the first anime request.
     preloadAnimeList(log);
     startHousekeeping(log);
+    if (config.selfCheck) runSelfCheck({ log }).catch((e) => log(`self-check stopped: ${e.message}`));
   });
 
   // As PID 1 in a container Node ignores SIGTERM unless it is handled, which

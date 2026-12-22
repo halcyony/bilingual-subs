@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The version lives in package.json only.
+// The commit the image was built from (Dockerfile build argument).
+const COMMIT = (process.env.GIT_COMMIT || '').slice(0, 7);
 export const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const BUNDLED_ALASS = path.join(ROOT, 'tools', 'alass', process.platform === 'win32' ? 'alass-cli.exe' : 'alass-cli');
 
@@ -17,6 +19,9 @@ const SUBTITLE_LANG_IS_CODE = /^[a-z]{2,3}(-[a-z0-9]+)?$/i.test(process.env.SUBT
 const int = (v, d) =>(v === undefined || v === '' ? d : Number.parseInt(v, 10));
 
 export const config = {
+  commit: COMMIT,
+  // Check the add-on after a start (src/selfcheck.js). Only in a built image.
+  selfCheck: Boolean(COMMIT) && process.env.SELF_CHECK !== 'off',
   userAgent: process.env.USER_AGENT || `stremio-bilingual-subs v${VERSION}`,
   // A download (a subtitle or an archive of them) larger than this is refused,
   // and so is any single subtitle file taken out of an archive that is larger

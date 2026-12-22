@@ -40,6 +40,10 @@ COPY --from=alass /out/ /opt/alass/
 COPY bin ./bin
 COPY src ./src
 
+# The commit this image was built from: shown by the self-check.
+ARG GIT_COMMIT=""
+ENV GIT_COMMIT=$GIT_COMMIT
+
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]

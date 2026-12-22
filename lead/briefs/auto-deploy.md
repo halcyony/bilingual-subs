@@ -1,4 +1,4 @@
-# Brief: automatic deploys for Subs (plan, nothing applied yet)
+# Brief: automatic deploys for Subs (repo side built 2026-12-22, server side not applied)
 
 Goal: a merge to main goes live by itself, with no browser or PC, and a bad version is taken back by itself. The server gets no new script, open port or credential.
 
@@ -16,7 +16,7 @@ Why step 6 is needed: read in Dockhand 1.0.62 (`recreateContainerFromInspect`), 
 - `Dockerfile`, workflow: pass the commit in as a build argument. `bin/server.js`: new `/health/deploy` with the result of the self-check, run once per start, retrying an unfinished list for a few minutes. `/health` stays as it is for Docker. The output never contains the add-on token, an address or error text. A test covers passed, failed and token hiding. The first rollback target must already have this address, so ship it with a normal deploy first.
 - `.github/workflows/`: tests and smoke test before `stable` moves; one deploy at a time; the live check; a manual "roll back to sha-..." workflow. Only runs on main of this repo, never for pull requests from forks.
 - `docker-compose.yml`, README: image tag `stable`.
-- GitHub secret `HEALTH_URL`: the public `/health/deploy` address. Never printed, never in a file.
+- GitHub secret `HEALTH_URL`: the full `/health/deploy` address including the add-on token, because Pangolin lets only paths behind the token through without a login. Never printed, never in a file.
 
 ## Server changes (owner's yes first)
 Order matters: `stable` must exist and point at the image already running before the stack changes.
@@ -36,6 +36,10 @@ Order matters: `stable` must exist and point at the image already running before
 
 ## To confirm before building
 - The installed Dockhand version has per-container auto-update with a custom schedule, and it can read the image.
-- `/health/deploy` is reachable from the internet through Pangolin without a sign-in.
+- `<token>/health/deploy` answers from the internet (the Pangolin rule for the token path should cover it).
+- **Dockhand notices a moved tag.** The README says its "Check for updates" once missed a new `latest`. If the rehearsal shows the same, do not use its auto-update: use a small updater on the host instead (hokkien-canto D21), as a new plan.
 - What the self-check costs in provider requests and translation per start (it must never translate).
 - Whether recreating the container outside compose makes Dockhand show the stack as changed.
+
+## Switching it on
+Off until the repository variable `AUTO_DEPLOY` is `true`; until then a merge only tests, builds and smoke-tests. Order: deploy this version by hand (the way back needs `/health/deploy`), run "Set the live version" for that commit with "wait" off to create `stable`, do the server changes above, add `HEALTH_URL`, rehearse, then set `AUTO_DEPLOY`. Change the image line in `docker-compose.yml`, the README steps and the deploy rule in `AGENTS.md` at that point.

@@ -31,6 +31,7 @@ cp .env.example .env    # then fill in keys
 | `ZHSUB_DOWNLOAD_TIMEOUT_MS` | how long one of its files may take (default 90000; an uncached Zimuku file took 45 s) |
 | `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
+| `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |
@@ -261,7 +262,11 @@ This setup follows the RedHair self-hosting guide, where apps join the
    builds the image and moves the `stable` tag; Dockhand's auto-update on this
    one container checks `stable` every 10 minutes; Actions then waits for the
    add-on's self-check at `/<ADDON_TOKEN>/health/deploy` and moves `stable` back
-   if it fails. It needs the repository secret `HEALTH_URL` (that full address)
+   if it fails. The self-check tries a film (`tt1375666`) and then a TV episode
+   (Friends S01E01). The episode fails it only when the add-on itself misbehaves
+   (status, list, file or exception), not when nothing is found or a source is
+   down. Those two are never machine-translated by the running add-on, and that
+   one episode does not prepare the next. It needs the repository secret `HEALTH_URL` (that full address)
    and the variable `AUTO_DEPLOY` set to `true`. To go back by hand, run the
    workflow **Set the live version**. Without all this: push, wait for the
    build, then use the stack's **Redeploy** button with **Pull images** ticked.
@@ -269,7 +274,8 @@ This setup follows the RedHair self-hosting guide, where apps join the
    `bilingual-subs` → Terminal) run `node bin/check-deploy.js`. It prints one
    line per check and exits 1 if any fails: the manifest's version equals
    `package.json`; a list request for Inception (`tt1375666`, or the IMDb id
-   given as an argument) has the right `lang`, a label and the right
+   given as an argument; an episode
+   id such as `tt0108778:1:1` is checked as an episode) has the right `lang`, a label and the right
    `Cache-Control`; once that list is finished, its subtitle file is a
    Chinese-English SRT kept for an hour; and the zhsubtitle add-on answers, if
    `ZHSUB_URL` is set. The token is shown as `TOKEN`. If the list is still

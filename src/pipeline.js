@@ -239,8 +239,8 @@ const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 // The English file whose timing everything is aligned to. Files with only
 // the foreign-language parts, or only the first CD of a film, are left out
 // when there is anything else. Hearing-impaired files are not passed over:
-// their extras are removed when merging, and a different file would move the
-// timing (by 0.33 s for Breaking Bad S01E01).
+// their extras are kept or removed when merging (SOUND_TAGS), and a different
+// file would move the timing (by 0.33 s for Breaking Bad S01E01).
 export function pickEnglishReference(all) {
   const whole = all.filter((c) => !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
   const english = whole.length ? whole : all;
@@ -435,7 +435,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     return null;
   }
   const zh = reference.cues.map((c, i) => ({ start: c.start, end: c.end, text: t.lines[i] })).filter((c) => c.text);
-  const out = mergeBilingual(zh, reference.cues);
+  const out = mergeBilingual(zh, reference.cues, { soundTags: config.soundTags });
   // Say once, at the start, that the Chinese is machine-made.
   const note = '【机器翻译】';
   if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
@@ -675,7 +675,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     out = normaliseBilingual(cues);
   } else if (refCues) {
     mode = 'merged';
-    out = mergeBilingual(best.alignment?.cues || best.cues, refCues);
+    out = mergeBilingual(best.alignment?.cues || best.cues, refCues, { soundTags: config.soundTags });
   } else {
     mode = 'chinese-only';
     out = best.cues;

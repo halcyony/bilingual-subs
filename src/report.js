@@ -3,6 +3,7 @@ import { appendFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs
 import path from 'node:path';
 import { config } from './config.js';
 import { videoLabel } from './episode.js';
+import { isSoundOnly } from './merge.js';
 import { formatSpend, spendForReport } from './translate.js';
 
 // Weekly problem report (v0.9-M12). Every finished job adds one line to
@@ -51,9 +52,11 @@ export function watchLine(seen, line) {
 const HAS_CHINESE = /[\u3400-\u9fff\uf900-\ufaff]/;
 
 // Cues of a finished SRT that carry no Chinese, and the longest run of them.
+// Cues that are only a sound description are left out of all three figures.
 export function emptyChinese(srt = '') {
   const cues = srt.split(/\r?\n\s*\r?\n/).map((b) => b.trim()).filter(Boolean)
-    .map((b) => b.split(/\r?\n/).filter((l) => !/^\d+$/.test(l.trim()) && !l.includes('-->')).join('\n'));
+    .map((b) => b.split(/\r?\n/).filter((l) => !/^\d+$/.test(l.trim()) && !l.includes('-->')).join('\n'))
+    .filter((t) => HAS_CHINESE.test(t) || !isSoundOnly(t));
   let empty = 0;
   let run = 0;
   let longest = 0;

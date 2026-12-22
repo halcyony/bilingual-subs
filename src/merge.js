@@ -28,6 +28,23 @@ export function cleanEnglish(text) {
   return lines.join(' ');
 }
 
+// True for a cue that is only a sound description ("[door slams]", "(laughs)",
+// also one broken over two lines), with or without a speaker label. Music
+// marks ("♪ ♪") don't count. Also used by the weekly report (report.js).
+export const isSoundOnly = (text) =>
+  /[[(]/.test(text) && !cleanEnglish(text.replace(/\[[^\]]*\]|\([^)]*\)/g, ' '));
+
+// English text as in the file, hearing-impaired extras included, tidied the
+// same way: one line, no empty or lone-dash lines, no dash on a single line.
+function tidyEnglish(text) {
+  const lines = text
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l && !/^-\s*$/.test(l));
+  if (lines.length === 1) lines[0] = lines[0].replace(/^-\s*/, '');
+  return lines.join(' ');
+}
+
 // The longest English text two or more joined English cues may have (two
 // subtitle lines of about 42 characters).
 const MAX_JOINED_CHARS = 84;
@@ -43,10 +60,20 @@ const MIN_FREE_MS = 500;
 //    Chinese line shows under both English lines.
 //  - Chinese cues that match no English cue are kept on their own, cut to the
 //    time no other cue uses so players don't stack them.
-export function mergeBilingual(zhCues, enCues) {
-  const slots = enCues
-    .map((c) => ({ start: c.start, end: c.end, zh: [], en: cleanEnglish(c.text) }))
-    .filter((s) => s.en);
+// `soundTags` keeps sound descriptions and speaker labels in the English line
+// (false removes them). Matching and joining always work on the text without
+// them (`en`), so Chinese lines attach the same either way; `out` is what is
+// shown. A cue with only a sound description takes no part in either and
+// comes out as an English-only cue of its own.
+export function mergeBilingual(zhCues, enCues, { soundTags = true } = {}) {
+  const slots = [];
+  const sounds = [];
+  for (const c of enCues) {
+    const en = soundTags && isSoundOnly(c.text) ? '' : cleanEnglish(c.text);
+    const out = soundTags ? tidyEnglish(c.text) : en;
+    if (en) slots.push({ start: c.start, end: c.end, zh: [], en, out });
+    else if (soundTags && out) sounds.push({ start: c.start, end: c.end, zh: [], out });
+  }
   const zhs = zhCues.map((z) => ({ start: z.start, end: z.end, text: chineseLines(z.text) })).filter((z) => z.text);
   const orphans = [];
   let j = 0;
@@ -89,17 +116,18 @@ export function mergeBilingual(zhCues, enCues) {
     if (joined) {
       g.end = Math.max(g.end, slots[k].end);
       g.en += ` ${slots[k].en}`;
-      g.parts.push(slots[k].en);
+      g.parts.push(slots[k].out);
+      g.out += ` ${slots[k].out}`;
       g.zh.push(...slots[k].zh);
     } else {
-      groups.push({ start: slots[k].start, end: slots[k].end, en: slots[k].en, parts: [slots[k].en], zh: [...slots[k].zh] });
+      groups.push({ start: slots[k].start, end: slots[k].end, en: slots[k].en, out: slots[k].out, parts: [slots[k].out], zh: [...slots[k].zh] });
     }
   }
   // Joined cues are often two speakers. When the Chinese lines all mark
   // speakers with dashes, mark the English parts the same way.
   for (const g of groups) {
     if (g.parts.length > 1 && g.zh.length && g.zh.every((z) => /^\s*-/.test(z.text))) {
-      g.en = g.parts.map((p) => (p.startsWith('-') ? p : `- ${p}`)).join(' ');
+      g.out = g.parts.map((p) => (p.startsWith('-') ? p : `- ${p}`)).join(' ');
     }
   }
 
@@ -115,15 +143,15 @@ export function mergeBilingual(zhCues, enCues) {
       if (gap.end - gap.start > free.end - free.start) free = gap;
       at = Math.max(at, g.end);
     }
-    if (!busy.length) lone.push({ start: z.start, end: z.end, zh: [z], en: '' });
-    else if (free.end - free.start >= MIN_FREE_MS) lone.push({ ...free, zh: [z], en: '' });
+    if (!busy.length) lone.push({ start: z.start, end: z.end, zh: [z] });
+    else if (free.end - free.start >= MIN_FREE_MS) lone.push({ ...free, zh: [z] });
     else busy.reduce((a, b) => (overlap(b, z) > overlap(a, z) ? b : a)).zh.push(z);
   }
 
-  return [...groups, ...lone]
+  return [...groups, ...lone, ...sounds]
     .map((g) => {
       const zh = [...g.zh].sort((a, b) => a.start - b.start).map((z) => z.text).join(' ');
-      return { start: g.start, end: g.end, text: [zh, g.en].filter(Boolean).join('\n') };
+      return { start: g.start, end: g.end, text: [zh, g.out].filter(Boolean).join('\n') };
     })
     .sort((a, b) => a.start - b.start);
 }

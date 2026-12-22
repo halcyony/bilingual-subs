@@ -944,7 +944,7 @@ await test('self-check: passes only when the file was checked, retries, and show
   const { runSelfCheck, selfCheckLine } = await import('../src/selfcheck.js');
   const { app } = await import('../bin/server.js');
   config.commit = 'abc1234';
-  const opts = { log: quietLog, attempts: 3, pauseMs: 1 };
+  const opts = { log: quietLog, attempts: 3, pauseMs: 1, episode: null }; // the episode has its own checks below
   const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const shown = async () => {
     const res = await fetch(`http://127.0.0.1:${srv.address().port}${config.addonToken ? `/${config.addonToken}` : ''}/health/deploy`);
@@ -996,6 +996,129 @@ await test('self-check: its title is never machine-translated, other titles stil
     assert.ok(m.translatorCalls.length > 0, 'an ordinary title is still translated');
   } finally {
     jobsApi.neverTranslate.delete('tt0900031');
+    m.restore();
+  }
+});
+
+await test('self-check: tries a TV episode after the film, and fails only for what the add-on itself does wrong', async () => {
+  const { config } = await import('../src/config.js');
+  const { runSelfCheck, selfCheckLine, CHECK_TITLE, CHECK_EPISODE } = await import('../src/selfcheck.js');
+  const { checkDeploy } = await import('../bin/check-deploy.js');
+  const { app } = await import('../bin/server.js');
+  const express = (await import('express')).default;
+  const { rmSync } = await import('node:fs');
+  const m = await prefetchMock(); // Cinemeta, OpenSubtitles and a translator that must not be called
+  const saved = { port: config.port, subWaitMs: config.subWaitMs, commit: config.commit };
+  config.commit = 'abc1234';
+  config.subWaitMs = 200;
+  // What the wrapper in front of the real app breaks for the episode's list.
+  let broken = null;
+  const front = express();
+  front.use((req, res, next) => {
+    if (!req.path.startsWith('/subtitles/series/')) return next();
+    if (broken === 'status') return res.status(500).end();
+    if (broken === 'list') return res.send('not a list');
+    next();
+  });
+  front.use(app);
+  const srv = await new Promise((r) => { const s = front.listen(0, '127.0.0.1', () => r(s)); });
+  config.port = srv.address().port;
+  const key = jobKey(parseVideoId(CHECK_EPISODE), null);
+  const file = (ext) => path.join(process.env.RESULTS_DIR, `${key}${ext}`);
+  const clear = () => ['.srt', '.srt.tmp', '.alt.srt', '.meta.json', '.fail.json'].forEach((e) => rmSync(file(e), { recursive: true, force: true }));
+  const asked = [];
+  const logs = [];
+  let film = [];
+  const run = async (opts = {}) => {
+    asked.length = 0;
+    logs.length = 0;
+    await runSelfCheck({
+      log: (l) => logs.push(l), attempts: 2, pauseMs: 100, episodeAttempts: 4,
+      check: async (o) => {
+        asked.push(o.id);
+        if (o.id !== CHECK_TITLE) return checkDeploy({ ...o, print: (l) => { logs.push(l); o.print(l); } });
+        o.print('ok   file: 200');
+        return film;
+      },
+      ...opts,
+    });
+    return selfCheckLine();
+  };
+  try {
+    assert.equal(CHECK_EPISODE, 'tt0108778:1:1');
+    clear();
+    assert.equal(await run(), 'abc1234 passed', logs.join('\n'));
+    assert.deepEqual(asked, [CHECK_TITLE, CHECK_EPISODE]);
+    assert.ok(logs.some((l) => /^ok +episode-list/.test(l)) && logs.some((l) => /^ok +episode-file/.test(l)), logs.join('\n'));
+    // no next episode prepared, neither by the search nor by the saved result
+    // (timed, as one would wait here behind the hung searches of earlier tests)
+    const underWay = () => Promise.race([jobsApi.prefetchSettled(), new Promise((r) => setTimeout(() => r('under way'), 1000))]);
+    assert.equal(await underWay(), null);
+    await run();
+    assert.equal(await underWay(), null);
+    assert.equal(searchesOf(m, 'tt108778:1:2'), 0);
+
+    film = ['list'];
+    assert.equal(await run(), 'abc1234 failed: list');
+    assert.ok(!asked.includes(CHECK_EPISODE), 'a failed film is enough');
+    film = [];
+
+    broken = 'status';
+    assert.equal(await run(), 'abc1234 failed: episode-list');
+    broken = 'list';
+    assert.equal(await run(), 'abc1234 failed: episode-list');
+    broken = null;
+
+    // a saved "subtitle" that is none
+    writeFileSync(file('.srt'), 'not a subtitle');
+    assert.equal(await run(), 'abc1234 failed: episode-file', logs.join('\n'));
+
+    // an exception while building it: the result can't be written
+    clear();
+    mkdirSync(file('.srt.tmp'));
+    assert.equal(await run(), 'abc1234 failed: episode-error', logs.join('\n'));
+
+    // the same kind of note, but left from before this check
+    clear();
+    writeFileSync(file('.fail.json'), JSON.stringify({ at: Date.now() - 1000, error: 'boom', ttlMs: 600000 }));
+    assert.equal(await run(), 'abc1234 passed', logs.join('\n'));
+    assert.ok(logs.some((l) => /self-check episode: no file to check/.test(l)), logs.join('\n'));
+
+    // no Chinese anywhere: not translated, not held against the version
+    clear();
+    m.noChinese.add('tt108778:1:1');
+    assert.equal(await run(), 'abc1234 passed', logs.join('\n'));
+    assert.ok(logs.some((l) => /self-check episode: nothing found or a source failed/.test(l)), logs.join('\n'));
+    assert.deepEqual(m.translatorCalls, []);
+
+    // the source is down
+    clear();
+    const mocked = globalThis.fetch;
+    globalThis.fetch = async (url, o) => (new URL(url).hostname === 'api.opensubtitles.com' ? new Response('down', { status: 500 }) : mocked(url, o));
+    try {
+      assert.equal(await run(), 'abc1234 passed', logs.join('\n'));
+    } finally {
+      globalThis.fetch = mocked;
+    }
+
+    // still searching when the time is up: one attempt, passed
+    clear();
+    m.noChinese.delete('tt108778:1:1');
+    m.hang.add('tt108778:1:1');
+    assert.equal(await run({ budgetMs: 0 }), 'abc1234 passed', logs.join('\n'));
+    assert.equal(asked.filter((id) => id === CHECK_EPISODE).length, 1);
+    m.hang.clear();
+    while (m.letGo.length) m.letGo.pop()();
+    await jobsApi.ensure(parseVideoId(CHECK_EPISODE), null, quietLog);
+
+    // only that episode is held: the next one is still translated
+    m.noChinese.add('tt108778:1:2');
+    await jobsApi.ensure(ep('tt0108778', 1, 2), null, quietLog);
+    assert.ok(m.translatorCalls.length > 0);
+  } finally {
+    srv.close();
+    clear();
+    Object.assign(config, saved);
     m.restore();
   }
 });
@@ -1207,6 +1330,12 @@ await test('source failures are counted per job, without error texts, and summed
   const none = report.buildReport([old], { from: now - 7 * DAY, to: now + 1 });
   assert.equal('sourceFailures' in none, false);
   assert.doesNotMatch(report.formatReport(none), /Source failures/);
+});
+
+await test('cues that are only a sound description are not counted as missing Chinese', () => {
+  const srt = ['你好\nHi.', '[door slams]', '(laughs)', '- [sighs]\n- [coughs]', '[dramatic music\nplaying]', '好\nOK.', 'No Chinese here.']
+    .map((t, i) => `${i + 1}\n00:00:0${i},000 --> 00:00:0${i},500\n${t}\n`).join('\n');
+  assert.deepEqual(report.emptyChinese(srt), { cues: 3, empty: 1, longestRun: 1 });
 });
 
 await test('a job that finds nothing carries its failed searches into the record', async () => {

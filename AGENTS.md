@@ -55,7 +55,13 @@ A Stremio/Nuvio subtitle add-on (Chinese line 1, English line 2). README.md expl
 - **Handover:** `lead/LOG.md` is the only one; do not add a HANDOVER.md. After substantive work, record agent, date, branch and commit, what changed, what was checked, the next step and blockers. This includes work done without a separate builder.
 - Use the official signed-in tools only. Do not extract tokens, turn off sandboxing or get around an approval. If a handoff could not be started, say so instead of reporting it as done.
 
-## Cloud tasks (Codex cloud or Claude cloud, no access to the owner's PC)
+## Cloud lead (owner decision 2026-12-22)
+- The owner's manager chat may run in the cloud and act as lead here. It follows One yes per job and Codex review, and may merge its own reviewed pull requests when `npm test` passes with alass installed.
+- It deploys only through the automatic deploy in `lead/briefs/auto-deploy.md`, once the owner has switched that on. Until then it hands the deploy to a session on the PC.
+- Work that needs a real-title check goes to the PC before the merge.
+- One lead at a time still applies: check `lead/LOG.md` and open pull requests before starting.
+
+## Cloud builder tasks (Codex cloud or Claude cloud, no access to the owner's PC)
 - Do only what the issue or brief says. Work on the task's own branch and propose a pull request; pushing that branch is allowed. Never push to main, merge or deploy.
 - There is no `.env`, no API keys, no alass and no `D:` drive. Run `npm ci` and `npm test` only, make no real-title or paid calls, and list what the lead still has to check on the PC.
 - The builder rules on file scope, tests and the `DONE` commit still apply. The pull request text replaces the end-of-turn note.

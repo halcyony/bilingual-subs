@@ -1,8 +1,11 @@
 name: Build image
 
-# Builds ghcr.io/<owner>/bilingual-subs for ARM64 and x86-64 on every push to
-# main (and on demand). Runs on GitHub's ARM runner so the ARM64 alass compile
-# is native; the x86-64 image downloads the prebuilt alass under emulation.
+# On every push to main (and on demand): run the tests, build
+# ghcr.io/<owner>/bilingual-subs for ARM64 and x86-64, and start the image once.
+# When the repository variable AUTO_DEPLOY is "true", it then goes live through
+# the `stable` tag, with a check and a way back (.github/deploy/deploy.sh).
+# Runs on GitHub's ARM runner so the ARM64 alass compile is native; the x86-64
+# image downloads the prebuilt alass under emulation.
 
 on:
   push:
@@ -11,13 +14,40 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04-arm
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Get alass (same file and checksum as the Dockerfile)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/alass-cli" https://github.com/kaegi/alass/releases/download/v2.0.0/alass-linux64
+          echo "7bd0b9ae7e035d3ba940eacffb21243614df36231d47f21f0b4ce42001ab7fcd  $RUNNER_TEMP/alass-cli" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/alass-cli"
+      - run: ALASS_PATH="$RUNNER_TEMP/alass-cli" npm test
+
+  build:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      commit: ${{ steps.commit.outputs.short }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: commit
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -41,7 +71,49 @@ jobs:
           context: .
           platforms: linux/arm64,linux/amd64
           push: true
+          build-args: GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Start the image once, without keys
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/bilingual-subs:sha-${{ steps.commit.outputs.short }}
+          COMMIT: ${{ steps.commit.outputs.short }}
+        run: |
+          docker run -d --name smoke -e SELF_CHECK=off -p 127.0.0.1:7000:7000 "$IMAGE"
+          for i in $(seq 20); do curl -fsS http://127.0.0.1:7000/health && break; sleep 2; done
+          echo
+          line=$(curl -fsS http://127.0.0.1:7000/health/deploy) || line="no answer"
+          echo "$line"
+          docker logs smoke 2>&1 | tail -20
+          [ "$line" = "$COMMIT off" ]
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    # One at a time, and never cut off halfway: a rollback has to finish.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: .github/deploy/deploy.sh "$COMMIT"
+        env:
+          COMMIT: ${{ needs.build.outputs.commit }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/bilingual-subs
+          HEALTH_URL: ${{ secrets.HEALTH_URL }}

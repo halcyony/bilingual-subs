@@ -1,0 +1,53 @@
+name: Set the live version
+
+# By hand: point the `stable` tag at an image that was built before, to go back
+# to it. Also creates `stable` the first time (with "wait" off).
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'First 7 characters of the commit (the image tag without "sha-")'
+        required: true
+        type: string
+      wait:
+        description: 'Wait until the server runs it and its check passed'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  set:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      COMMIT: ${{ inputs.commit }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/bilingual-subs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Point stable at it
+        run: |
+          [[ $COMMIT =~ ^[0-9a-f]{7}$ ]] || { echo "::error::Not a 7-character commit"; exit 1; }
+          docker buildx imagetools inspect "$IMAGE:stable" --format 'stable was {{.Manifest.Digest}}' || echo "stable does not exist yet"
+          docker buildx imagetools create -t "$IMAGE:stable" "$IMAGE:sha-$COMMIT"
+      - name: Wait until it is live
+        if: inputs.wait
+        run: .github/deploy/wait-live.sh "$COMMIT" 30
+        env:
+          HEALTH_URL: ${{ secrets.HEALTH_URL }}

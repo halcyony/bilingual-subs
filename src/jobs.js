@@ -75,14 +75,17 @@ const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${file
 // the "being prepared" placeholder can say so.
 const translating = new Set();
 export const isTranslating = (key) => translating.has(key);
+// IMDb ids that are never machine-translated (the self-check's title).
+export const neverTranslate = new Set();
 // `file`: { videoHash, videoSize } of the video, when the player sent them.
 // `extra`: more run() options (a prefetch passes translate: false).
 // `seen` collects what the weekly report needs from the log (see report.js).
 const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {}) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
+  const noTranslate = neverTranslate.has(video.imdbId);
   try {
-    return await run({
+    const result = await run({
       ...video,
       release: filename || null,
       videoHash: file.videoHash || null,
@@ -93,7 +96,11 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
       },
       onTranslate: () => translating.add(key),
       ...extra,
+      ...(noTranslate ? { translate: false } : {}),
     });
+    // Not a finished "nothing exists": tried again after a short while.
+    if (noTranslate && !result?.srt) throw new Error('no Chinese subtitle found, and this title is never translated');
+    return result;
   } finally {
     translating.delete(key);
   }

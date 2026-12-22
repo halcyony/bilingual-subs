@@ -934,5 +934,67 @@ for (const [label, contents] of [
   }));
 }
 
+// ---- Self-check after a start (src/selfcheck.js) ----
+await test('self-check: passes only when the file was checked, retries, and shows names only', async () => {
+  const { config } = await import('../src/config.js');
+  const { runSelfCheck, selfCheckLine } = await import('../src/selfcheck.js');
+  const { app } = await import('../bin/server.js');
+  config.commit = 'abc1234';
+  const opts = { log: quietLog, attempts: 3, pauseMs: 1 };
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const shown = async () => {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}${config.addonToken ? `/${config.addonToken}` : ''}/health/deploy`);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    return res.text();
+  };
+  try {
+    assert.equal(await shown(), 'abc1234 off');
+    // Fails once, then passes.
+    let calls = 0;
+    const flaky = async ({ print }) => {
+      calls++;
+      if (calls === 1) return ['source zhsubtitle'];
+      print('ok   file: 200');
+      return [];
+    };
+    const running = runSelfCheck({ ...opts, pauseMs: 100, check: flaky });
+    assert.equal(await shown(), 'abc1234 checking');
+    assert.equal(await running, 'passed');
+    assert.equal(calls, 2);
+    assert.equal(await shown(), 'abc1234 passed');
+    // Every check fine but the file never looked at: not a pass.
+    calls = 0;
+    await runSelfCheck({ ...opts, check: async ({ print }) => { calls++; print('skip file: list not finished'); return []; } });
+    assert.equal(calls, 3);
+    assert.equal(await shown(), 'abc1234 failed: file');
+    await runSelfCheck({ ...opts, check: async () => ['version', 'list'] });
+    assert.equal(selfCheckLine(), 'abc1234 failed: version, list');
+    await runSelfCheck({ ...opts, check: async () => { throw new Error('http://secret.example/token'); } });
+    assert.equal(await shown(), 'abc1234 failed: error');
+  } finally {
+    srv.close();
+    config.commit = '';
+  }
+});
+
+await test('self-check: its title is never machine-translated, other titles still are', async () => {
+  const m = await prefetchMock();
+  const { config } = await import('../src/config.js');
+  config.prefetchNextEpisode = false;
+  m.noChinese.add('tt900031:1:1').add('tt900032:1:1');
+  jobsApi.neverTranslate.add('tt0900031');
+  try {
+    const r = await jobsApi.ensure(ep('tt0900031', 1, 1), null, quietLog);
+    assert.equal(r.ok, false);
+    assert.deepEqual(m.translatorCalls, [], 'no translator called');
+    assert.ok(r.retryInMs <= 10 * 60 * 1000, 'tried again soon');
+    await jobsApi.ensure(ep('tt0900032', 1, 1), null, quietLog);
+    assert.ok(m.translatorCalls.length > 0, 'an ordinary title is still translated');
+  } finally {
+    jobsApi.neverTranslate.delete('tt0900031');
+    m.restore();
+  }
+});
+
 console.log(`\n${passed} passed`);
 process.exit(0);

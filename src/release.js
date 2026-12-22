@@ -108,8 +108,9 @@ export function releaseMatch(videoName, subNames) {
     if (ed.length) {
       score += 0.1;
       why.push(`edition=${ed.join('+')}`);
-    } else if (v.editions.length !== s.editions.length) {
-      score -= 0.1;
+    } else if (v.editions.length || s.editions.length) {
+      // Keep the existing penalty while reporting disjoint explicit tags too.
+      if (v.editions.length !== s.editions.length) score -= 0.1;
       why.push('edition mismatch');
     }
     if (vFam.size && sFam.size) {

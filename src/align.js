@@ -133,6 +133,8 @@ function alignFallback(refCues, cues) {
 //               `fixed` says whether the aligned result actually lines up.
 const SYNC_MS = 300;
 const DRIFT_MS = 1000;
+const RESIDUAL_SEARCH_MS = 15000;
+const FALLBACK_SEARCH_MS = 120000;
 
 function linearResiduals(times, shifts) {
   const n = times.length;
@@ -149,23 +151,28 @@ function linearResiduals(times, shifts) {
 }
 
 // Re-check the aligned result in chunks: each chunk's own best shift should be ~0.
-function residualChunks(refCues, aligned, chunks = 6) {
+function residualChunks(refCues, aligned, checkWide, chunks = 6) {
   const size = Math.ceil(aligned.length / chunks);
   const out = [];
   for (let i = 0; i < aligned.length; i += size) {
     const part = aligned.slice(i, i + size);
     if (part.length < 15) continue;
-    out.push(bestShift(refCues, part, { maxShiftMs: 15000, step: 1 }).shiftMs);
+    const local = bestShift(refCues, part, { maxShiftMs: RESIDUAL_SEARCH_MS, step: 1 });
+    // A large fallback transform can land on unrelated local dialogue. Check
+    // for stronger evidence outside the local window before accepting it.
+    const wide = checkWide ? bestShift(refCues, part, { maxShiftMs: FALLBACK_SEARCH_MS, step: 1 }) : local;
+    out.push(wide.overlap > 1.25 * local.overlap ? wide.shiftMs : local.shiftMs);
   }
   return out;
 }
 
-function analyseTiming(refCues, cues, aligned) {
+function analyseTiming(refCues, cues, aligned, fallback) {
   const times = cues.map((c) => c.start);
   const shifts = aligned.map((c, i) => c.start - cues[i].start);
   const { slope, residuals } = linearResiduals(times, shifts);
   const nonLinearShare = residuals.filter((r) => Math.abs(r) > DRIFT_MS).length / (residuals.length || 1);
-  const chunkShifts = residualChunks(refCues, aligned);
+  const checkWide = fallback && shifts.some((shift) => Math.abs(shift) > RESIDUAL_SEARCH_MS);
+  const chunkShifts = residualChunks(refCues, aligned, checkWide);
   const badChunks = chunkShifts.filter((s) => Math.abs(s) > DRIFT_MS).length;
   const unfixed = badChunks >= 2 || chunkShifts.some((s) => Math.abs(s) > 3 * DRIFT_MS);
   const sorted = [...shifts].sort((a, b) => a - b);
@@ -204,5 +211,5 @@ export async function align(refCues, cues, { useAlass = true } = {}) {
   const shifts = aligned.map((c, i) => c.start - cues[i].start).sort((a, b) => a - b);
   const medianShiftMs = shifts.length ? shifts[Math.floor(shifts.length / 2)] : 0;
   const meanAbsShiftMs = shifts.reduce((s, x) => s + Math.abs(x), 0) / (shifts.length || 1);
-  return { cues: aligned, method, medianShiftMs, meanAbsShiftMs, timing: analyseTiming(refCues, cues, aligned) };
+  return { cues: aligned, method, medianShiftMs, meanAbsShiftMs, timing: analyseTiming(refCues, cues, aligned, method !== 'alass') };
 }

@@ -8,6 +8,7 @@ import path from 'node:path';
 import iconv from 'iconv-lite';
 import AdmZip from 'adm-zip';
 import { toSrt } from '../src/subtitle.js';
+import { qualityCase } from './subtitle-quality.js';
 
 process.env.OPENSUBTITLES_API_KEY = 'test';
 process.env.SUBDL_API_KEY = 'test';
@@ -350,14 +351,16 @@ assert.ok(r.srt.includes('你好，我们走吧。\nHello, let us go.'), 'biling
 assert.ok(r.srt.startsWith('1\n00:00:05,000 --> '), `bilingual re-timed: ${r.srt.slice(0, 40)}`);
 
 console.log('\n### Scenario 2: no bilingual file → merge');
-assrtMode = 'none';
-r = await run({ imdbId: 'tt0111161', release });
-assert.equal(r.mode, 'merged');
-assert.match(r.chosen.id, /chs\.srt$/);
-assert.ok(Math.abs(r.chosen.alignment.medianShiftMs + 2500) <= 150);
-assert.ok(r.srt.startsWith('1\n00:00:05,000 --> '), r.srt.slice(0, 80));
-assert.ok(r.srt.includes('你好，我们走吧。\nHello, let us go.'));
-assert.ok(!r.candidates.some((c) => c.id === 'opensubtitles:2'), 'MT sub not downloaded while human Chinese exists');
+await qualityCase('timing-offset', async () => {
+  assrtMode = 'none';
+  r = await run({ imdbId: 'tt0111161', release });
+  assert.equal(r.mode, 'merged');
+  assert.match(r.chosen.id, /chs\.srt$/);
+  assert.ok(Math.abs(r.chosen.alignment.medianShiftMs + 2500) <= 150);
+  assert.ok(r.srt.startsWith('1\n00:00:05,000 --> '), r.srt.slice(0, 80));
+  assert.ok(r.srt.includes('你好，我们走吧。\nHello, let us go.'));
+  assert.ok(!r.candidates.some((c) => c.id === 'opensubtitles:2'), 'MT sub not downloaded while human Chinese exists');
+});
 
 console.log('\n### Scenario 3: English film, no human Chinese → AI Chinese fallback');
 withSubdl = false;
@@ -384,14 +387,16 @@ console.log('\n### Scenario 5b: the episode title in the release name decides th
 // The subdl season pack has Chinese for S01E05, E06 and E07.
 osTitles = { 5: 'Occam\'s Razor', 6: 'House: Paternity', 7: 'Fidelity' };
 // OpenSubtitles' 5 is another episode; the title is its 6.
-out = [];
-osCalls.season = 0;
-osCalls.episodes = [];
-r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Paternity.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRP', log: (l) => out.push(l) });
-assert.match(r.chosen.id, /House\.S01E06\.chs\.srt$/, r.chosen.id);
-assert.equal(osCalls.season, 1, 'one season search');
-assert.ok(osCalls.episodes.includes(6), 'the providers are searched again with the title\'s number');
-assert.ok(out.includes('episode title "paternity": S01E05 is "Occam\'s Razor", using S01E06'), out.filter((l) => /episode title/.test(l)).join('\n'));
+await qualityCase('wrong-episode', async () => {
+  out = [];
+  osCalls.season = 0;
+  osCalls.episodes = [];
+  r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Paternity.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRP', log: (l) => out.push(l) });
+  assert.match(r.chosen.id, /House\.S01E06\.chs\.srt$/, r.chosen.id);
+  assert.equal(osCalls.season, 1, 'one season search');
+  assert.ok(osCalls.episodes.includes(6), 'the providers are searched again with the title\'s number');
+  assert.ok(out.includes('episode title "paternity": S01E05 is "Occam\'s Razor", using S01E06'), out.filter((l) => /episode title/.test(l)).join('\n'));
+});
 // The title matches the number asked for: nothing changes, no season search.
 osCalls.season = 0;
 r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Occams.Razor.1080p.WEB-DL', log: quiet });
@@ -766,14 +771,16 @@ console.log('\n### Scenario 17d: translated lines always belong to their own cue
 
   // drift ahead every time, halves too: the half that drifts is left empty,
   // no line ever holds another line's Chinese
-  claudeAnswer = (lines) => (touches(lines, 200) ? driftAhead(lines) : lines);
-  ({ t, logs, asked } = await run_('m11-drift-always'));
-  claudeAnswer = null;
-  rightOrEmpty(t.lines);
-  assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
-  assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''), 'the half that drifts has no Chinese');
-  assert.deepEqual(t.lines.slice(240), right.slice(240));
-  assert.ok(logs.some((l) => /lines 181-240: .*left out.*its 60 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
+  await qualityCase('missing-chinese', async () => {
+    claudeAnswer = (lines) => (touches(lines, 200) ? driftAhead(lines) : lines);
+    ({ t, logs, asked } = await run_('m11-drift-always'));
+    claudeAnswer = null;
+    rightOrEmpty(t.lines);
+    assert.deepEqual(t.lines.slice(0, 180), right.slice(0, 180));
+    assert.ok(t.lines.slice(180, 240).every((zh) => zh === ''), 'the half that drifts has no Chinese');
+    assert.deepEqual(t.lines.slice(240), right.slice(240));
+    assert.ok(logs.some((l) => /lines 181-240: .*left out.*its 60 line\(s\) left without Chinese/.test(l)), logs.join('\n'));
+  });
 
   // skipped numbers, then every later line one off, every time: right or empty
   claudeAnswer = (lines) => (touches(lines, 200) ? skipAndShift(lines) : lines);

@@ -1207,6 +1207,12 @@ await test('source failures are counted per job, without error texts, and summed
   assert.doesNotMatch(report.formatReport(none), /Source failures/);
 });
 
+await test('cues that are only a sound description are not counted as missing Chinese', () => {
+  const srt = ['你好\nHi.', '[door slams]', '(laughs)', '- [sighs]\n- [coughs]', '[dramatic music\nplaying]', '好\nOK.', 'No Chinese here.']
+    .map((t, i) => `${i + 1}\n00:00:0${i},000 --> 00:00:0${i},500\n${t}\n`).join('\n');
+  assert.deepEqual(report.emptyChinese(srt), { cues: 3, empty: 1, longestRun: 1 });
+});
+
 await test('a job that finds nothing carries its failed searches into the record', async () => {
   const { run } = await import('../src/pipeline.js');
   const { config } = await import('../src/config.js');

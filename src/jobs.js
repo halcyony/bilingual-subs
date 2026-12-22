@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
 import { run, seriesMeta } from './pipeline.js';
-import { videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
+import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
 import { recordJob, watchLine } from './report.js';
 import { releaseMatch } from './release.js';
 
@@ -141,6 +141,9 @@ export async function otherResult(video, filename) {
         const meta = JSON.parse(await readFile(path.join(config.resultsDir, name), 'utf8'));
         // Older metas have no `video`; they are left out.
         if (meta.video !== wanted || (meta.filename || null) === (filename || null)) continue;
+        // Sites number some shows differently: another episode title in the
+        // file name means other dialogue (see checkEpisodeTitle, pipeline.js).
+        if (isEpisode(video) && episodeTitlesMatch(episodeTitleOf(filename), episodeTitleOf(meta.filename)) === false) continue;
         const score = meta.filename ? releaseMatch(filename, [meta.filename]).score : 0;
         found.push({ key: name.slice(0, -'.meta.json'.length), filename: meta.filename || null, score, at: meta.at || 0 });
       } catch {}

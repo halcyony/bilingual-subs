@@ -1051,6 +1051,16 @@ await test('otherResult: same video, another file name; closest release first, t
   assert.match((await jobsApi.otherResult(video, mine)).srt, /new/);
 });
 
+await test('otherResult: a copy naming another episode is never used', async () => {
+  const id = 'tt0900062:9:1';
+  const video = parseVideoId(id);
+  const mine = 'Mock.Kitchen.S09E01.Freddys.Steak.House.1080p.WEB-DL-GRP.mkv';
+  saveCopy(id, 'Mock.Kitchen.S09E01.Road.to.Super.Bowl.1080p.WEB-DL-GRP.mkv', 'other episode');
+  assert.equal(await jobsApi.otherResult(video, mine), null);
+  saveCopy(id, 'Mock.Kitchen.S09E01.Freddys.Steak.House.720p.HDTV-X.mkv', 'same episode');
+  assert.match((await jobsApi.otherResult(video, mine)).srt, /same episode/);
+});
+
 await test('while the search runs, the link serves another copy with notes; not found stays not found', async () => {
   const { config } = await import('../src/config.js');
   config.subWaitMs = 200;
@@ -1163,6 +1173,54 @@ await test('large Chinese: the link returns ASS for finished, temporary and plac
     srv.close();
     globalThis.fetch = realFetch;
     config.opensubtitles.apiKey = '';
+  }
+});
+
+await test('source failures are counted per job, without error texts, and summed in the week report', () => {
+  const video = { imdbId: 'tt0111161' };
+  const trouble = [
+    'subdl search: HTTP 500 https://x.example/?api_key=sekrit',
+    'zhsubtitle:12 download: timed out',
+    'zhsubtitle search: search timed out after 6s',
+    'opensubtitles season search: HTTP 503',
+    'translation: subdl search: no',
+    'nosuchsite search: x',
+  ];
+  const result = { srt: clean(), mode: 'merged', altShiftMs: null, chosen: { id: 'a' }, reference: null, trouble };
+  const rec = report.jobRecord(video, 'a.mkv', { result });
+  assert.deepEqual(rec.sourceFailures, { subdl: 1, zhsubtitle: 2, opensubtitles: 1 });
+  assert.doesNotMatch(JSON.stringify(rec), /sekrit|https|HTTP|timed out/);
+  assert.equal('sourceFailures' in report.jobRecord(video, 'a.mkv', { result: { ...result, trouble: ['translation: x'] } }), false);
+  const error = Object.assign(new Error('none'), { code: 'NO_SUBTITLES', transient: true, trouble: ['zhsubtitle search: x'] });
+  assert.deepEqual(report.jobRecord(video, 'a.mkv', { error }).sourceFailures, { zhsubtitle: 1 });
+
+  const now = Date.now();
+  const old = { at: now - 1000, id: 'tt0111161', imdbId: 'tt0111161', outcome: 'merged', warnings: [] };
+  // The same title and file three times: every job counts, and one has no field.
+  const week = [{ ...old, sourceFailures: { subdl: 1 } }, { ...old, sourceFailures: { subdl: 1, zhsubtitle: 5 } }, old,
+    { ...old, at: now - 9 * DAY, sourceFailures: { assrt: 9 } }];
+  const rep = report.buildReport(week, { from: now - 7 * DAY, to: now + 1 });
+  assert.deepEqual(rep.sourceFailures, { jobs: 3, sources: [{ source: 'zhsubtitle', failures: 5, jobs: 1 }, { source: 'subdl', failures: 2, jobs: 2 }] });
+  assert.match(report.formatReport(rep), /## Source failures\n3 job\(s\) this week\.\n- zhsubtitle: 5 failure\(s\) in 1 job\(s\)\n- subdl: 2 failure\(s\) in 2 job\(s\)\n\n## Summary/);
+  const none = report.buildReport([old], { from: now - 7 * DAY, to: now + 1 });
+  assert.equal('sourceFailures' in none, false);
+  assert.doesNotMatch(report.formatReport(none), /Source failures/);
+});
+
+await test('a job that finds nothing carries its failed searches into the record', async () => {
+  const { run } = await import('../src/pipeline.js');
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  const realBase = config.zhsub.baseUrl;
+  config.zhsub.baseUrl = 'http://zhsub.invalid';
+  globalThis.fetch = async () => new Response('down', { status: 500 });
+  try {
+    const error = await run({ imdbId: 'tt0900099', log: () => {} }).then(() => null, (e) => e);
+    assert.equal(error?.code, 'NO_SUBTITLES');
+    assert.ok(report.jobRecord({ imdbId: 'tt0900099' }, null, { error }).sourceFailures?.zhsubtitle >= 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    config.zhsub.baseUrl = realBase;
   }
 });
 

@@ -49,6 +49,21 @@ for (const [id, offset] of Object.entries({
   }
 }
 
+// Keep the input on the full timeline and remove 17 cues from the reference.
+// The missing dialogue creates a weak distant overlap despite a correct shift.
+const fullTimeline = reference.map(({ start, end, text }) => cue(start + 30000, end + 30000, text));
+const gappedReference = fullTimeline.filter((_, i) => i < 22 || i >= 39);
+for (const shift of [52000, -30000]) {
+  const id = `reference-gap-offset-${shift}ms`;
+  const input = fullTimeline.map(({ start, end, text }) => cue(start + shift, end + shift, text));
+  const result = await align(gappedReference, input, { useAlass: false });
+  assert.equal(result.medianShiftMs, -shift, id);
+  assert.ok(result.cues.every(({ start }, i) => Math.abs(start - fullTimeline[i].start) <= 150), id);
+  assert.equal(result.timing.fixed, true, id);
+  assert.equal(result.timing.kind, 'offset', id);
+  timing.push({ id, method: result.method, kind: result.timing.kind, fixed: result.timing.fixed, correctionMs: result.medianShiftMs });
+}
+
 const english = [
   cue(0, 1500, 'Hello.'), cue(3000, 4500, 'Oh.'),
   cue(6000, 7500, 'The next clue is missing.'),

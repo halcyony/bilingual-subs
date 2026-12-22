@@ -161,7 +161,7 @@ function residualChunks(refCues, aligned, checkWide, chunks = 6) {
     // A large fallback transform can land on unrelated local dialogue. Check
     // for stronger evidence outside the local window before accepting it.
     const wide = checkWide ? bestShift(refCues, part, { maxShiftMs: FALLBACK_SEARCH_MS, step: 1 }) : local;
-    out.push(wide.overlap > local.overlap ? wide.shiftMs : local.shiftMs);
+    out.push(wide.overlap > 1.25 * local.overlap ? wide.shiftMs : local.shiftMs);
   }
   return out;
 }

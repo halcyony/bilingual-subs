@@ -16,6 +16,8 @@ process.env.ANSWER_WAIT_MS = '200';
 process.env.ANSWER_WAIT_MOBILE_MS = '5000';
 // Next-episode prefetch would look the series up on Cinemeta; its own checks turn it on.
 process.env.PREFETCH_NEXT_EPISODE = 'false';
+// The large-Chinese entry is on by default; its own checks turn it on.
+process.env.LARGE_CHINESE = 'false';
 // Only OpenSubtitles (mocked) searches; keys in a local .env must not leak in.
 for (const k of ['OPENSUBTITLES_API_KEY', 'SUBDL_API_KEY', 'ASSRT_TOKEN', 'DEEPL_API_KEY', 'ANTHROPIC_API_KEY', 'WYZIE_API_KEY', 'SUBSOURCE_API_KEY']) process.env[k] = '';
 mkdirSync(process.env.RESULTS_DIR, { recursive: true });
@@ -1085,6 +1087,79 @@ await test('while the search runs, the link serves another copy with notes; not 
     }
     assert.match(await (await link('tt0900071', 'Film.B.mkv', SUB_FILE_NAME)).text(), /being prepared/, 'no other copy');
   } finally {
+    srv.close();
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
+});
+
+// ---- Larger Chinese line (v0.10) ----
+await test('large Chinese: on by default, a last entry labelled so; not with the monthly-limit entry', async () => {
+  const { config } = await import('../src/config.js');
+  for (const [v, want] of [['false', false], ['off', false], [undefined, true], ['', true]]) {
+    if (v === undefined) delete process.env.LARGE_CHINESE; else process.env.LARGE_CHINESE = v;
+    const { config: c } = await import(`../src/config.js?large=${Math.random()}`);
+    assert.equal(c.largeChinese, want, `LARGE_CHINESE=${v}`);
+  }
+  process.env.LARGE_CHINESE = 'false';
+  config.largeChinese = true;
+  try {
+    save('tt0900080', null, { alt: true });
+    const res = await ask('movie', 'tt0900080');
+    assert.equal(res.subtitles.length, 3);
+    assert.deepEqual(res.subtitles[2], {
+      id: 'bilingual-large-tt0900080', url: 'https://subs.example.test/tok/sub/tt0900080/_/Chinese-English.large.zh.ass',
+      lang: 'chi-test', label: 'Chinese-English (large Chinese)',
+    });
+    save('tt0900081', null);
+    assert.deepEqual((await ask('movie', 'tt0900081')).subtitles.map((s) => s.id), ['bilingual-tt0900081', 'bilingual-large-tt0900081']);
+    assert.equal((await ask('movie', 'tt0000013')).subtitles.length, 1, 'the monthly-limit entry alone');
+  } finally {
+    config.largeChinese = false;
+  }
+});
+
+await test('large Chinese: the link returns ASS for finished, temporary and placeholder subtitles, cached like the SRT', async () => {
+  const { config } = await import('../src/config.js');
+  config.subWaitMs = 200;
+  const { app } = await import('../bin/server.js');
+  const { checkDeploy } = await import('../bin/check-deploy.js');
+  const { VERSION } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  config.opensubtitles.apiKey = 'test';
+  globalThis.fetch = (url, opts) => (new URL(url).hostname === '127.0.0.1' ? realFetch(url, opts) : new Promise(() => {}));
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const get = async (p) => {
+    const r = await fetch(`${base}/sub/${p}/Chinese-English.large.zh.ass`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'text/x-ssa; charset=utf-8');
+    const text = await r.text();
+    assert.match(text, /^\[Script Info\]/);
+    return [r.headers.get('cache-control'), text];
+  };
+  try {
+    save('tt0900082', null);
+    let [cache, text] = await get('tt0900082/_');
+    assert.equal(cache, 'max-age=3600');
+    assert.match(text, /\{\\fs48\}Hi/);
+    saveCopy('tt0900083', 'Film.A.mkv', '你好');
+    [cache, text] = await get(`tt0900083/${Buffer.from('Film.B.mkv').toString('base64url')}`);
+    assert.equal(cache, 'no-store');
+    assert.match(text, /临时字幕/);
+    assert.match(text, /\{\\fs77\}你好/);
+    [cache, text] = await get('tt0900084/_');
+    assert.equal(cache, 'no-store');
+    assert.match(text, /中英字幕准备中/);
+    // the deploy check still passes with the extra entry in the list
+    config.largeChinese = true;
+    const lines = [];
+    const failed = await checkDeploy({ base, lang: 'chi-test', version: VERSION, zhsubUrl: '', print: (l) => lines.push(l) });
+    assert.deepEqual(failed, [], lines.join('\n'));
+    assert.match(lines.join('\n'), /ok {3}list: tt1375666 200, 2 entries/);
+    assert.match(lines.join('\n'), /ok {3}file/);
+  } finally {
+    config.largeChinese = false;
     srv.close();
     globalThis.fetch = realFetch;
     config.opensubtitles.apiKey = '';

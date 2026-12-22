@@ -11,6 +11,7 @@ import { addonRouter } from '../src/router.js';
 import { ensure, isTranslating, jobKey, otherResult } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { parseVideoId, videoLabel } from '../src/episode.js';
+import { toAss } from '../src/ass.js';
 import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
@@ -99,7 +100,8 @@ async function temporary(video, filename) {
 // few seconds. Reselecting later fetches this same link and gets the real file.
 // Current links end in /<file>/Chinese-English.zh.srt; the older /<file>.srt
 // form is still served, since Nuvio remembers subtitle links per title.
-const serveSub = async (req, res) => {
+// A link ending in .ass gets the same subtitle, placeholders included, as ASS.
+const serveSub = (ass) => async (req, res) => {
   // Movies: tt0111161. Episodes: tt0412142_1_6 (":" written as "_" in links).
   const video = parseVideoId(req.params.videoId.replace(/_/g, ':'));
   if (!video) return res.status(400).end();
@@ -108,24 +110,30 @@ const serveSub = async (req, res) => {
   const filename = file === '_' ? null : Buffer.from(file, 'base64url').toString('utf8');
   const result = await Promise.race([ensure(video, filename, log), timeout(config.subWaitMs)]);
   res.set('Access-Control-Allow-Origin', '*');
-  res.type('application/x-subrip; charset=utf-8');
+  res.type(ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
+  const send = (srt) => res.send(ass ? toAss(String(srt)) : srt);
   // ".../Chinese-English.alt.zh.srt" is the alternative-timing copy; fall back
   // to the main file if there isn't one.
   const wantsAlt = String(req.params.name || '').includes('.alt');
   // A finished file may be kept for an hour; it can still be rebuilt later.
-  if (result?.ok) return res.set('Cache-Control', 'max-age=3600').send(await readFile(wantsAlt && result.altFile ? result.altFile : result.file));
+  if (result?.ok) {
+    const srt = await readFile(wantsAlt && result.altFile ? result.altFile : result.file);
+    res.set('Cache-Control', 'max-age=3600');
+    return send(srt);
+  }
   res.set('Cache-Control', 'no-store');
   // Not for "not found": only while the search is still running.
   const other = result ? null : await temporary(video, filename);
   if (other) {
     log(`  temporary subtitle for ${imdbId} from another copy: search still running`);
-    return res.send(other);
+    return send(other);
   }
   if (!result) log(`  placeholder for ${imdbId}: search still running`);
-  res.send(result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
+  send(result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
 };
-routes.get('/sub/:videoId/:file/:name.srt', serveSub);
-routes.get('/sub/:videoId/:file.srt', serveSub);
+routes.get('/sub/:videoId/:file/:name.srt', serveSub(false));
+routes.get('/sub/:videoId/:file.srt', serveSub(false));
+routes.get('/sub/:videoId/:file/:name.ass', serveSub(true));
 
 // The latest weekly problem report (src/report.js), for the owner in a
 // browser and the lead by fetch. Behind the token like everything else.

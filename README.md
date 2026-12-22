@@ -29,6 +29,7 @@ cp .env.example .env    # then fill in keys
 | `ZHSUB_URL` | the owner's Zimuku & SubHD Stremio add-on, base URL without a trailing slash (optional; on the VPS `http://stremio-zhsubtitle:7000`). Chinese only, no key |
 | `ZHSUB_TIMEOUT_MS` | how long its search may take (default 45000; it scrapes two sites, an uncached list took 23 s on the VPS) |
 | `ZHSUB_DOWNLOAD_TIMEOUT_MS` | how long one of its files may take (default 90000; an uncached Zimuku file took 45 s) |
+| `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |
@@ -91,7 +92,12 @@ How it behaves:
   out as soon as the search finishes. A slower search still returns the
   subtitle entry; until it finishes, its file link serves a "being prepared"
   placeholder (that link waits only `SUB_WAIT_MS`, 3 s, as players freeze
-  while it is slow).
+  while it is slow). If a finished subtitle for the same title or episode
+  exists for another file name (the closest release name, then the newest),
+  that one is served instead of the placeholder, with a note every 5 minutes
+  that it is temporary and its timing may be off.
+* A last entry, `Chinese-English (large Chinese)`, is the same subtitle as an
+  ASS file with a larger Chinese line, for players that honour ASS sizes.
 * Results are saved in `results/` per movie and release filename, so the
   second time is instant. A saved subtitle played again after 7 days is
   rebuilt in the background (after 6 hours if a provider failed while it was
@@ -124,7 +130,7 @@ How it behaves:
 * How long a player may keep an answer: a finished list 6 hours; a list
   answered while the search is still running not at all (`no-store`); an
   empty answer until the next retry (1 to 60 minutes); a finished subtitle
-  file 1 hour; the "being prepared" placeholder not at all. Nuvio's Android
+  file 1 hour; the "being prepared" placeholder and a temporary subtitle not at all. Nuvio's Android
   app keeps answers on disk for as long as this allows.
 * A site that can't be reached is given 6 s. After two failures in a row it
   is skipped for 15 minutes.

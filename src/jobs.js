@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile, stat, utimes } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
@@ -62,6 +62,13 @@ async function writeAtomic(file, data) {
 
 const writeMeta = (key, { degraded, mode, clean }) =>
   writeFile(metaPath(key), JSON.stringify({ at: Date.now(), degraded, mode, clean }));
+
+// A saved subtitle that is still played keeps a recent date, so housekeeping
+// (which goes by it) does not delete it as unused.
+const touch = async (key) => {
+  const now = new Date();
+  for (const f of [srtPath(key), altPath(key)]) await utimes(f, now, now).catch(() => {});
+};
 
 async function slot() {
   if (running < MAX_PARALLEL) {
@@ -224,6 +231,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
         log(`${labelOf(video, filename)} keeping the saved subtitle: ${why}`);
         // Tried again soon; mode and clean still describe the saved one.
         await writeMeta(key, { degraded: true, mode, clean });
+        await touch(key);
         return false;
       }
       await save(key, result);
@@ -236,6 +244,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
       // Note the attempt so it isn't repeated on every play.
       const again = e.code !== 'NO_SUBTITLES' || Boolean(e.transient);
       await writeMeta(key, { degraded: again, mode, clean }).catch(() => {});
+      await touch(key);
       return false;
     } finally {
       release();

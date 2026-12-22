@@ -2,7 +2,7 @@
 // provider APIs (response shapes as documented). No network or keys needed.
 // Run: node test/pipeline.mock.js
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import iconv from 'iconv-lite';
@@ -608,7 +608,9 @@ console.log('\n### Scenario 11c: a rebuild never replaces a saved subtitle with 
   const logged = (l) => lines.push(l);
   const keeps = async (why) => {
     lines.length = 0;
+    utimesSync(res.file, 1000, 1000);
     assert.equal(await refreshIfStale(saved, null, logged), false, why);
+    assert.ok(Date.now() - statSync(res.file).mtimeMs < 60000, 'a kept file that is still played does not look unused');
     assert.equal(readFileSync(res.file, 'utf8'), human, why);
     assert.equal(lines.filter((l) => /keeping the saved subtitle/.test(l)).length, 1, lines.join('\n'));
     const meta = readMeta(saved);
@@ -645,7 +647,9 @@ console.log('\n### Scenario 11c: a rebuild never replaces a saved subtitle with 
   cfg11.translate.deeplKey = '';
   noChinese(true);
   age(saved);
+  utimesSync(res.file, 1000, 1000);
   assert.equal(await refreshIfStale(saved, null, quiet), false);
+  assert.ok(Date.now() - statSync(res.file).mtimeMs < 60000, 'also after a failed rebuild');
   assert.deepEqual([readMeta(saved).mode, readMeta(saved).clean], ['merged', true]);
   noChinese(false);
 

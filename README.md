@@ -242,10 +242,14 @@ This setup follows the RedHair self-hosting guide, where apps join the
    `/<ADDON_TOKEN>/*`. Everything else keeps Pangolin's login.
 6. **Install in Nuvio/Stremio:**
    `https://subs.<your domain>/<ADDON_TOKEN>/manifest.json`
-7. **Updates:** push to GitHub and wait for the Actions build. Then, in
-   Dockhand → Stacks, use the stack's **Redeploy** button with **Pull images**
-   ticked. Dockhand's "Check for updates" didn't notice a new `latest`. The log's
-   first line shows the running version.
+7. **Updates:** a merge to main goes live by itself. Actions runs the tests,
+   builds the image and moves the `stable` tag; Dockhand's auto-update on this
+   one container checks `stable` every 10 minutes; Actions then waits for the
+   add-on's self-check at `/<ADDON_TOKEN>/health/deploy` and moves `stable` back
+   if it fails. It needs the repository secret `HEALTH_URL` (that full address)
+   and the variable `AUTO_DEPLOY` set to `true`. To go back by hand, run the
+   workflow **Set the live version**. Without all this: push, wait for the
+   build, then use the stack's **Redeploy** button with **Pull images** ticked.
 8. **Check the deploy:** in the container's terminal (Dockhand → Containers →
    `bilingual-subs` → Terminal) run `node bin/check-deploy.js`. It prints one
    line per check and exits 1 if any fails: the manifest's version equals

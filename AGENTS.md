@@ -10,7 +10,8 @@ A Stremio/Nuvio subtitle add-on (Chinese line 1, English line 2). README.md expl
 ## One yes per job (owner decision 2026-12-22)
 - The owner's yes to a described job covers building it, the pull request, the review, the merge to main and the redeploy, with no further questions, when the change is routine.
 - **Stop and ask first** if the job would: spend money or add a paid service; delete or convert saved data; change server settings, sign-ins, access, secrets, workflows or anything public beyond this repo's code; or change what users see, title choice, sync or what counts as bilingual in a way the owner's request did not describe.
-- **Before a redeploy**, record the image that is running now. After it, run `node bin/check-deploy.js` in the container and check the log. If either fails, redeploy the recorded image, confirm it is healthy, and tell the owner. If the running image cannot be recorded, do not deploy.
+- **Deploys are automatic** (owner decision 2026-12-22): a merge to main that changes more than documents goes live through the `stable` tag, checks itself and goes back if the check fails. The self-check replaces reading the container log. The lead waits for the `deploy` job and reports its result; a merge is not "live" until that job is green. If a rollback was not confirmed, stop and tell the owner.
+- **Deploying by hand** (only when the automatic way is off or broken): record the image that is running now. After it, run `node bin/check-deploy.js` in the container and check the log. If either fails, redeploy the recorded image, confirm it is healthy, and tell the owner. If the running image cannot be recorded, do not deploy.
 - After two failed attempts at the same problem, stop and report.
 - Finish with one short report: what the owner can now do, what was checked, what was not, and how to roll back.
 
@@ -27,7 +28,7 @@ A Stremio/Nuvio subtitle add-on (Chinese line 1, English line 2). README.md expl
 - Wait for the builder's end-of-turn note or its `DONE` commit; do not read builder transcripts. Answer a builder's question yourself if the brief or this file settles it, otherwise ask the owner.
 - Push the builder's branch and open a pull request. After the review, merge main into the branch locally, run `npm test` once on the result and read its exit code. If it passes, merge the pull request; if it fails, send the milestone back with the failure.
 - Real-title checks (`node bin/fetch-subs.js <id> [release]`) use the keys in `.env` and count against download quotas. Machine translation costs about 2 cents per episode: avoid titles that would translate unless that is what is being checked. A brief says which real titles a builder may run; otherwise the lead runs them after the merge.
-- Deploy: push main, wait for the GitHub Actions image build, then Dockhand Stacks > bilingual-subs > Redeploy (Pull images ticked), and check it as described in One yes per job.
+- Deploy: automatic after the merge (see One yes per job). To go back: the workflow "Set the live version" with an earlier commit. By hand: Dockhand Stacks > bilingual-subs > Redeploy (Pull images ticked).
 - Keep `lead/LOG.md`: one line per event (date, who, milestone, what happened, commit).
 - A fresh lead every 2 to 3 milestones and at each version end, only right after a merge with no builder working: write the handover at the end of `lead/LOG.md` (state, open milestones, owner decisions pending), start the successor as a fresh local session (or give the owner the prompt for it), and give the owner its title.
 - Nuvio changes: a weekly scheduled task on this PC writes a report of Nuvio's new commits (github.com/NuvioMedia/NuvioMobile) to `lead/nuvio/<date>.md`, covering subtitles, add-on requests, caching, AutoSync and audio sync. The lead turns relevant items into milestones and proposes them to the owner.
@@ -57,7 +58,7 @@ A Stremio/Nuvio subtitle add-on (Chinese line 1, English line 2). README.md expl
 
 ## Cloud lead (owner decision 2026-12-22)
 - The owner's manager chat may run in the cloud and act as lead here. It follows One yes per job and Codex review, and may merge its own reviewed pull requests when `npm test` passes with alass installed.
-- It deploys only through the automatic deploy in `lead/briefs/auto-deploy.md`, once the owner has switched that on. Until then it hands the deploy to a session on the PC.
+- It deploys only through the automatic deploy (`lead/briefs/auto-deploy.md`). If that is off or broken, it hands the deploy to a session on the PC.
 - Work that needs a real-title check goes to the PC before the merge.
 - One lead at a time still applies: check `lead/LOG.md` and open pull requests before starting.
 

@@ -6,9 +6,10 @@
 
 services:
   bilingual-subs:
-    # Pre-built image (see README). For an image built on the VPS itself,
+    # Pre-built image: `stable` is the version that passed its live check (see
+    # README). For an image built on the VPS itself,
     # use: image: bilingual-subs:latest
-    image: ghcr.io/halcyony/bilingual-subs:latest
+    image: ghcr.io/halcyony/bilingual-subs:stable
     container_name: bilingual-subs
     restart: unless-stopped
     env_file:

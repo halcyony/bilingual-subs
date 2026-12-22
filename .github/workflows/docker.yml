@@ -10,6 +10,8 @@ name: Build image
 on:
   push:
     branches: [main]
+    # Logs and documents alone must not restart the add-on.
+    paths-ignore: ['lead/**', '**.md']
   workflow_dispatch:
 
 permissions:

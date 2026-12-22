@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile, stat, utimes } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
@@ -19,6 +19,8 @@ const RETRY_TTL_MS = 10 * 60 * 1000;
 const REFRESH_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const REFRESH_DEGRADED_AFTER_MS = 6 * 60 * 60 * 1000;
 const MAX_PARALLEL = 2;
+// How good each result mode is: a rebuild never replaces a higher one.
+const RANK = { merged: 3, bilingual: 3, 'chinese-only': 2, translated: 1 };
 
 const inFlight = new Map(); // key -> Promise<{ok, file?, error?}>
 const refreshing = new Map(); // key -> Promise<boolean>
@@ -37,7 +39,9 @@ export const jobKey = (video, filename) =>
 const srtPath = (key) => path.join(config.resultsDir, `${key}.srt`);
 // Same subtitle in the other timing group's timing (see pipeline.js), if any.
 const altPath = (key) => path.join(config.resultsDir, `${key}.alt.srt`);
-// When the result was built and whether anything failed on the way.
+// When the result was built and whether anything failed on the way
+// (`degraded`: rebuild soon), its mode, and whether the saved subtitle itself
+// was built with nothing failing (`clean`).
 const metaPath = (key) => path.join(config.resultsDir, `${key}.meta.json`);
 const failPath = (key) => path.join(config.resultsDir, `${key}.fail.json`);
 
@@ -55,6 +59,16 @@ async function writeAtomic(file, data) {
   await writeFile(`${file}.tmp`, data, 'utf8');
   await rename(`${file}.tmp`, file);
 }
+
+const writeMeta = (key, { degraded, mode, clean }) =>
+  writeFile(metaPath(key), JSON.stringify({ at: Date.now(), degraded, mode, clean }));
+
+// A saved subtitle that is still played keeps a recent date, so housekeeping
+// (which goes by it) does not delete it as unused.
+const touch = async (key) => {
+  const now = new Date();
+  for (const f of [srtPath(key), altPath(key)]) await utimes(f, now, now).catch(() => {});
+};
 
 async function slot() {
   if (running < MAX_PARALLEL) {
@@ -111,7 +125,7 @@ async function save(key, result) {
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeFile(metaPath(key), JSON.stringify({ at: Date.now(), degraded: Boolean(result.degraded) }));
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, clean: !result.degraded });
   await rm(failPath(key), { force: true });
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
@@ -173,17 +187,29 @@ export function ensure(video, filename, log = console.log, file = {}) {
   return job;
 }
 
+// Why a rebuild's result must not replace the saved subtitle, or null.
+// `saved.mode` is unknown for results saved before it was recorded.
+function whyKeep(result, saved) {
+  if (!result?.srt || result.mode === 'would-translate') return 'the rebuild found nothing without a machine translation';
+  if (RANK[result.mode] < RANK[saved.mode]) return `the new one is ${result.mode}, the saved one ${saved.mode}`;
+  if (saved.clean && result.degraded) return 'something failed while building the new one';
+  return null;
+}
+
 // Rebuild a saved subtitle in the background if it is old enough. The saved
-// one keeps being served meanwhile, and stays if the rebuild fails. Returns a
-// promise for "was it rebuilt", or null when a rebuild is already under way.
+// one keeps being served meanwhile, and stays if the rebuild fails or is worse
+// (see whyKeep). A rebuild never machine-translates. Returns a promise for
+// "was it rebuilt", or null when a rebuild is already under way.
 export function refreshIfStale(video, filename, log = console.log, file = {}) {
   const key = jobKey(video, filename);
   if (refreshing.has(key) || inFlight.has(key)) return null;
   const job = (async () => {
     let builtAt;
     let degraded = false;
+    let mode;
+    let clean;
     try {
-      ({ at: builtAt, degraded = false } = JSON.parse(await readFile(metaPath(key), 'utf8')));
+      ({ at: builtAt, degraded = false, mode, clean } = JSON.parse(await readFile(metaPath(key), 'utf8')));
     } catch {
       // Saved before build details were recorded: go by the file's date.
       try {
@@ -193,10 +219,21 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
       }
     }
     if (Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
+    // Older meta files have no `clean`: not degraded means it was.
+    clean ??= !degraded;
     await slot();
     const seen = {};
     try {
-      const result = await runPipeline(video, filename, log, file, {}, seen);
+      const result = await runPipeline(video, filename, log, file, { translate: false }, seen);
+      const why = whyKeep(result, { mode, clean });
+      if (why) {
+        if (result?.mode !== 'would-translate') await recordJob(video, filename, { result, seen });
+        log(`${labelOf(video, filename)} keeping the saved subtitle: ${why}`);
+        // Tried again soon; mode and clean still describe the saved one.
+        await writeMeta(key, { degraded: true, mode, clean });
+        await touch(key);
+        return false;
+      }
       await save(key, result);
       await recordJob(video, filename, { result, seen });
       log(`${labelOf(video, filename)} saved subtitle rebuilt`);
@@ -206,7 +243,8 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
       log(`${labelOf(video, filename)} rebuild failed, keeping the saved subtitle: ${e.message}`);
       // Note the attempt so it isn't repeated on every play.
       const again = e.code !== 'NO_SUBTITLES' || Boolean(e.transient);
-      await writeFile(metaPath(key), JSON.stringify({ at: Date.now(), degraded: again })).catch(() => {});
+      await writeMeta(key, { degraded: again, mode, clean }).catch(() => {});
+      await touch(key);
       return false;
     } finally {
       release();

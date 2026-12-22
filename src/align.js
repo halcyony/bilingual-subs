@@ -151,6 +151,7 @@ function linearResiduals(times, shifts) {
 }
 
 const MAX_UNJUDGED_CHUNKS = 2;
+const FAR_MATCH_SHARE = 0.85;
 const refCuesWithin = (refCues, part) => {
   const from = part[0].start;
   const to = part[part.length - 1].end;
@@ -160,8 +161,7 @@ const refCuesWithin = (refCues, part) => {
 // Re-check the aligned result in chunks: each chunk's own best shift should be ~0.
 function residualChunks(refCues, aligned, checkWide, chunks = 6) {
   const size = Math.ceil(aligned.length / chunks);
-  const out = [];
-  let skipped = 0;
+  const found = [];
   for (let i = 0; i < aligned.length; i += size) {
     const part = aligned.slice(i, i + size);
     if (part.length < 15) continue;
@@ -169,13 +169,20 @@ function residualChunks(refCues, aligned, checkWide, chunks = 6) {
     // A large fallback transform can land on unrelated local dialogue. Check
     // for stronger evidence outside the local window before accepting it.
     const wide = checkWide ? bestShift(refCues, part, { maxShiftMs: FALLBACK_SEARCH_MS, step: 1 }) : local;
-    if (wide.overlap <= 1.25 * local.overlap) out.push(local.shiftMs);
-    // Most of this stretch is missing from the reference: whatever it matches
-    // far away says nothing about the sync here.
-    else if (skipped < MAX_UNJUDGED_CHUNKS && refCuesWithin(refCues, part) < part.length / 2) skipped++;
-    else out.push(wide.shiftMs);
+    const far = wide.overlap > 1.25 * local.overlap;
+    const best = far ? wide : local;
+    const total = part.reduce((s, c) => s + c.end - c.start, 0) || 1;
+    found.push({ part, far, shiftMs: best.shiftMs, match: (best.overlap * BIN) / total });
   }
-  return out;
+  // When most of a stretch is missing from the reference, it matches only by
+  // chance somewhere far away, which says nothing about the sync. Dialogue that
+  // is really displaced matches there about as well as the good stretches do
+  // in place, and still counts.
+  const good = found.filter((c) => !c.far && Math.abs(c.shiftMs) <= DRIFT_MS).map((c) => c.match).sort((a, b) => a - b);
+  const usual = good[Math.floor(good.length / 2)];
+  const unjudged = found.filter((c) => c.far && usual && c.match < FAR_MATCH_SHARE * usual && refCuesWithin(refCues, c.part) < c.part.length / 2);
+  const left = unjudged.length <= MAX_UNJUDGED_CHUNKS && good.length >= 3 ? found.filter((c) => !unjudged.includes(c)) : found;
+  return left.map((c) => c.shiftMs);
 }
 
 function analyseTiming(refCues, cues, aligned, fallback) {

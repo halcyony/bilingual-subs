@@ -66,6 +66,16 @@ for (const [shift, english] of [[52000, gappedReference], [-30000, gappedReferen
   timing.push({ id, method: result.method, kind: result.timing.kind, fixed: result.timing.fixed, correctionMs: result.medianShiftMs });
 }
 
+// The last 30 cues sit another 100 s away, past the end of the reference. Few
+// reference cues there, but the dialogue exists elsewhere: not a gap.
+{
+  const id = 'displaced-ending';
+  const input = reference.map(({ start, end, text }, i) => cue(start + 52000 + (i >= 150 ? 100000 : 0), end + 52000 + (i >= 150 ? 100000 : 0), text));
+  const result = await align(reference, input, { useAlass: false });
+  assert.equal(result.timing.fixed, false, id);
+  timing.push({ id, method: result.method, kind: result.timing.kind, fixed: result.timing.fixed });
+}
+
 const english = [
   cue(0, 1500, 'Hello.'), cue(3000, 4500, 'Oh.'),
   cue(6000, 7500, 'The next clue is missing.'),

@@ -13,13 +13,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const APPS = ['nuvio-android', 'nuvio-ios-or-old', 'desktop', 'stremio', 'other'];
 export const OUTCOMES = ['ready', 'pending', 'empty'];
 
+// Nuvio's phone apps: "Nuvio/1.1.1" and "okhttp/4.12.0" (Android, seen in the
+// server log, v0.8-M3), and from Nuvio commit e290eab (22 Dec 2026) Android and
+// iOS both send "NuvioMobile/<version>". Counted as nuvio-android, the name the
+// stats already use.
+export const isNuvioPhone = (ua = '') => /^(Nuvio|NuvioMobile|okhttp)\//.test(ua);
+
 // User agents seen in the server log (v0.8-M3): "Nuvio/1.1.1", "okhttp/4.12.0"
 // (Android), "ktor-client" (older iOS or desktop), "Mozilla/5.0 (Windows NT
 // 10.0 ...)" (Nuvio desktop). Stremio's own user agent was not checked: any
 // user agent naming Stremio counts as stremio, before the Windows check since
 // Stremio's desktop shell also starts "Mozilla/5.0 (Windows".
 export function appOf(ua = '') {
-  if (/^(Nuvio|okhttp)\//.test(ua)) return 'nuvio-android';
+  if (isNuvioPhone(ua)) return 'nuvio-android';
   if (/ktor-client/i.test(ua)) return 'nuvio-ios-or-old';
   if (/stremio/i.test(ua)) return 'stremio';
   if (/^Mozilla\/5\.0 \(Windows/.test(ua)) return 'desktop';

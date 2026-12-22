@@ -3,7 +3,7 @@ import { config, VERSION } from './config.js';
 import { ensure, status, jobKey, refreshIfStale, prefetchNext } from './jobs.js';
 import { parseVideoId, isEpisode, videoKey, videoLabel } from './episode.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
-import { countAnswer } from './stats.js';
+import { countAnswer, isNuvioPhone } from './stats.js';
 import { LIMIT_REACHED } from './translate.js';
 
 // The subtitle URL handed to Stremio must be absolute and reachable from the
@@ -55,14 +55,12 @@ export function videoFile(extra) {
 
 const timeout = (ms) => new Promise((r) => setTimeout(() => r(null), ms));
 
-// Nuvio's Android/iOS app (user agent "Nuvio/..." or its HTTP library
-// "okhttp/...") waits 10 s for the list, so it can be given longer. Others
+// Nuvio's Android/iOS app (user agent "Nuvio/...", "NuvioMobile/..." or its
+// HTTP library "okhttp/...") waits 10 s for the list, so it can be given longer. Others
 // (Nuvio's desktop app, Stremio) keep the short wait.
 const userAgent = () => requestContext.getStore()?.userAgent || '';
-const answerWaitMs = () => {
-  const ua = userAgent();
-  return /^(Nuvio|okhttp)\//.test(ua) ? config.answerWaitMobileMs : config.answerWaitMs;
-};
+export const answerWaitFor = (ua) => (isNuvioPhone(ua) ? config.answerWaitMobileMs : config.answerWaitMs);
+const answerWaitMs = () => answerWaitFor(userAgent());
 
 // The add-on as { manifest, get(resource, type, id, extra) }; src/router.js
 // serves it over HTTP. Only the "subtitles" resource exists.

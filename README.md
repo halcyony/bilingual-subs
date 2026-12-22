@@ -85,7 +85,8 @@ How it behaves:
 
 * On a subtitle request, the add-on starts the search and waits up to 3 s
   (`ANSWER_WAIT_MS`), or up to 8 s (`ANSWER_WAIT_MOBILE_MS`) for Nuvio's
-  Android/iOS app, recognised by a user agent starting `Nuvio/` or `okhttp/`;
+  Android/iOS app, recognised by a user agent starting `Nuvio/`, `NuvioMobile/`
+  or `okhttp/`;
   that app waits 10 s for the list and drops a later answer. The answer goes
   out as soon as the search finishes. A slower search still returns the
   subtitle entry; until it finishes, its file link serves a "being prepared"
@@ -132,7 +133,8 @@ How it behaves:
   lists asked for in the last 24 hours were answered. `ready`: the finished
   subtitle; `pending`: listed while the search still ran, so the player got
   the "being prepared" placeholder; `empty`: a remembered failure. The app
-  comes from the user agent: `nuvio-android` (`Nuvio/`, `okhttp/`),
+  comes from the user agent: `nuvio-android` (`Nuvio/`, `NuvioMobile/`, `okhttp/`;
+  the name is older than `NuvioMobile/`, which iOS sends too),
   `nuvio-ios-or-old` (`ktor-client`), `stremio` (any user agent naming
   Stremio; not yet checked against a real one), `desktop`
   (`Mozilla/5.0 (Windows`, Nuvio's desktop app), `other`. Requests with an

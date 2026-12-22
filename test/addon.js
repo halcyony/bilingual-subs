@@ -587,6 +587,19 @@ await test('check-deploy: passes against a good server, names the failing check,
 
 // Per-app counts of list answers (src/stats.js). Earlier tests counted too, so
 // these compare before and after.
+await test('Nuvio\'s new user agent NuvioMobile/ (Android and iOS) gets the phone wait and counts as a Nuvio phone', async () => {
+  const { config } = await import('../src/config.js');
+  const { answerWaitFor } = await import('../src/addon.js');
+  const { appOf } = await import('../src/stats.js');
+  for (const ua of ['NuvioMobile/1.1.0', 'NuvioMobile/dev', 'Nuvio/1.1.1', 'okhttp/4.12.0']) {
+    assert.equal(answerWaitFor(ua), config.answerWaitMobileMs, ua);
+    assert.equal(appOf(ua), 'nuvio-android', ua);
+  }
+  for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'ktor-client', 'NuvioMobileX/1', 'curl/8.0', '']) {
+    assert.equal(answerWaitFor(ua), config.answerWaitMs, ua);
+  }
+});
+
 const STREMIO_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) StremioShell/4.4.168 Chrome/120.0 Safari/537.36';
 const askAs = (userAgent, type, id) =>
   requestContext.run({ baseUrl: 'https://subs.example.test/tok', userAgent }, () => addon.get('subtitles', type, id, {}));

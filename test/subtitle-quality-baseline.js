@@ -53,10 +53,12 @@ for (const [id, offset] of Object.entries({
 // The missing dialogue creates a weak distant overlap despite a correct shift.
 const fullTimeline = reference.map(({ start, end, text }) => cue(start + 30000, end + 30000, text));
 const gappedReference = fullTimeline.filter((_, i) => i < 22 || i >= 39);
-for (const shift of [52000, -30000]) {
-  const id = `reference-gap-offset-${shift}ms`;
+const longGapReference = fullTimeline.filter((_, i) => i < 90 || i >= 119);
+// The second reference lacks 29 cues in a row, most of one checked stretch.
+for (const [shift, english] of [[52000, gappedReference], [-30000, gappedReference], [52000, longGapReference], [-30000, longGapReference]]) {
+  const id = `reference-gap${english === longGapReference ? '-long' : ''}-offset-${shift}ms`;
   const input = fullTimeline.map(({ start, end, text }) => cue(start + shift, end + shift, text));
-  const result = await align(gappedReference, input, { useAlass: false });
+  const result = await align(english, input, { useAlass: false });
   assert.equal(result.medianShiftMs, -shift, id);
   assert.ok(result.cues.every(({ start }, i) => Math.abs(start - fullTimeline[i].start) <= 150), id);
   assert.equal(result.timing.fixed, true, id);

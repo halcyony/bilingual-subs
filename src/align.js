@@ -150,10 +150,18 @@ function linearResiduals(times, shifts) {
   return { slope, residuals: shifts.map((s, i) => s - (ms + slope * (times[i] - mt))) };
 }
 
+const MAX_UNJUDGED_CHUNKS = 2;
+const refCuesWithin = (refCues, part) => {
+  const from = part[0].start;
+  const to = part[part.length - 1].end;
+  return refCues.filter((c) => c.end > from && c.start < to).length;
+};
+
 // Re-check the aligned result in chunks: each chunk's own best shift should be ~0.
 function residualChunks(refCues, aligned, checkWide, chunks = 6) {
   const size = Math.ceil(aligned.length / chunks);
   const out = [];
+  let skipped = 0;
   for (let i = 0; i < aligned.length; i += size) {
     const part = aligned.slice(i, i + size);
     if (part.length < 15) continue;
@@ -161,7 +169,11 @@ function residualChunks(refCues, aligned, checkWide, chunks = 6) {
     // A large fallback transform can land on unrelated local dialogue. Check
     // for stronger evidence outside the local window before accepting it.
     const wide = checkWide ? bestShift(refCues, part, { maxShiftMs: FALLBACK_SEARCH_MS, step: 1 }) : local;
-    out.push(wide.overlap > 1.25 * local.overlap ? wide.shiftMs : local.shiftMs);
+    if (wide.overlap <= 1.25 * local.overlap) out.push(local.shiftMs);
+    // Most of this stretch is missing from the reference: whatever it matches
+    // far away says nothing about the sync here.
+    else if (skipped < MAX_UNJUDGED_CHUNKS && refCuesWithin(refCues, part) < part.length / 2) skipped++;
+    else out.push(wide.shiftMs);
   }
   return out;
 }

@@ -470,7 +470,9 @@ function describeTiming(a) {
 // `translate: false` never translates (mode 'would-translate' instead);
 // `cacheOnly: true` never downloads (files not in the download cache fail as
 // "not cached"). Both are for bin/compare-titles.js.
-export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null }) {
+// `exclude`: ids or content hashes of files to leave out, with every file of
+// the same content ("wrong subtitle? try next", jobs.js).
+export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [] }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const trouble = [];
@@ -528,9 +530,14 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   log('\n== Analyse (content-based)');
   const seen = new Set();
   const candidates = [];
+  const excluded = new Set(analysed.filter((c) => exclude.includes(c.id) || exclude.includes(c.hash)).map((c) => c.hash));
   for (const c of analysed) {
     const tag = `${c.id} [${c.provider}, label=${c.labelLang}]`;
     const desc = `${c.encoding}, ${c.cues.length} cues, lang=${c.lang}${c.script ? `, ${c.script} (t2s ${pct(c.t2sRatio)})` : ''}`;
+    if (excluded.has(c.hash)) {
+      log(`  exclude ${tag}: ${desc}`);
+      continue;
+    }
     if (seen.has(c.hash)) {
       log(`  dup     ${tag}: ${desc}`);
       continue;

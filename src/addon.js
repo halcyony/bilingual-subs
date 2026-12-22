@@ -35,6 +35,7 @@ const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
 // language ("Chinese" in the label; mpv also tags ".zh.srt" as Chinese).
 export const SUB_FILE_NAME = 'Chinese-English.zh.srt';
 export const ALT_FILE_NAME = 'Chinese-English.alt.zh.srt';
+export const NEXT_FILE_NAME = 'Chinese-English.next.zh.srt';
 export const LARGE_FILE_NAME = 'Chinese-English.large.zh.ass';
 
 function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
@@ -131,6 +132,8 @@ export function buildAddon(log = console.log) {
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
     if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (alt timing)` });
+    // Then the second best subtitle, searched only when its link is asked for.
+    if (config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
     // Last: the same subtitle as ASS with a larger Chinese line.
     if (config.largeChinese) entries.push({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (large Chinese)` });
     await count(ready ? 'ready' : 'pending');

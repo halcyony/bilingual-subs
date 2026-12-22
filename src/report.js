@@ -68,9 +68,12 @@ export function emptyChinese(srt = '') {
   return { cues: cues.length, empty, longestRun: longest };
 }
 
+const ASKED = 'viewer asked for another subtitle';
+
 // One record from a finished job: { result } or { error }, plus what
-// watchLine saw.
-export function jobRecord(video, filename, { result, error, seen = {} }, now = Date.now()) {
+// watchLine saw. `another`: the result is the second best one a viewer asked
+// for, and this is the id of the first.
+export function jobRecord(video, filename, { result, error, seen = {}, another = null }, now = Date.now()) {
   const rec = {
     at: now,
     id: videoLabel(video),
@@ -92,6 +95,10 @@ export function jobRecord(video, filename, { result, error, seen = {} }, now = D
     else rec.outcome = `failed: ${String(error.message || error).slice(0, 200)}`;
     if (error.code === 'NO_SUBTITLES' && error.transient) rec.warnings.push('some searches or downloads failed');
     return rec;
+  }
+  if (another) {
+    rec.another = true;
+    rec.warnings.push(`${ASKED} (the first was ${another})`);
   }
   rec.outcome = result.mode;
   rec.en = result.reference?.id || null;
@@ -176,9 +183,17 @@ function sumFailures(records) {
 export function buildReport(records, { from, to, spend }) {
   const latest = new Map();
   const week = records.filter((r) => r.at >= from && r.at < to);
+  const asked = new Map();
   for (const r of week) {
     const key = `${r.id}|${r.file || ''}`;
-    if (!latest.has(key) || latest.get(key).at <= r.at) latest.set(key, r);
+    if (r.another) asked.set(key, [...(asked.get(key) || []), r]);
+    else if (!latest.has(key) || latest.get(key).at <= r.at) latest.set(key, r);
+  }
+  // A viewer's complaint stays listed whatever was built afterwards.
+  for (const [key, list] of asked) {
+    const base = latest.get(key) || list.at(-1);
+    const complaints = list.flatMap((r) => r.warnings.filter((w) => w.startsWith(ASKED)));
+    latest.set(key, { ...base, warnings: [...new Set([...(base.warnings || []).filter((w) => !w.startsWith(ASKED)), ...complaints])] });
   }
   const counts = Object.fromEntries(OUTCOMES.map((o) => [o, 0]));
   const shows = new Map();

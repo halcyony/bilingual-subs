@@ -29,6 +29,7 @@ cp .env.example .env    # then fill in keys
 | `ZHSUB_URL` | the owner's Zimuku & SubHD Stremio add-on, base URL without a trailing slash (optional; on the VPS `http://stremio-zhsubtitle:7000`). Chinese only, no key |
 | `ZHSUB_TIMEOUT_MS` | how long its search may take (default 45000; it scrapes two sites, an uncached list took 23 s on the VPS) |
 | `ZHSUB_DOWNLOAD_TIMEOUT_MS` | how long one of its files may take (default 90000; an uncached Zimuku file took 45 s) |
+| `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
@@ -96,6 +97,11 @@ How it behaves:
   exists for another file name (the closest release name, then the newest),
   that one is served instead of the placeholder, with a note every 5 minutes
   that it is temporary and its timing may be off.
+* `Chinese-English (wrong subtitle? try next)` is the second best subtitle:
+  when it is first selected, the search runs again without the Chinese file
+  the main one used (never with machine translation) and the result is saved
+  beside it until the main one is rebuilt. With nothing else to offer it says
+  so. Each one found is listed in the weekly report.
 * A last entry, `Chinese-English (large Chinese)`, is the same subtitle as an
   ASS file with a larger Chinese line, for players that honour ASS sizes.
 * Results are saved in `results/` per movie and release filename, so the

@@ -18,6 +18,8 @@ process.env.ANSWER_WAIT_MOBILE_MS = '5000';
 process.env.PREFETCH_NEXT_EPISODE = 'false';
 // The large-Chinese entry is on by default; its own checks turn it on.
 process.env.LARGE_CHINESE = 'false';
+// So is the "try next" entry; its own checks turn it on.
+process.env.NEXT_ENTRY = 'false';
 // Only OpenSubtitles (mocked) searches; keys in a local .env must not leak in.
 for (const k of ['OPENSUBTITLES_API_KEY', 'SUBDL_API_KEY', 'ASSRT_TOKEN', 'DEEPL_API_KEY', 'ANTHROPIC_API_KEY', 'WYZIE_API_KEY', 'SUBSOURCE_API_KEY']) process.env[k] = '';
 mkdirSync(process.env.RESULTS_DIR, { recursive: true });

@@ -40,8 +40,13 @@ export const jobKey = (video, filename) =>
 const srtPath = (key) => path.join(config.resultsDir, `${key}.srt`);
 // Same subtitle in the other timing group's timing (see pipeline.js), if any.
 const altPath = (key) => path.join(config.resultsDir, `${key}.alt.srt`);
+// The second best subtitle ("wrong subtitle? try next"), and the note that
+// there is none.
+const nextPath = (key) => path.join(config.resultsDir, `${key}.next.srt`);
+const nextFailPath = (key) => path.join(config.resultsDir, `${key}.next.fail.json`);
 // When the result was built and whether anything failed on the way
-// (`degraded`: rebuild soon), its mode, whether the saved subtitle itself
+// (`degraded`: rebuild soon), its mode, the Chinese file used (`zh`, its id;
+// `zhHash`, its content), whether the saved subtitle itself
 // was built with nothing failing (`clean`), and which video and file name it
 // is for (`video`, `filename`; see otherResult).
 const metaPath = (key) => path.join(config.resultsDir, `${key}.meta.json`);
@@ -75,7 +80,7 @@ async function writeMeta(key, changes) {
 // (which goes by it) does not delete it as unused.
 const touch = async (key) => {
   const now = new Date();
-  for (const f of [srtPath(key), altPath(key)]) await utimes(f, now, now).catch(() => {});
+  for (const f of [srtPath(key), altPath(key), nextPath(key)]) await utimes(f, now, now).catch(() => {});
 };
 
 async function slot() {
@@ -159,12 +164,20 @@ export async function otherResult(video, filename) {
   return null;
 }
 
+// How often each key's result was saved by this run of the server, so a
+// search for another subtitle notices that the main one was replaced meanwhile.
+const builds = new Map();
+
 async function save(key, result, video, filename) {
   await mkdir(config.resultsDir, { recursive: true });
+  // What was second best belongs to the result being replaced.
+  builds.set(key, (builds.get(key) || 0) + 1);
+  await rm(nextPath(key), { force: true });
+  await rm(nextFailPath(key), { force: true });
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, clean: !result.degraded, video: videoKey(video), filename: filename || null });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null });
   await rm(failPath(key), { force: true });
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
@@ -185,14 +198,15 @@ export async function status(key) {
 }
 
 // Start (or join) the pipeline for this movie/episode + release. Resolves when done.
-export function ensure(video, filename, log = console.log, file = {}) {
+// `prefetch: false` does not go on to the next episode.
+export function ensure(video, filename, log = console.log, file = {}, { prefetch: goOn = true } = {}) {
   const key = jobKey(video, filename);
   if (inFlight.has(key)) return inFlight.get(key);
   const job = (async () => {
     const s = await status(key);
     if (s.state === 'ready') {
       refreshIfStale(video, filename, log, file);
-      prefetchNext(video, filename, log);
+      if (goOn) prefetchNext(video, filename, log);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
@@ -208,7 +222,7 @@ export function ensure(video, filename, log = console.log, file = {}) {
       const result = await runPipeline(video, filename, log, file, {}, seen);
       const saved = await save(key, result, video, filename);
       await recordJob(video, filename, { result, seen });
-      prefetchNext(video, filename, log);
+      if (goOn) prefetchNext(video, filename, log);
       return saved;
     } catch (e) {
       await recordJob(video, filename, { error: e, seen });
@@ -224,6 +238,91 @@ export function ensure(video, filename, log = console.log, file = {}) {
   })().finally(() => inFlight.delete(key));
   inFlight.set(key, job);
   return job;
+}
+
+const nextInFlight = new Map(); // key -> Promise<{ok, file?, again?}>
+
+// The second best subtitle for this file, for a viewer who finds the first one
+// wrong: the same search without the Chinese file the saved result used, never
+// machine-translated, saved beside it. { ok: false } when there is none;
+// { ok: false, again: true } when the main result was replaced meanwhile.
+export function ensureNext(video, filename, log = console.log) {
+  const key = jobKey(video, filename);
+  if (nextInFlight.has(key)) return nextInFlight.get(key);
+  const job = searchNext(key, video, filename, log)
+    .catch((e) => {
+      log(`${labelOf(video, filename)} no other subtitle: ${e.message}`);
+      return { ok: false };
+    })
+    .finally(() => nextInFlight.delete(key));
+  nextInFlight.set(key, job);
+  return job;
+}
+
+// Remembered like other failures: hours when it is certain, minutes when not.
+async function noNext(key, transient) {
+  await mkdir(config.resultsDir, { recursive: true });
+  await writeFile(nextFailPath(key), JSON.stringify({ at: Date.now(), ttlMs: transient ? RETRY_TTL_MS : FAIL_TTL_MS }));
+  return { ok: false };
+}
+
+async function searchNext(key, video, filename, log) {
+  if (await exists(nextPath(key))) {
+    await touch(key);
+    return { ok: true, file: nextPath(key) };
+  }
+  try {
+    const f = JSON.parse(await readFile(nextFailPath(key), 'utf8'));
+    if (Date.now() - f.at < f.ttlMs) return { ok: false };
+  } catch {}
+  // The main result first: whatever is building it now, or a search for it.
+  await inFlight.get(key);
+  await refreshing.get(key);
+  if (prefetch?.key === key) await prefetch.job;
+  if ((await status(key)).state !== 'ready') {
+    const main = await ensure(video, filename, log, {}, { prefetch: false });
+    if (!main.ok) return { ok: false };
+  }
+  await slot();
+  try {
+    const build = builds.get(key);
+    let meta = {};
+    try {
+      meta = JSON.parse(await readFile(metaPath(key), 'utf8'));
+    } catch {}
+    if (meta.mode === 'translated') return await noNext(key, false);
+    let { zh, zhHash } = meta;
+    const quiet = { translate: false };
+    if (!zh) {
+      // Saved before the file used was recorded. Searched again from the
+      // download cache only: if that gives the very same subtitle, its file
+      // is the one; otherwise it is not known and nothing is offered.
+      const again = await runPipeline(video, filename, log, {}, { ...quiet, cacheOnly: true });
+      if (!again?.srt || again.srt !== (await readFile(srtPath(key), 'utf8'))) {
+        log(`${labelOf(video, filename)} no other subtitle: which file the saved one used is not known`);
+        return await noNext(key, Boolean(again?.trouble?.length));
+      }
+      ({ id: zh, hash: zhHash } = again.chosen);
+    }
+    log(`${labelOf(video, filename)} viewer asked for another subtitle than ${zh}`);
+    const seen = {};
+    const result = await runPipeline(video, filename, log, {}, { ...quiet, exclude: [zh, zhHash].filter(Boolean) }, seen);
+    if (!result?.srt || result.mode === 'would-translate') return await noNext(key, Boolean(result?.trouble?.length));
+    // Made for a result that has been replaced: not kept.
+    if (builds.get(key) !== build) return { ok: false, again: true };
+    await writeAtomic(nextPath(key), result.srt);
+    if (builds.get(key) !== build) {
+      await rm(nextPath(key), { force: true });
+      return { ok: false, again: true };
+    }
+    await recordJob(video, filename, { result, seen, another: zh });
+    return { ok: true, file: nextPath(key) };
+  } catch (e) {
+    log(`${labelOf(video, filename)} no other subtitle: ${e.message}`);
+    return await noNext(key, e.code !== 'NO_SUBTITLES' || Boolean(e.transient));
+  } finally {
+    release();
+  }
 }
 
 // Why a rebuild's result must not replace the saved subtitle, or null.

@@ -405,8 +405,12 @@ async function searchNext(key, video, filename, log, resumed) {
       // Saved before the file used was recorded. Searched again from the
       // download cache only: if that gives the very same subtitle, its file
       // is the one; otherwise it is not known and nothing is offered.
-      const again = await runPipeline(video, filename, log, {}, { ...quiet, cacheOnly: true });
-      if (!again?.srt || again.srt !== (await readFile(srtPath(key), 'utf8'))) {
+      const old = await readFile(srtPath(key), 'utf8');
+      const replay = (extra) => runPipeline(video, filename, log, {}, { ...quiet, cacheOnly: true, ...extra });
+      let again = await replay({});
+      // Results that old were also made without sound tags.
+      if (again?.srt !== old && config.soundTags) again = await replay({ soundTags: false });
+      if (!again?.srt || again.srt !== old) {
         log(`${labelOf(video, filename)} no other subtitle: which file the saved one used is not known`);
         return await noNext(key, Boolean(again?.trouble?.length));
       }

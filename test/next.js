@@ -275,6 +275,87 @@ await test('"try next" without a main result never translates, and a later norma
   config.translate.deeplKey = '';
 });
 
+await test('the rejected file does not use up a place under the download limit', async () => {
+  const limit = config.maxOpenSubtitlesDownloads;
+  config.maxOpenSubtitlesDownloads = 1;
+  m.titles.set(16, ['A', 'B']);
+  await jobs.ensure(video(16), null, quiet);
+  assert.equal(m.downloads.includes('16 B'), false);
+  assert.equal((await jobs.ensureNext(video(16), null, quiet)).ok, true);
+  assert.match(read(file(16, 'next.srt')), /乙/);
+  // the same text under another id is still left out
+  config.maxOpenSubtitlesDownloads = 2;
+  m.titles.set(17, ['A', 'A2', 'B']);
+  config.maxOpenSubtitlesDownloads = 1;
+  await jobs.ensure(video(17), null, quiet);
+  config.maxOpenSubtitlesDownloads = 2;
+  assert.equal((await jobs.ensureNext(video(17), null, quiet)).ok, true);
+  assert.match(read(file(17, 'next.srt')), /乙/);
+  assert.doesNotMatch(read(file(17, 'next.srt')), /甲/);
+  config.maxOpenSubtitlesDownloads = limit;
+});
+
+await test('a pack: only the used file is left out, and the pack takes no limited place', async () => {
+  const { default: AdmZip } = await import('adm-zip');
+  const { toSrt } = await import('../src/subtitle.js');
+  const { run } = await import('../src/pipeline.js');
+  const srt = (mark) => Buffer.from(toSrt(Array.from({ length: 300 }, (_, i) => {
+    const start = 5000 + i * 4000 + ((i * 7919) % 1900);
+    return { start, end: start + 1500, text: `${mark}你好，我们走吧。\nHello, let us go.` };
+  })));
+  const zip = (entries) => {
+    const z = new AdmZip();
+    for (const [name, mark] of entries) z.addFile(name, srt(mark));
+    return z.toBuffer();
+  };
+  const zips = {
+    pack: zip([['Show.S01E01.a.srt', '甲'], ['Show.S01E01.b.srt', '乙'], ['Show.S01E02.srt', '丁']]),
+    single: zip([['Show.S01E01.srt', '丙']]),
+  };
+  const before = globalThis.fetch;
+  const limit = config.maxSubdlDownloads;
+  config.subdl.apiKey = 'test';
+  config.maxSubdlDownloads = 1;
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(url);
+    if (u.host === 'api.subdl.com') {
+      const subtitles = u.searchParams.get('languages') === 'EN' ? [] : ['pack', 'single'].map((n) => ({ release_name: `Show.${n}`, language: 'ZH', season: 1, full_season: true, url: `/subtitle/${n}.zip` }));
+      return new Response(JSON.stringify({ status: true, subtitles }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (u.host === 'dl.subdl.com') return new Response(zips[u.pathname.includes('pack') ? 'pack' : 'single']);
+    return before(url, opts);
+  };
+  try {
+    const episode = { imdbId: imdb(18), season: 1, episode: 1, log: quiet };
+    const ids = async (exclude) => (await run({ ...episode, exclude })).candidates.map((c) => c.id).sort();
+    assert.deepEqual(await ids([]), ['subdl:pack#Show.S01E01.a.srt', 'subdl:pack#Show.S01E01.b.srt'], 'one place: the pack alone');
+    assert.deepEqual(await ids(['subdl:pack#Show.S01E01.a.srt']), ['subdl:pack#Show.S01E01.b.srt', 'subdl:single']);
+  } finally {
+    globalThis.fetch = before;
+    config.subdl.apiKey = '';
+    config.maxSubdlDownloads = limit;
+  }
+});
+
+await test('an older result made without sound tags is still recognised, from the cache alone', async () => {
+  m.tagged = true;
+  m.titles.set(19, ['Z', 'Y', 'EN']);
+  config.soundTags = false;
+  await jobs.ensure(video(19), null, quiet);
+  config.soundTags = true;
+  const meta = JSON.parse(read(file(19, 'meta.json')));
+  assert.equal(meta.mode, 'merged');
+  assert.doesNotMatch(read(file(19, 'srt')), /door slams/);
+  const used = read(file(19, 'srt')).includes('丁') ? '戊' : '丁';
+  writeFileSync(file(19, 'meta.json'), JSON.stringify({ at: Date.now(), mode: 'merged' }));
+  const downloads = m.downloads.length;
+  assert.equal((await jobs.ensureNext(video(19), null, quiet)).ok, true);
+  assert.ok(read(file(19, 'next.srt')).includes(used));
+  assert.match(read(file(19, 'next.srt')), /door slams/);
+  assert.equal(m.downloads.length, downloads);
+  m.tagged = false;
+});
+
 srv.close();
 m.restore();
 console.log(`\n${passed} passed`);

@@ -11,22 +11,25 @@ const time = (i) => {
   const start = 5000 + i * 4000 + ((i * 7919) % 1900);
   return { start, end: start + 1500 };
 };
-const marks = { A: '甲', B: '乙', C: '丙' };
+const marks = { A: '甲', B: '乙', C: '丙', Y: '戊', Z: '丁' };
 const bilingual = (letter) => toSrt(Array.from({ length: 300 }, (_, i) => ({ ...time(i), text: `${marks[letter]}${zh[i % 3]}\n${en[i % 3]}` })));
+// Y and Z have no English lines, so they are merged with the English file.
+const chinese = (letter) => toSrt(Array.from({ length: 300 }, (_, i) => ({ ...time(i), text: `${marks[letter]}${zh[i % 3]}` })));
 const english = toSrt(Array.from({ length: 300 }, (_, i) => ({ ...time(i), text: en[i % 3] })));
+const englishTagged = toSrt(Array.from({ length: 300 }, (_, i) => ({ ...time(i), text: `[door slams] ${en[i % 3]}` })));
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
 
 export function mockSubs() {
   const realFetch = globalThis.fetch;
   // `titles`: imdb number -> Chinese file names, best first ('EN' adds English).
   // `hold`: a file name or imdb number -> a promise its download waits for.
-  const m = { titles: new Map(), hold: new Map(), searches: [], downloads: [], translatorCalls: [], failing: false, ai: new Set(), translate: false };
+  const m = { titles: new Map(), hold: new Map(), searches: [], downloads: [], translatorCalls: [], failing: false, ai: new Set(), translate: false, tagged: false };
   // Ids come from title and name, so they are the same after a restart (the
   // download cache goes by them).
   const files = new Map(); // file id -> { body, title, name }
   const fileId = (title, name) => {
-    const id = title * 1000 + ['A', 'A2', 'B', 'C', 'EN'].indexOf(name) + 1;
-    files.set(id, { title, name, body: name === 'EN' ? english : bilingual(name[0]) });
+    const id = title * 1000 + ['A', 'A2', 'B', 'C', 'EN', 'Y', 'Z'].indexOf(name) + 1;
+    files.set(id, { title, name, body: name === 'EN' ? (m.tagged ? englishTagged : english) : 'YZ'.includes(name) ? chinese(name) : bilingual(name[0]) });
     return id;
   };
   config.opensubtitles.apiKey = 'test';

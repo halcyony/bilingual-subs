@@ -413,7 +413,7 @@ function noSubtitles(trouble, why = '') {
 // (an AI Chinese file from a site is still discarded for them). The result is
 // rebuilt like a degraded one, so a human Chinese subtitle replaces it once
 // one is uploaded; the translation itself is cached.
-async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate }) {
+async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags }) {
   if (!translationConfigured()) return null;
   const reference = pickEnglishReference(english.filter((c) => c.byId));
   if (!reference) return null;
@@ -435,7 +435,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     return null;
   }
   const zh = reference.cues.map((c, i) => ({ start: c.start, end: c.end, text: t.lines[i] })).filter((c) => c.text);
-  const out = mergeBilingual(zh, reference.cues, { soundTags: config.soundTags });
+  const out = mergeBilingual(zh, reference.cues, { soundTags });
   // Say once, at the start, that the Chinese is machine-made.
   const note = '【机器翻译】';
   if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
@@ -471,8 +471,10 @@ function describeTiming(a) {
 // `cacheOnly: true` never downloads (files not in the download cache fail as
 // "not cached"). Both are for bin/compare-titles.js.
 // `exclude`: ids or content hashes of files to leave out, with every file of
-// the same content ("wrong subtitle? try next", jobs.js).
-export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [] }) {
+// the same content ("wrong subtitle? try next", jobs.js). A result whose id is
+// listed is not downloaded, so the next one takes its place.
+// `soundTags` overrides config.soundTags for the merged output.
+export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const trouble = [];
@@ -510,7 +512,16 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   log('\n== Download');
   const ctx = { release, video, log, trouble, cacheOnly, absolute };
   const fetchAll = async (list) => (await Promise.all(list.map((s) => downloadAndAnalyse(s, ctx)))).flat();
-  const { picked: human, deferred } = selectForDownload(results.filter((r) => !r.ai));
+  // An excluded file is left out before the download limits apply. A pack or
+  // archive holding one has other files too: it is still fetched (it is in the
+  // download cache), without taking one of the limited places.
+  const wanted = results.filter((r) => !exclude.includes(r.id));
+  const select = (list) => {
+    const partly = list.filter((r) => exclude.some((x) => x.startsWith(`${r.id}#`)));
+    const { picked, deferred } = selectForDownload(list.filter((r) => !partly.includes(r)));
+    return { picked: [...partly, ...picked], deferred };
+  };
+  const { picked: human, deferred } = select(wanted.filter((r) => !r.ai));
   log(`  downloading ${human.length} human-made of ${results.length}`);
   let analysed = await fetchAll(human);
   if (deferred.length && !analysed.some((c) => c.lang === 'en')) {
@@ -524,9 +535,9 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     return analysed.some((c) => !out.has(c.hash) && !c.contentMarker && (side === 'zh' ? c.lang === 'zh' || c.lang === 'bilingual' : c.lang === 'en'));
   };
   const needSides = ['zh', 'en'].filter((side) => !hasHuman(side) && aiAllowed(side, orig));
-  const aiPool = results.filter((r) => r.ai && (needSides.includes(r.side) || (r.side === 'bilingual' && needSides.includes('zh'))));
+  const aiPool = wanted.filter((r) => r.ai && (needSides.includes(r.side) || (r.side === 'bilingual' && needSides.includes('zh'))));
   if (aiPool.length) {
-    const ai = selectForDownload(aiPool);
+    const ai = select(aiPool);
     const aiPicked = [...ai.picked, ...ai.deferred];
     log(`  no human ${needSides.join('/')} subtitle — falling back to ${aiPicked.length} AI/MT one(s)`);
     analysed = analysed.concat(await fetchAll(aiPicked));
@@ -588,7 +599,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     log(`  English was only found by name search (${english.length} file(s)): not used as the timing reference`);
     english = [];
   }
-  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate })) || Promise.reject(noSubtitles(trouble));
+  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags })) || Promise.reject(noSubtitles(trouble));
   if (!chinese.length) return lastResort();
 
   const reference = pickEnglishReference(english);
@@ -675,7 +686,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     out = normaliseBilingual(cues);
   } else if (refCues) {
     mode = 'merged';
-    out = mergeBilingual(best.alignment?.cues || best.cues, refCues, { soundTags: config.soundTags });
+    out = mergeBilingual(best.alignment?.cues || best.cues, refCues, { soundTags });
   } else {
     mode = 'chinese-only';
     out = best.cues;

@@ -107,10 +107,10 @@ export const neverTranslate = new Set();
 // `file`: { videoHash, videoSize } of the video, when the player sent them.
 // `extra`: more run() options (a prefetch passes translate: false).
 // `seen` collects what the weekly report needs from the log (see report.js).
-const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {}) => {
+const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {}, never = false) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
-  const noTranslate = neverTranslate.has(video.imdbId);
+  const noTranslate = never || neverTranslate.has(video.imdbId);
   try {
     const result = await run({
       ...video,
@@ -197,9 +197,63 @@ export async function status(key) {
   return { state: 'none' };
 }
 
+// Real searches under way, noted in logs/searching.json so a restart does not
+// lose them (see resumeSearches).
+const searching = new Map(); // key -> note
+const notesFile = () => path.join(config.logsDir, 'searching.json');
+// Reads and writes of the file happen one after another.
+let notesQueue = Promise.resolve();
+const writeNotes = () => {
+  notesQueue = notesQueue
+    .then(async () => {
+      await mkdir(config.logsDir, { recursive: true });
+      await writeAtomic(notesFile(), JSON.stringify([...searching.values()]));
+    })
+    .catch(() => {});
+  return notesQueue;
+};
+
+const RESUME_MAX_AGE_MS = 30 * 60 * 1000;
+const RESUME_MAX = 5;
+
+// Called once on start, before any request: the searches the last run did not
+// finish are started again. Each only once, so a crash cannot loop.
+export function resumeSearches(log = console.log) {
+  const jobs = [];
+  notesQueue = notesQueue.then(async () => {
+    let notes;
+    try {
+      notes = JSON.parse(await readFile(notesFile(), 'utf8'));
+    } catch {
+      notes = []; // no file, or a broken one
+    }
+    if (!Array.isArray(notes)) notes = [];
+    const left = notes
+      .filter((n) => /^tt\d+$/.test(n?.video?.imdbId) && !n.resumed && Date.now() - n.at < RESUME_MAX_AGE_MS)
+      .sort((a, b) => b.at - a.at)
+      .slice(0, RESUME_MAX);
+    for (const n of left) {
+      const key = jobKey(n.video, n.filename);
+      if (inFlight.has(key)) continue;
+      searching.set(key, { ...n, resumed: true });
+      jobs.push({ ...n, key });
+    }
+  }).catch(() => {});
+  // Rewritten with only those being resumed, marked as such, before they start.
+  return writeNotes().then(() => {
+    for (const n of jobs) {
+      log(`${labelOf(n.video, n.filename)} resuming the search the last run did not finish`);
+      ensure(n.video, n.filename, log, { videoHash: n.videoHash, videoSize: n.videoSize }, { resumed: true, noTranslate: n.noTranslate })
+        .catch((e) => log(`${labelOf(n.video, n.filename)} resume failed: ${e.message}`));
+    }
+    return jobs.length;
+  });
+}
+
 // Start (or join) the pipeline for this movie/episode + release. Resolves when done.
-// `prefetch: false` does not go on to the next episode.
-export function ensure(video, filename, log = console.log, file = {}, { prefetch: goOn = true } = {}) {
+// `prefetch: false` does not go on to the next episode; `resumed` and
+// `noTranslate` are for resumeSearches.
+export function ensure(video, filename, log = console.log, file = {}, { prefetch: goOn = true, resumed = false, noTranslate = false } = {}) {
   const key = jobKey(video, filename);
   if (inFlight.has(key)) return inFlight.get(key);
   const job = (async () => {
@@ -210,6 +264,16 @@ export function ensure(video, filename, log = console.log, file = {}, { prefetch
       return { ok: true, file: s.file, altFile: s.altFile };
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
+    searching.set(key, {
+      video,
+      filename: filename || null,
+      videoHash: file.videoHash || null,
+      videoSize: file.videoSize || null,
+      at: Date.now(),
+      resumed,
+      noTranslate: noTranslate || neverTranslate.has(video.imdbId),
+    });
+    writeNotes();
     // A prefetch of this very episode is running: its result may be enough.
     if (prefetch?.key === key) {
       await prefetch.job;
@@ -219,7 +283,7 @@ export function ensure(video, filename, log = console.log, file = {}, { prefetch
     await slot();
     const seen = {};
     try {
-      const result = await runPipeline(video, filename, log, file, {}, seen);
+      const result = await runPipeline(video, filename, log, file, {}, seen, noTranslate);
       const saved = await save(key, result, video, filename);
       await recordJob(video, filename, { result, seen });
       if (goOn) prefetchNext(video, filename, log);
@@ -235,7 +299,10 @@ export function ensure(video, filename, log = console.log, file = {}, { prefetch
     } finally {
       release();
     }
-  })().finally(() => inFlight.delete(key));
+  })().finally(async () => {
+    if (searching.delete(key)) await writeNotes();
+    inFlight.delete(key);
+  });
   inFlight.set(key, job);
   return job;
 }
@@ -323,6 +390,16 @@ async function searchNext(key, video, filename, log) {
   } finally {
     release();
   }
+}
+
+// Resolves when no search a viewer asked for is running (bin/server.js waits
+// for this before it stops). null when none is.
+export function searchesSettled() {
+  if (!inFlight.size && !nextInFlight.size) return null;
+  return (async () => {
+    while (inFlight.size || nextInFlight.size) await Promise.allSettled([...inFlight.values(), ...nextInFlight.values()]);
+    await notesQueue;
+  })();
 }
 
 // Why a rebuild's result must not replace the saved subtitle, or null.

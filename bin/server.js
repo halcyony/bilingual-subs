@@ -8,7 +8,7 @@ import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
-import { ensure, ensureNext, isTranslating, jobKey, otherResult } from '../src/jobs.js';
+import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchesSettled } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { parseVideoId, videoLabel } from '../src/episode.js';
 import { toAss } from '../src/ass.js';
@@ -190,14 +190,31 @@ function start() {
     preloadAnimeList(log);
     startHousekeeping(log);
     if (config.selfCheck) runSelfCheck({ log }).catch((e) => log(`self-check stopped: ${e.message}`));
+    // After the self-check has marked its title as never translated.
+    resumeSearches(log).catch((e) => log(`resume failed: ${e.message}`));
   });
 
   // As PID 1 in a container Node ignores SIGTERM unless it is handled, which
   // makes `docker stop` wait out its 10 s grace period.
+  // Searches under way get up to 8 of those 10 s; what is left unfinished is
+  // started again by the next run.
+  let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
-      server.close(() => process.exit(0));
-      setTimeout(() => process.exit(0), 3000).unref();
+      if (stopping) return;
+      stopping = true;
+      const exit = () => process.exit(0);
+      const closed = new Promise((r) => server.close(r));
+      const searches = searchesSettled();
+      if (!searches) {
+        closed.then(exit);
+        setTimeout(exit, 3000).unref();
+        return;
+      }
+      log(`${signal}: waiting for the running searches`);
+      setTimeout(exit, 8000);
+      // A moment for the answers that were waiting on them.
+      searches.then(() => Promise.race([closed, timeout(500)])).then(exit);
     });
   }
 }

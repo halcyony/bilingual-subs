@@ -996,5 +996,100 @@ await test('self-check: its title is never machine-translated, other titles stil
   }
 });
 
+// ---- Temporary subtitle from another copy (v0.10) ----
+const fs = await import('node:fs');
+const metaFileOf = (id, filename) => path.join(process.env.RESULTS_DIR, `${jobKey(parseVideoId(id), filename)}.meta.json`);
+const srtFileOf = (id, filename) => metaFileOf(id, filename).replace(/meta\.json$/, 'srt');
+const saveCopy = (id, filename, text, { at = Date.now(), meta = {} } = {}) => {
+  fs.writeFileSync(srtFileOf(id, filename), `1\n00:00:01,000 --> 00:00:02,000\n${text}\n\n2\n00:11:00,000 --> 00:11:02,000\nlast ${text}\n`);
+  fs.writeFileSync(metaFileOf(id, filename), JSON.stringify({ at, degraded: false, video: id, filename, ...meta }));
+};
+
+await test('a saved result records its video and file name, and a rebuild keeps other meta fields', async () => {
+  const m = await prefetchMock();
+  const { config } = await import('../src/config.js');
+  config.prefetchNextEpisode = false;
+  try {
+    const video = ep('tt0900050', 1, 1);
+    await jobsApi.ensure(video, 'Mock.Show.S01E01.mkv', quietLog);
+    const file = metaFileOf('tt0900050:1:1', 'Mock.Show.S01E01.mkv');
+    const meta = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(meta.video, 'tt0900050:1:1');
+    assert.equal(meta.filename, 'Mock.Show.S01E01.mkv');
+    // a rebuild that keeps the saved one, and one that replaces it
+    for (const change of [{ mode: 'merged' }, { mode: 'chinese-only' }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...meta, ...change, extra: 'kept', at: 0 }));
+      await jobsApi.refreshIfStale(video, 'Mock.Show.S01E01.mkv', quietLog);
+      const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.ok(after.at > 0, 'rewritten');
+      assert.deepEqual([after.extra, after.video, after.filename], ['kept', meta.video, meta.filename]);
+    }
+  } finally {
+    m.restore();
+  }
+});
+
+await test('otherResult: same video, another file name; closest release first, then newest', async () => {
+  const id = 'tt0900060';
+  const video = parseVideoId(id);
+  const mine = 'Film.2001.1080p.BluRay-GRP.mkv';
+  assert.equal(await jobsApi.otherResult(video, mine), null);
+  saveCopy(id, mine, 'own');
+  saveCopy('tt0900061', 'Film.2001.720p.BluRay-GRP.mkv', 'another title');
+  assert.equal(await jobsApi.otherResult(video, mine), null, 'its own result and other titles do not count');
+  saveCopy(id, 'Film.2001.HDTV-OLD.mkv', 'old', { at: 1000 });
+  saveCopy(id, 'Film.2001.HDTV-NEW.mkv', 'new', { at: 2000 });
+  assert.match((await jobsApi.otherResult(video, mine)).srt, /new/);
+  saveCopy(id, 'Film.2001.720p.BluRay-GRP.mkv', 'close', { at: 1 });
+  assert.equal((await jobsApi.otherResult(video, mine)).filename, 'Film.2001.720p.BluRay-GRP.mkv');
+  // unreadable meta or subtitle, and an older meta, are skipped
+  fs.rmSync(srtFileOf(id, 'Film.2001.720p.BluRay-GRP.mkv'));
+  fs.writeFileSync(metaFileOf(id, 'broken.mkv'), '{');
+  saveCopy(id, 'Film.2001.1080p.BluRay-OTHER.mkv', 'older meta', { meta: { video: undefined } });
+  assert.match((await jobsApi.otherResult(video, mine)).srt, /new/);
+});
+
+await test('while the search runs, the link serves another copy with notes; not found stays not found', async () => {
+  const { config } = await import('../src/config.js');
+  config.subWaitMs = 200;
+  const lines = [];
+  const { app } = await import('../bin/server.js');
+  const realFetch = globalThis.fetch;
+  config.opensubtitles.apiKey = 'test';
+  // tt0900072's search finishes at once with nothing; every other one hangs.
+  const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+  let nothing = false;
+  globalThis.fetch = (url, opts) => {
+    if (new URL(url).hostname === '127.0.0.1') return realFetch(url, opts);
+    if (!nothing) return new Promise(() => {});
+    return Promise.resolve(json(new URL(url).host === 'v3-cinemeta.strem.io' ? { meta: { name: 'No Film', releaseInfo: '1999' } } : { data: [] }));
+  };
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const link = (id, name, sub) => fetch(`http://127.0.0.1:${srv.address().port}/sub/${id}/${Buffer.from(name).toString('base64url')}/${sub}`);
+  try {
+    // first, while a job slot is still free
+    nothing = true;
+    saveCopy('tt0900072', 'Film.A.mkv', 'copy');
+    assert.match(await (await link('tt0900072', 'Film.B.mkv', SUB_FILE_NAME)).text(), /No Chinese subtitles/);
+    nothing = false;
+    saveCopy('tt0900070', 'Film.A.mkv', 'copy');
+    for (const sub of [SUB_FILE_NAME, ALT_FILE_NAME]) {
+      const res = await link('tt0900070', 'Film.B.mkv', sub);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const blocks = (await res.text()).trim().split('\n\n').map((b) => b.split('\n'));
+      assert.deepEqual(blocks.map((b) => b[0]), ['1', '2', '3', '4', '5'], 'numbered');
+      assert.deepEqual(blocks.map((b) => b[1].slice(0, 8)), ['00:00:00', '00:00:01', '00:05:00', '00:10:00', '00:11:00'], 'sorted');
+      assert.equal(blocks[0][1], '00:00:00,000 --> 00:00:06,000');
+      assert.deepEqual(blocks[0].slice(2), ['临时字幕，时间可能不准，请稍后重新选择', 'Temporary subtitles from another copy, timing may be off. Select them again in a minute.']);
+      assert.equal(blocks[1][2], 'copy');
+    }
+    assert.match(await (await link('tt0900071', 'Film.B.mkv', SUB_FILE_NAME)).text(), /being prepared/, 'no other copy');
+  } finally {
+    srv.close();
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
+});
+
 console.log(`\n${passed} passed`);
 process.exit(0);

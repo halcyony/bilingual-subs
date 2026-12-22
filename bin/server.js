@@ -8,7 +8,8 @@ import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
-import { ensure, isTranslating, jobKey } from '../src/jobs.js';
+import { ensure, isTranslating, jobKey, otherResult } from '../src/jobs.js';
+import { parse, toSrt } from '../src/subtitle.js';
 import { parseVideoId, videoLabel } from '../src/episode.js';
 import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
@@ -73,7 +74,28 @@ const NOT_FOUND = placeholder('未找到中文字幕', 'No Chinese subtitles wer
 
 const timeout = (ms) => new Promise((r) => setTimeout(() => r(null), ms));
 
-// The finished SRT, or a placeholder if the search hasn't finished within a
+// While this file's search runs, a result saved for another copy of the same
+// title is shown, with a note every 5 minutes saying so.
+const NOTE = '临时字幕，时间可能不准，请稍后重新选择\nTemporary subtitles from another copy, timing may be off. Select them again in a minute.';
+const NOTE_EVERY_MS = 5 * 60 * 1000;
+const NOTE_MS = 6000;
+
+// That subtitle, or null for the placeholder (none saved, or anything wrong).
+async function temporary(video, filename) {
+  try {
+    const other = await otherResult(video, filename);
+    const cues = other ? parse(other.srt) : [];
+    if (!cues.length) return null;
+    const notes = [];
+    for (let t = 0; t <= cues.at(-1).start; t += NOTE_EVERY_MS) notes.push({ start: t, end: t + NOTE_MS, text: NOTE });
+    return toSrt([...notes, ...cues].sort((a, b) => a.start - b.start));
+  } catch (e) {
+    log(`  temporary subtitle failed: ${e.message}`);
+    return null;
+  }
+}
+
+// The finished SRT, or a temporary one or a placeholder if the search hasn't finished within a
 // few seconds. Reselecting later fetches this same link and gets the real file.
 // Current links end in /<file>/Chinese-English.zh.srt; the older /<file>.srt
 // form is still served, since Nuvio remembers subtitle links per title.
@@ -93,6 +115,12 @@ const serveSub = async (req, res) => {
   // A finished file may be kept for an hour; it can still be rebuilt later.
   if (result?.ok) return res.set('Cache-Control', 'max-age=3600').send(await readFile(wantsAlt && result.altFile ? result.altFile : result.file));
   res.set('Cache-Control', 'no-store');
+  // Not for "not found": only while the search is still running.
+  const other = result ? null : await temporary(video, filename);
+  if (other) {
+    log(`  temporary subtitle for ${imdbId} from another copy: search still running`);
+    return res.send(other);
+  }
   if (!result) log(`  placeholder for ${imdbId}: search still running`);
   res.send(result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
 };

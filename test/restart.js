@@ -117,6 +117,7 @@ try {
     assert.deepEqual([note.video.imdbId, note.filename, note.videoHash, note.videoSize, note.resumed], [imdb(2), 'Film.mkv', '8e245d9679d31e12', 99, false]);
     s = await start();
     await until(() => saved(2, 'Film.mkv') && notes()?.length === 0, 'the resumed search');
+    await until(() => resumedLines(s).length >= 1, 'the resume lines'); // the log arrives after the file
     assert.equal(resumedLines(s).length, 1);
     assert.ok(s.out.includes('Video hash: 8e245d9679d31e12 (99 bytes)'), 'hash and size kept');
     await s.stop();
@@ -140,6 +141,7 @@ try {
     writeFileSync(notesFile, JSON.stringify([note(4, 31 * 60 * 1000), ...[5, 6, 7, 8, 9, 10, 11].map((n) => note(n, n * 1000)), { at: Date.now() }]));
     let s = await start();
     await until(() => notes()?.length === 0, 'the resumed searches');
+    await until(() => resumedLines(s).length >= 5, 'the resume lines'); // the log arrives after the file
     assert.equal(resumedLines(s).length, 5);
     assert.deepEqual([4, 5, 6, 7, 8, 9, 10, 11].map((n) => saved(n)), [false, true, true, true, true, true, false, false]);
     await s.stop();
@@ -170,6 +172,7 @@ try {
     await s.stop('SIGKILL');
     s = await start(60000);
     await until(() => notes()?.length === 2 && notes().every((n) => n.resumed), 'both resumed');
+    await until(() => resumedLines(s).length >= 2, 'the resume lines'); // the log arrives after the file
     assert.equal(resumedLines(s).length, 2);
     await s.stop('SIGKILL');
     s = await start();

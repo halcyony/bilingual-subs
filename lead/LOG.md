@@ -132,3 +132,4 @@ Process notes for the next lead
 - 2026-12-22 | Codex lead | 26a5fe1: SRT duration regression red exit 1, selftest green exit 0. Mock quality report and ffsubsync test also exit 0.
 - 2026-12-22 | Codex lead | Next checkpoint: trusted cut metadata and lawful playback controls before hard edition rejection or display-policy changes. Keep PR #1 and main fixed.
 - 2026-12-22 | Codex lead | PR #1 review at ad6540d: require 25% more overlap for a distant residual match. Gap regression exited 1 before the fix and 0 after; +52 s and -30 s offsets are accepted, and gradual drift and cut-step remain unfixed.
+- 2026-12-22 · weekly Nuvio check · d800aa16 to 333093ab (1.1.0-beta.10) · 4 relevant changes (user agent now NuvioMobile/, not matched by our regex)

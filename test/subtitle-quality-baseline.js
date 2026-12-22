@@ -20,6 +20,25 @@ const otherEdition = releaseMatch(release, ['Example.2020.Theatrical.1080p.BluRa
 assert.ok(otherEdition.why.includes('edition mismatch'));
 assert.ok(sameEdition.score > otherEdition.score);
 
+const wrongPack = [{ name: 'Example.S01E04.srt' }, { name: 'Example.S01E05.srt' }];
+const allWrong = pickEpisodeFiles(wrongPack, 1, 6);
+assert.deepEqual(allWrong, []);
+// Whether the unnumbered file should survive here is not settled: recorded only.
+const mixedPack = [{ name: 'Example.srt' }, { name: 'Example.S01E05.srt' }];
+const mixed = pickEpisodeFiles(mixedPack, 1, 6);
+assert.ok(!mixed.includes(mixedPack[1]));
+
+const untagged = 'Example.2020.1080p.BluRay-GROUP';
+const missingEdition = {
+  videoOnlyUntagged: releaseMatch(untagged, [release]),
+  subtitleOnlyUntagged: releaseMatch(release, [untagged]),
+  bothUntagged: releaseMatch(untagged, [untagged]),
+};
+for (const [id, { why }] of Object.entries(missingEdition)) {
+  assert.ok(!why.some((reason) => reason.startsWith('edition=')), id);
+}
+assert.ok(!missingEdition.bothUntagged.why.includes('edition mismatch'));
+
 let nextStart = 5000;
 const reference = Array.from({ length: 180 }, (_, i) => {
   const duration = 1200 + (i * 7919 % 2500);
@@ -64,6 +83,44 @@ for (const shift of [52000, -30000]) {
   timing.push({ id, method: result.method, kind: result.timing.kind, fixed: result.timing.fixed, correctionMs: result.medianShiftMs });
 }
 
+// Correct for one large offset, but the last 30 cues are displaced again.
+const displacedEnding = [];
+for (const [id, stretch] of [['displaced-ending', 1], ['displaced-ending-longer-cues', 1.25]]) {
+  const input = reference.map(({ start, end, text }, i) => {
+    const shift = i < 150 ? 52000 : 152000;
+    const duration = Math.round((end - start) * (i < 150 ? 1 : stretch));
+    return cue(start + shift, start + shift + duration, text);
+  });
+  const result = await align(reference, input, { useAlass: false });
+  const before = summarizeCueStarts(reference, input).windows.map((window) => window.medianStartDeltaMs);
+  const after = summarizeCueStarts(reference, result.cues).windows.map((window) => window.medianStartDeltaMs);
+  displacedEnding.push({ id, method: result.method, kind: result.timing.kind, fixed: result.timing.fixed, beforeMs: before, afterMs: after, chunkShiftsMs: result.timing.chunkShiftsMs });
+  assert.equal(result.timing.fixed, false, id);
+  // fixed stays false even with only the local search, so also require the
+  // constructed -100 s residual, which only the wide check can find.
+  assert.ok(Math.abs(result.timing.chunkShiftsMs.at(-1) + 100000) <= 150, id);
+}
+
+// An English-only interjection beside matched pairs, then one known missing
+// translation. Only the interjection is labelled as intentional.
+const interjection = 'Hmm.';
+const controlEnglish = [
+  cue(0, 1500, 'First matched line.'), cue(1600, 2400, interjection),
+  cue(2500, 4000, 'Second matched line.'), cue(5000, 6500, 'Untranslated line.'),
+];
+const controlChinese = [cue(0, 1500, '\u4f60\u597d'), cue(2500, 4000, '\u7b49\u7b49')];
+const controlOutput = mergeBilingual(controlChinese, controlEnglish);
+assert.deepEqual(controlOutput, [
+  cue(0, 1500, '\u4f60\u597d\nFirst matched line.'), cue(1600, 2400, interjection),
+  cue(2500, 4000, '\u7b49\u7b49\nSecond matched line.'), cue(5000, 6500, 'Untranslated line.'),
+]);
+const englishOnly = controlOutput.filter(({ text }) => !/\p{Script=Han}/u.test(text));
+const missingChinese = {
+  intentionalEnglishOnly: englishOnly.filter(({ text }) => text === interjection).length,
+  unexpectedMissingChinese: englishOnly.filter(({ text }) => text !== interjection).length,
+};
+assert.deepEqual(missingChinese, { intentionalEnglishOnly: 1, unexpectedMissingChinese: 1 });
+
 const english = [
   cue(0, 1500, 'Hello.'), cue(3000, 4500, 'Oh.'),
   cue(6000, 7500, 'The next clue is missing.'),
@@ -85,6 +142,10 @@ const counts = (cues) => ({
 console.log(JSON.stringify({
   episodePack: { selected: selected.length, rejectedKnownMismatch: pack.length - selected.length, unknownKept },
   editionMismatch: { control: sameEdition.score, conflict: otherEdition.score, reasons: otherEdition.why },
+  episodePackNegatives: { allWrong: allWrong.map(({ name }) => name), unnumberedPlusWrong: mixed.map(({ name }) => name) },
+  missingEdition: Object.fromEntries(Object.entries(missingEdition).map(([id, { score, why }]) => [id, { score, reasons: why }])),
   timing,
+  displacedEnding,
   coverageControl: { englishInput: counts(english), mergedOutput: counts(output) },
+  missingChinese,
 }, null, 2));

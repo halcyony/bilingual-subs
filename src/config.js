@@ -148,5 +148,8 @@ export const config = {
   // the next episode in the background so it is ready when it starts. Never
   // machine-translates. PREFETCH_NEXT_EPISODE=false turns it off.
   prefetchNextEpisode: !/^(false|0|off|no)$/i.test(process.env.PREFETCH_NEXT_EPISODE || ''),
+  // A third entry with the same subtitle as ASS and a larger Chinese line
+  // (src/ass.js). LARGE_CHINESE=false turns it off.
+  largeChinese: !/^(false|0|off|no)$/i.test(process.env.LARGE_CHINESE || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
 };

@@ -403,6 +403,7 @@ function noSubtitles(trouble, why = '') {
   e.code = 'NO_SUBTITLES';
   // "Nothing exists" is only certain when every search and download worked.
   e.transient = trouble.length > 0;
+  e.trouble = trouble;
   return e;
 }
 

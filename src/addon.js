@@ -35,6 +35,7 @@ const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
 // language ("Chinese" in the label; mpv also tags ".zh.srt" as Chinese).
 export const SUB_FILE_NAME = 'Chinese-English.zh.srt';
 export const ALT_FILE_NAME = 'Chinese-English.alt.zh.srt';
+export const LARGE_FILE_NAME = 'Chinese-English.large.zh.ass';
 
 function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
   const base = requestContext.getStore()?.baseUrl || `http://127.0.0.1:${config.port}`;
@@ -130,6 +131,8 @@ export function buildAddon(log = console.log) {
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
     if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (alt timing)` });
+    // Last: the same subtitle as ASS with a larger Chinese line.
+    if (config.largeChinese) entries.push({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (large Chinese)` });
     await count(ready ? 'ready' : 'pending');
     log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" label="${config.subtitleLabel}" url=${entries[0].url}`);
     // A finished list may be kept for 6 hours (players such as Nuvio's

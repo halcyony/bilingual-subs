@@ -16,6 +16,8 @@ process.env.ANSWER_WAIT_MS = '200';
 process.env.ANSWER_WAIT_MOBILE_MS = '5000';
 // Next-episode prefetch would look the series up on Cinemeta; its own checks turn it on.
 process.env.PREFETCH_NEXT_EPISODE = 'false';
+// The large-Chinese entry is on by default; its own checks turn it on.
+process.env.LARGE_CHINESE = 'false';
 // Only OpenSubtitles (mocked) searches; keys in a local .env must not leak in.
 for (const k of ['OPENSUBTITLES_API_KEY', 'SUBDL_API_KEY', 'ASSRT_TOKEN', 'DEEPL_API_KEY', 'ANTHROPIC_API_KEY', 'WYZIE_API_KEY', 'SUBSOURCE_API_KEY']) process.env[k] = '';
 mkdirSync(process.env.RESULTS_DIR, { recursive: true });
@@ -993,6 +995,232 @@ await test('self-check: its title is never machine-translated, other titles stil
   } finally {
     jobsApi.neverTranslate.delete('tt0900031');
     m.restore();
+  }
+});
+
+// ---- Temporary subtitle from another copy (v0.10) ----
+const fs = await import('node:fs');
+const metaFileOf = (id, filename) => path.join(process.env.RESULTS_DIR, `${jobKey(parseVideoId(id), filename)}.meta.json`);
+const srtFileOf = (id, filename) => metaFileOf(id, filename).replace(/meta\.json$/, 'srt');
+const saveCopy = (id, filename, text, { at = Date.now(), meta = {} } = {}) => {
+  fs.writeFileSync(srtFileOf(id, filename), `1\n00:00:01,000 --> 00:00:02,000\n${text}\n\n2\n00:11:00,000 --> 00:11:02,000\nlast ${text}\n`);
+  fs.writeFileSync(metaFileOf(id, filename), JSON.stringify({ at, degraded: false, video: id, filename, ...meta }));
+};
+
+await test('a saved result records its video and file name, and a rebuild keeps other meta fields', async () => {
+  const m = await prefetchMock();
+  const { config } = await import('../src/config.js');
+  config.prefetchNextEpisode = false;
+  try {
+    const video = ep('tt0900050', 1, 1);
+    await jobsApi.ensure(video, 'Mock.Show.S01E01.mkv', quietLog);
+    const file = metaFileOf('tt0900050:1:1', 'Mock.Show.S01E01.mkv');
+    const meta = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(meta.video, 'tt0900050:1:1');
+    assert.equal(meta.filename, 'Mock.Show.S01E01.mkv');
+    // a rebuild that keeps the saved one, and one that replaces it
+    for (const change of [{ mode: 'merged' }, { mode: 'chinese-only' }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...meta, ...change, extra: 'kept', at: 0 }));
+      await jobsApi.refreshIfStale(video, 'Mock.Show.S01E01.mkv', quietLog);
+      const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.ok(after.at > 0, 'rewritten');
+      assert.deepEqual([after.extra, after.video, after.filename], ['kept', meta.video, meta.filename]);
+    }
+  } finally {
+    m.restore();
+  }
+});
+
+await test('otherResult: same video, another file name; closest release first, then newest', async () => {
+  const id = 'tt0900060';
+  const video = parseVideoId(id);
+  const mine = 'Film.2001.1080p.BluRay-GRP.mkv';
+  assert.equal(await jobsApi.otherResult(video, mine), null);
+  saveCopy(id, mine, 'own');
+  saveCopy('tt0900061', 'Film.2001.720p.BluRay-GRP.mkv', 'another title');
+  assert.equal(await jobsApi.otherResult(video, mine), null, 'its own result and other titles do not count');
+  saveCopy(id, 'Film.2001.HDTV-OLD.mkv', 'old', { at: 1000 });
+  saveCopy(id, 'Film.2001.HDTV-NEW.mkv', 'new', { at: 2000 });
+  assert.match((await jobsApi.otherResult(video, mine)).srt, /new/);
+  saveCopy(id, 'Film.2001.720p.BluRay-GRP.mkv', 'close', { at: 1 });
+  assert.equal((await jobsApi.otherResult(video, mine)).filename, 'Film.2001.720p.BluRay-GRP.mkv');
+  // unreadable meta or subtitle, and an older meta, are skipped
+  fs.rmSync(srtFileOf(id, 'Film.2001.720p.BluRay-GRP.mkv'));
+  fs.writeFileSync(metaFileOf(id, 'broken.mkv'), '{');
+  saveCopy(id, 'Film.2001.1080p.BluRay-OTHER.mkv', 'older meta', { meta: { video: undefined } });
+  assert.match((await jobsApi.otherResult(video, mine)).srt, /new/);
+});
+
+await test('otherResult: a copy naming another episode is never used', async () => {
+  const id = 'tt0900062:9:1';
+  const video = parseVideoId(id);
+  const mine = 'Mock.Kitchen.S09E01.Freddys.Steak.House.1080p.WEB-DL-GRP.mkv';
+  saveCopy(id, 'Mock.Kitchen.S09E01.Road.to.Super.Bowl.1080p.WEB-DL-GRP.mkv', 'other episode');
+  assert.equal(await jobsApi.otherResult(video, mine), null);
+  saveCopy(id, 'Mock.Kitchen.S09E01.Freddys.Steak.House.720p.HDTV-X.mkv', 'same episode');
+  assert.match((await jobsApi.otherResult(video, mine)).srt, /same episode/);
+});
+
+await test('while the search runs, the link serves another copy with notes; not found stays not found', async () => {
+  const { config } = await import('../src/config.js');
+  config.subWaitMs = 200;
+  const lines = [];
+  const { app } = await import('../bin/server.js');
+  const realFetch = globalThis.fetch;
+  config.opensubtitles.apiKey = 'test';
+  // tt0900072's search finishes at once with nothing; every other one hangs.
+  const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+  let nothing = false;
+  globalThis.fetch = (url, opts) => {
+    if (new URL(url).hostname === '127.0.0.1') return realFetch(url, opts);
+    if (!nothing) return new Promise(() => {});
+    return Promise.resolve(json(new URL(url).host === 'v3-cinemeta.strem.io' ? { meta: { name: 'No Film', releaseInfo: '1999' } } : { data: [] }));
+  };
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const link = (id, name, sub) => fetch(`http://127.0.0.1:${srv.address().port}/sub/${id}/${Buffer.from(name).toString('base64url')}/${sub}`);
+  try {
+    // first, while a job slot is still free
+    nothing = true;
+    saveCopy('tt0900072', 'Film.A.mkv', 'copy');
+    assert.match(await (await link('tt0900072', 'Film.B.mkv', SUB_FILE_NAME)).text(), /No Chinese subtitles/);
+    nothing = false;
+    saveCopy('tt0900070', 'Film.A.mkv', 'copy');
+    for (const sub of [SUB_FILE_NAME, ALT_FILE_NAME]) {
+      const res = await link('tt0900070', 'Film.B.mkv', sub);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const blocks = (await res.text()).trim().split('\n\n').map((b) => b.split('\n'));
+      assert.deepEqual(blocks.map((b) => b[0]), ['1', '2', '3', '4', '5'], 'numbered');
+      assert.deepEqual(blocks.map((b) => b[1].slice(0, 8)), ['00:00:00', '00:00:01', '00:05:00', '00:10:00', '00:11:00'], 'sorted');
+      assert.equal(blocks[0][1], '00:00:00,000 --> 00:00:06,000');
+      assert.deepEqual(blocks[0].slice(2), ['临时字幕，时间可能不准，请稍后重新选择', 'Temporary subtitles from another copy, timing may be off. Select them again in a minute.']);
+      assert.equal(blocks[1][2], 'copy');
+    }
+    assert.match(await (await link('tt0900071', 'Film.B.mkv', SUB_FILE_NAME)).text(), /being prepared/, 'no other copy');
+  } finally {
+    srv.close();
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
+});
+
+// ---- Larger Chinese line (v0.10) ----
+await test('large Chinese: on by default, a last entry labelled so; not with the monthly-limit entry', async () => {
+  const { config } = await import('../src/config.js');
+  for (const [v, want] of [['false', false], ['off', false], [undefined, true], ['', true]]) {
+    if (v === undefined) delete process.env.LARGE_CHINESE; else process.env.LARGE_CHINESE = v;
+    const { config: c } = await import(`../src/config.js?large=${Math.random()}`);
+    assert.equal(c.largeChinese, want, `LARGE_CHINESE=${v}`);
+  }
+  process.env.LARGE_CHINESE = 'false';
+  config.largeChinese = true;
+  try {
+    save('tt0900080', null, { alt: true });
+    const res = await ask('movie', 'tt0900080');
+    assert.equal(res.subtitles.length, 3);
+    assert.deepEqual(res.subtitles[2], {
+      id: 'bilingual-large-tt0900080', url: 'https://subs.example.test/tok/sub/tt0900080/_/Chinese-English.large.zh.ass',
+      lang: 'chi-test', label: 'Chinese-English (large Chinese)',
+    });
+    save('tt0900081', null);
+    assert.deepEqual((await ask('movie', 'tt0900081')).subtitles.map((s) => s.id), ['bilingual-tt0900081', 'bilingual-large-tt0900081']);
+    assert.equal((await ask('movie', 'tt0000013')).subtitles.length, 1, 'the monthly-limit entry alone');
+  } finally {
+    config.largeChinese = false;
+  }
+});
+
+await test('large Chinese: the link returns ASS for finished, temporary and placeholder subtitles, cached like the SRT', async () => {
+  const { config } = await import('../src/config.js');
+  config.subWaitMs = 200;
+  const { app } = await import('../bin/server.js');
+  const { checkDeploy } = await import('../bin/check-deploy.js');
+  const { VERSION } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  config.opensubtitles.apiKey = 'test';
+  globalThis.fetch = (url, opts) => (new URL(url).hostname === '127.0.0.1' ? realFetch(url, opts) : new Promise(() => {}));
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const get = async (p) => {
+    const r = await fetch(`${base}/sub/${p}/Chinese-English.large.zh.ass`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'text/x-ssa; charset=utf-8');
+    const text = await r.text();
+    assert.match(text, /^\[Script Info\]/);
+    return [r.headers.get('cache-control'), text];
+  };
+  try {
+    save('tt0900082', null);
+    let [cache, text] = await get('tt0900082/_');
+    assert.equal(cache, 'max-age=3600');
+    assert.match(text, /\{\\fs48\}Hi/);
+    saveCopy('tt0900083', 'Film.A.mkv', '你好');
+    [cache, text] = await get(`tt0900083/${Buffer.from('Film.B.mkv').toString('base64url')}`);
+    assert.equal(cache, 'no-store');
+    assert.match(text, /临时字幕/);
+    assert.match(text, /\{\\fs77\}你好/);
+    [cache, text] = await get('tt0900084/_');
+    assert.equal(cache, 'no-store');
+    assert.match(text, /中英字幕准备中/);
+    // the deploy check still passes with the extra entry in the list
+    config.largeChinese = true;
+    const lines = [];
+    const failed = await checkDeploy({ base, lang: 'chi-test', version: VERSION, zhsubUrl: '', print: (l) => lines.push(l) });
+    assert.deepEqual(failed, [], lines.join('\n'));
+    assert.match(lines.join('\n'), /ok {3}list: tt1375666 200, 2 entries/);
+    assert.match(lines.join('\n'), /ok {3}file/);
+  } finally {
+    config.largeChinese = false;
+    srv.close();
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
+});
+
+await test('source failures are counted per job, without error texts, and summed in the week report', () => {
+  const video = { imdbId: 'tt0111161' };
+  const trouble = [
+    'subdl search: HTTP 500 https://x.example/?api_key=sekrit',
+    'zhsubtitle:12 download: timed out',
+    'zhsubtitle search: search timed out after 6s',
+    'opensubtitles season search: HTTP 503',
+    'translation: subdl search: no',
+    'nosuchsite search: x',
+  ];
+  const result = { srt: clean(), mode: 'merged', altShiftMs: null, chosen: { id: 'a' }, reference: null, trouble };
+  const rec = report.jobRecord(video, 'a.mkv', { result });
+  assert.deepEqual(rec.sourceFailures, { subdl: 1, zhsubtitle: 2, opensubtitles: 1 });
+  assert.doesNotMatch(JSON.stringify(rec), /sekrit|https|HTTP|timed out/);
+  assert.equal('sourceFailures' in report.jobRecord(video, 'a.mkv', { result: { ...result, trouble: ['translation: x'] } }), false);
+  const error = Object.assign(new Error('none'), { code: 'NO_SUBTITLES', transient: true, trouble: ['zhsubtitle search: x'] });
+  assert.deepEqual(report.jobRecord(video, 'a.mkv', { error }).sourceFailures, { zhsubtitle: 1 });
+
+  const now = Date.now();
+  const old = { at: now - 1000, id: 'tt0111161', imdbId: 'tt0111161', outcome: 'merged', warnings: [] };
+  // The same title and file three times: every job counts, and one has no field.
+  const week = [{ ...old, sourceFailures: { subdl: 1 } }, { ...old, sourceFailures: { subdl: 1, zhsubtitle: 5 } }, old,
+    { ...old, at: now - 9 * DAY, sourceFailures: { assrt: 9 } }];
+  const rep = report.buildReport(week, { from: now - 7 * DAY, to: now + 1 });
+  assert.deepEqual(rep.sourceFailures, { jobs: 3, sources: [{ source: 'zhsubtitle', failures: 5, jobs: 1 }, { source: 'subdl', failures: 2, jobs: 2 }] });
+  assert.match(report.formatReport(rep), /## Source failures\n3 job\(s\) this week\.\n- zhsubtitle: 5 failure\(s\) in 1 job\(s\)\n- subdl: 2 failure\(s\) in 2 job\(s\)\n\n## Summary/);
+  const none = report.buildReport([old], { from: now - 7 * DAY, to: now + 1 });
+  assert.equal('sourceFailures' in none, false);
+  assert.doesNotMatch(report.formatReport(none), /Source failures/);
+});
+
+await test('a job that finds nothing carries its failed searches into the record', async () => {
+  const { run } = await import('../src/pipeline.js');
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  const realBase = config.zhsub.baseUrl;
+  config.zhsub.baseUrl = 'http://zhsub.invalid';
+  globalThis.fetch = async () => new Response('down', { status: 500 });
+  try {
+    const error = await run({ imdbId: 'tt0900099', log: () => {} }).then(() => null, (e) => e);
+    assert.equal(error?.code, 'NO_SUBTITLES');
+    assert.ok(report.jobRecord({ imdbId: 'tt0900099' }, null, { error }).sourceFailures?.zhsubtitle >= 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    config.zhsub.baseUrl = realBase;
   }
 });
 

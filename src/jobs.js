@@ -1,10 +1,11 @@
-import { mkdir, readFile, rename, rm, writeFile, stat, utimes } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile, stat, utimes } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
 import { run, seriesMeta } from './pipeline.js';
-import { videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
+import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
 import { recordJob, watchLine } from './report.js';
+import { releaseMatch } from './release.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -40,8 +41,9 @@ const srtPath = (key) => path.join(config.resultsDir, `${key}.srt`);
 // Same subtitle in the other timing group's timing (see pipeline.js), if any.
 const altPath = (key) => path.join(config.resultsDir, `${key}.alt.srt`);
 // When the result was built and whether anything failed on the way
-// (`degraded`: rebuild soon), its mode, and whether the saved subtitle itself
-// was built with nothing failing (`clean`).
+// (`degraded`: rebuild soon), its mode, whether the saved subtitle itself
+// was built with nothing failing (`clean`), and which video and file name it
+// is for (`video`, `filename`; see otherResult).
 const metaPath = (key) => path.join(config.resultsDir, `${key}.meta.json`);
 const failPath = (key) => path.join(config.resultsDir, `${key}.fail.json`);
 
@@ -60,8 +62,14 @@ async function writeAtomic(file, data) {
   await rename(`${file}.tmp`, file);
 }
 
-const writeMeta = (key, { degraded, mode, clean }) =>
-  writeFile(metaPath(key), JSON.stringify({ at: Date.now(), degraded, mode, clean }));
+// Fields not given here are kept from the meta already there.
+async function writeMeta(key, changes) {
+  let old = {};
+  try {
+    old = JSON.parse(await readFile(metaPath(key), 'utf8'));
+  } catch {}
+  await writeFile(metaPath(key), JSON.stringify({ ...old, ...changes, at: Date.now() }));
+}
 
 // A saved subtitle that is still played keeps a recent date, so housekeeping
 // (which goes by it) does not delete it as unused.
@@ -120,12 +128,43 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
   }
 };
 
-async function save(key, result) {
+// The finished result for the same movie or episode made for ANOTHER file
+// name, as { file, srt, filename }, or null: the closest release name first,
+// then the newest. Served while this file's own search runs (bin/server.js).
+export async function otherResult(video, filename) {
+  try {
+    const wanted = videoKey(video);
+    const found = [];
+    for (const name of await readdir(config.resultsDir)) {
+      if (!name.endsWith('.meta.json')) continue;
+      try {
+        const meta = JSON.parse(await readFile(path.join(config.resultsDir, name), 'utf8'));
+        // Older metas have no `video`; they are left out.
+        if (meta.video !== wanted || (meta.filename || null) === (filename || null)) continue;
+        // Sites number some shows differently: another episode title in the
+        // file name means other dialogue (see checkEpisodeTitle, pipeline.js).
+        if (isEpisode(video) && episodeTitlesMatch(episodeTitleOf(filename), episodeTitleOf(meta.filename)) === false) continue;
+        const score = meta.filename ? releaseMatch(filename, [meta.filename]).score : 0;
+        found.push({ key: name.slice(0, -'.meta.json'.length), filename: meta.filename || null, score, at: meta.at || 0 });
+      } catch {}
+    }
+    found.sort((a, b) => b.score - a.score || b.at - a.at);
+    for (const f of found) {
+      try {
+        const file = srtPath(f.key);
+        return { file, srt: await readFile(file, 'utf8'), filename: f.filename };
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+
+async function save(key, result, video, filename) {
   await mkdir(config.resultsDir, { recursive: true });
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, clean: !result.degraded });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, clean: !result.degraded, video: videoKey(video), filename: filename || null });
   await rm(failPath(key), { force: true });
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
@@ -167,7 +206,7 @@ export function ensure(video, filename, log = console.log, file = {}) {
     const seen = {};
     try {
       const result = await runPipeline(video, filename, log, file, {}, seen);
-      const saved = await save(key, result);
+      const saved = await save(key, result, video, filename);
       await recordJob(video, filename, { result, seen });
       prefetchNext(video, filename, log);
       return saved;
@@ -234,7 +273,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
         await touch(key);
         return false;
       }
-      await save(key, result);
+      await save(key, result, video, filename);
       await recordJob(video, filename, { result, seen });
       log(`${labelOf(video, filename)} saved subtitle rebuilt`);
       return true;
@@ -296,7 +335,7 @@ export function prefetchNext(video, filename, log = console.log) {
         log(`${tag} ${videoLabel(next)} has no Chinese subtitle, nothing saved (no translation ahead of time)`);
         return false;
       }
-      await save(key, result);
+      await save(key, result, next, name);
       log(`${tag} ${videoLabel(next)} ready`);
       return true;
     } catch (e) {

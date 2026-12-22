@@ -33,8 +33,8 @@ A Stremio/Nuvio subtitle add-on (Chinese line 1, English line 2). README.md expl
 ## Working across Claude and Codex (owner decision 2026-12-19, roles updated 2026-12-22)
 - These rules apply to both, whichever app starts the session. The owner's explicit decisions and this file take precedence over global defaults. Existing approval gates, security limits and deploy steps stay as they are.
 - **One lead at a time.** Codex may lead only after a clean commit, a handover at the end of `lead/LOG.md`, and the owner's go-ahead. The log line says who leads.
-- **The builder is chosen before the work starts.** Check that provider has enough usage left for the whole milestone, and do not switch provider halfway through one.
-- **If a limit is hit:** commit the work in progress on its branch, write the next step, report, stop. No silent switch to the other provider and no paid API use.
+- **The builder is chosen before the work starts.** Check that provider has enough usage left for the whole milestone, and do not plan to switch provider halfway through one.
+- **If a limit is hit:** commit the work in progress on its branch and write the next step and both providers' state in `lead/LOG.md`. The task may then move once to the other subscription (Paseo's continuity plugin can do this by itself). If that one also runs out, stop and tell the owner. Never switch back and forth, and no paid API use.
 - A builder or reviewer never starts another agent.
 - **Review by risk.** Routine work: tests plus the lead's check. Deploys, deletions, paid calls, and matching or sync rules: also a review by the provider that did not write the change. For a major design choice, both may plan independently, without seeing the other's plan first.
 - A review names concrete failing cases and is checked against the code, tests or real output, not preference. One round, unless it finds a real defect. If a required review cannot be done, stop and tell the owner.

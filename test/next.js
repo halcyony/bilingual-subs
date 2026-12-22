@@ -239,7 +239,42 @@ await test('the link never starts a next-episode prefetch; a played second file 
   assert.ok(statSync(f).mtimeMs > Date.now() - 60000);
 });
 
+await test('an AI Chinese file is downloaded when the excluded one was the only human one', async () => {
+  m.titles.set(13, ['A', 'C', 'EN']);
+  m.ai.add('C');
+  await jobs.ensure(video(13), null, quiet);
+  assert.equal(m.downloads.includes('13 C'), false, 'not needed for the main one');
+  assert.equal((await jobs.ensureNext(video(13), null, quiet)).ok, true);
+  assert.match(read(file(13, 'next.srt')), /丙/);
+  m.ai.delete('C');
+});
+
 assert.deepEqual(m.translatorCalls, []);
+
+await test('"try next" without a main result never translates, and a later normal request still can', async () => {
+  config.translate.deeplKey = 'test-key';
+  m.titles.set(14, ['EN']);
+  assert.deepEqual(await jobs.ensureNext(video(14), null, quiet), { ok: false });
+  assert.deepEqual(m.translatorCalls, []);
+  assert.equal(existsSync(file(14, 'fail.json')), false, 'nothing remembered about the title');
+  assert.equal(JSON.parse(read(file(14, 'next.fail.json'))).ttlMs, 10 * 60 * 1000);
+  await jobs.ensure(video(14), null, quiet);
+  assert.ok(m.translatorCalls.length > 0);
+
+  // a normal request arriving while the quiet search runs
+  m.translatorCalls.length = 0;
+  m.titles.set(15, ['EN']);
+  const g = gate();
+  m.hold.set(15, g.wait);
+  const next = jobs.ensureNext(video(15), null, quiet);
+  await until(() => m.downloads.includes('15 EN'));
+  const normal = jobs.ensure(video(15), null, quiet);
+  g.open();
+  await Promise.all([next, normal]);
+  assert.ok(m.translatorCalls.length > 0, 'the normal request translated');
+  config.translate.deeplKey = '';
+});
+
 srv.close();
 m.restore();
 console.log(`\n${passed} passed`);

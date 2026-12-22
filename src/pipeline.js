@@ -517,7 +517,12 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     log(`  no English subtitle from the first round, trying ${deferred.length} more from SubDL`);
     analysed = analysed.concat(await fetchAll(deferred));
   }
-  const hasHuman = (side) => analysed.some((c) => !c.contentMarker && (side === 'zh' ? c.lang === 'zh' || c.lang === 'bilingual' : c.lang === 'en'));
+  const excludedHashes = () => new Set(analysed.filter((c) => exclude.includes(c.id) || exclude.includes(c.hash)).map((c) => c.hash));
+  // Excluded content does not count as having that side.
+  const hasHuman = (side) => {
+    const out = excludedHashes();
+    return analysed.some((c) => !out.has(c.hash) && !c.contentMarker && (side === 'zh' ? c.lang === 'zh' || c.lang === 'bilingual' : c.lang === 'en'));
+  };
   const needSides = ['zh', 'en'].filter((side) => !hasHuman(side) && aiAllowed(side, orig));
   const aiPool = results.filter((r) => r.ai && (needSides.includes(r.side) || (r.side === 'bilingual' && needSides.includes('zh'))));
   if (aiPool.length) {
@@ -530,7 +535,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   log('\n== Analyse (content-based)');
   const seen = new Set();
   const candidates = [];
-  const excluded = new Set(analysed.filter((c) => exclude.includes(c.id) || exclude.includes(c.hash)).map((c) => c.hash));
+  const excluded = excludedHashes();
   for (const c of analysed) {
     const tag = `${c.id} [${c.provider}, label=${c.labelLang}]`;
     const desc = `${c.encoding}, ${c.cues.length} cues, lang=${c.lang}${c.script ? `, ${c.script} (t2s ${pct(c.t2sRatio)})` : ''}`;

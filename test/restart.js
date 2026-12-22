@@ -159,6 +159,31 @@ try {
     await s.stop('SIGKILL');
   });
 
+  await test('a "try next" search is noted beside the main one and resumed once', async () => {
+    const link = (s, n) => fetch(`${s.base}/sub/${imdb(n)}/_/Chinese-English.next.zh.srt`, { headers: { connection: 'close' } }).catch(() => {});
+    writeFileSync(notesFile, '[]');
+    let s = await start(60000);
+    await ask(s, 14);
+    link(s, 14);
+    await until(() => notes()?.length === 2, 'both notes');
+    assert.deepEqual(notes().map((n) => n.kind || 'main').sort(), ['main', 'next']);
+    await s.stop('SIGKILL');
+    s = await start(60000);
+    await until(() => notes()?.length === 2 && notes().every((n) => n.resumed), 'both resumed');
+    assert.equal(resumedLines(s).length, 2);
+    await s.stop('SIGKILL');
+    s = await start();
+    await until(() => notes()?.length === 0, 'the file cleared');
+    assert.equal(resumedLines(s).length, 0);
+    await s.stop();
+    // alone, with no main result yet: it runs through to the end
+    writeFileSync(notesFile, JSON.stringify([{ kind: 'next', video: video(15), filename: null, at: Date.now(), resumed: false }]));
+    s = await start();
+    await until(() => saved(15) && existsSync(path.join(process.env.RESULTS_DIR, `${jobKey(video(15), null)}.next.fail.json`)), 'the resumed search');
+    await until(() => notes()?.length === 0, 'the note removed');
+    await s.stop();
+  });
+
   await test('importing the server resumes nothing', async () => {
     const text = JSON.stringify([{ video: video(13), filename: null, at: Date.now() }]);
     writeFileSync(notesFile, text);

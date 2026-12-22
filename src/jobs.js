@@ -126,7 +126,11 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
       ...(noTranslate ? { translate: false } : {}),
     });
     // Not a finished "nothing exists": tried again after a short while.
-    if (noTranslate && !result?.srt) throw new Error('no Chinese subtitle found, and this title is never translated');
+    if (noTranslate && !result?.srt) {
+      const e = new Error('no Chinese subtitle found, and this title is never translated');
+      e.untranslated = result?.mode === 'would-translate';
+      throw e;
+    }
     return result;
   } finally {
     translating.delete(key);
@@ -199,7 +203,9 @@ export async function status(key) {
 
 // Real searches under way, noted in logs/searching.json so a restart does not
 // lose them (see resumeSearches).
-const searching = new Map(); // key -> note
+// `kind: 'next'` is a search for another subtitle; without one, the main search.
+const searching = new Map(); // noteId -> note
+const noteId = (kind, key) => `${kind === 'next' ? 'next' : 'main'}:${key}`;
 const notesFile = () => path.join(config.logsDir, 'searching.json');
 // Reads and writes of the file happen one after another.
 let notesQueue = Promise.resolve();
@@ -234,17 +240,21 @@ export function resumeSearches(log = console.log) {
       .slice(0, RESUME_MAX);
     for (const n of left) {
       const key = jobKey(n.video, n.filename);
-      if (inFlight.has(key)) continue;
-      searching.set(key, { ...n, resumed: true });
-      jobs.push({ ...n, key });
+      if ((n.kind === 'next' ? nextInFlight : inFlight).has(key)) continue;
+      searching.set(noteId(n.kind, key), { ...n, resumed: true });
+      jobs.push(n);
     }
+    // Main searches first: one for another subtitle waits for its main one.
+    jobs.sort((a, b) => (a.kind === 'next') - (b.kind === 'next'));
   }).catch(() => {});
   // Rewritten with only those being resumed, marked as such, before they start.
   return writeNotes().then(() => {
     for (const n of jobs) {
       log(`${labelOf(n.video, n.filename)} resuming the search the last run did not finish`);
-      ensure(n.video, n.filename, log, { videoHash: n.videoHash, videoSize: n.videoSize }, { resumed: true, noTranslate: n.noTranslate })
-        .catch((e) => log(`${labelOf(n.video, n.filename)} resume failed: ${e.message}`));
+      const job = n.kind === 'next'
+        ? ensureNext(n.video, n.filename, log, { resumed: true })
+        : ensure(n.video, n.filename, log, { videoHash: n.videoHash, videoSize: n.videoSize }, { resumed: true, noTranslate: n.noTranslate });
+      job.catch((e) => log(`${labelOf(n.video, n.filename)} resume failed: ${e.message}`));
     }
     return jobs.length;
   });
@@ -252,19 +262,14 @@ export function resumeSearches(log = console.log) {
 
 // Start (or join) the pipeline for this movie/episode + release. Resolves when done.
 // `prefetch: false` does not go on to the next episode; `resumed` and
-// `noTranslate` are for resumeSearches.
-export function ensure(video, filename, log = console.log, file = {}, { prefetch: goOn = true, resumed = false, noTranslate = false } = {}) {
+// `noTranslate` are for resumeSearches. `quiet` is the search made for
+// "try next": it never translates, and finding nothing only for that reason is
+// not remembered. It is not noted either (the "next" note covers it).
+export function ensure(video, filename, log = console.log, file = {}, opts = {}) {
+  const { prefetch: goOn = true, resumed = false, noTranslate = false, quiet = false } = opts;
   const key = jobKey(video, filename);
-  if (inFlight.has(key)) return inFlight.get(key);
-  const job = (async () => {
-    const s = await status(key);
-    if (s.state === 'ready') {
-      refreshIfStale(video, filename, log, file);
-      if (goOn) prefetchNext(video, filename, log);
-      return { ok: true, file: s.file, altFile: s.altFile };
-    }
-    if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
-    searching.set(key, {
+  const note = () => {
+    searching.set(noteId('main', key), {
       video,
       filename: filename || null,
       videoHash: file.videoHash || null,
@@ -273,7 +278,30 @@ export function ensure(video, filename, log = console.log, file = {}, { prefetch
       resumed,
       noTranslate: noTranslate || neverTranslate.has(video.imdbId),
     });
-    writeNotes();
+    return writeNotes();
+  };
+  const unnote = () => (searching.delete(noteId('main', key)) ? writeNotes() : null);
+  const running = inFlight.get(key);
+  if (running) {
+    if (quiet || !running.quiet) return running;
+    // A normal request joining a quiet search: searched again, with
+    // translation, if that was all that was missing.
+    note();
+    return running.then(async (r) => {
+      if (r.untranslated) return ensure(video, filename, log, file, opts);
+      await unnote();
+      return r;
+    });
+  }
+  const job = (async () => {
+    const s = await status(key);
+    if (s.state === 'ready') {
+      refreshIfStale(video, filename, log, file);
+      if (goOn) prefetchNext(video, filename, log);
+      return { ok: true, file: s.file, altFile: s.altFile };
+    }
+    if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
+    if (!quiet) note();
     // A prefetch of this very episode is running: its result may be enough.
     if (prefetch?.key === key) {
       await prefetch.job;
@@ -283,12 +311,13 @@ export function ensure(video, filename, log = console.log, file = {}, { prefetch
     await slot();
     const seen = {};
     try {
-      const result = await runPipeline(video, filename, log, file, {}, seen, noTranslate);
+      const result = await runPipeline(video, filename, log, file, {}, seen, noTranslate || quiet);
       const saved = await save(key, result, video, filename);
       await recordJob(video, filename, { result, seen });
       if (goOn) prefetchNext(video, filename, log);
       return saved;
     } catch (e) {
+      if (quiet && e.untranslated) return { ok: false, untranslated: true, error: e.message };
       await recordJob(video, filename, { error: e, seen });
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
@@ -300,9 +329,11 @@ export function ensure(video, filename, log = console.log, file = {}, { prefetch
       release();
     }
   })().finally(async () => {
-    if (searching.delete(key)) await writeNotes();
+    // A quiet search leaves alone the note of a request that joined it.
+    if (!quiet) await unnote();
     inFlight.delete(key);
   });
+  job.quiet = quiet;
   inFlight.set(key, job);
   return job;
 }
@@ -313,15 +344,18 @@ const nextInFlight = new Map(); // key -> Promise<{ok, file?, again?}>
 // wrong: the same search without the Chinese file the saved result used, never
 // machine-translated, saved beside it. { ok: false } when there is none;
 // { ok: false, again: true } when the main result was replaced meanwhile.
-export function ensureNext(video, filename, log = console.log) {
+export function ensureNext(video, filename, log = console.log, { resumed = false } = {}) {
   const key = jobKey(video, filename);
   if (nextInFlight.has(key)) return nextInFlight.get(key);
-  const job = searchNext(key, video, filename, log)
+  const job = searchNext(key, video, filename, log, resumed)
     .catch((e) => {
       log(`${labelOf(video, filename)} no other subtitle: ${e.message}`);
       return { ok: false };
     })
-    .finally(() => nextInFlight.delete(key));
+    .finally(async () => {
+      if (searching.delete(noteId('next', key))) await writeNotes();
+      nextInFlight.delete(key);
+    });
   nextInFlight.set(key, job);
   return job;
 }
@@ -333,7 +367,7 @@ async function noNext(key, transient) {
   return { ok: false };
 }
 
-async function searchNext(key, video, filename, log) {
+async function searchNext(key, video, filename, log, resumed) {
   if (await exists(nextPath(key))) {
     await touch(key);
     return { ok: true, file: nextPath(key) };
@@ -342,12 +376,16 @@ async function searchNext(key, video, filename, log) {
     const f = JSON.parse(await readFile(nextFailPath(key), 'utf8'));
     if (Date.now() - f.at < f.ttlMs) return { ok: false };
   } catch {}
+  searching.set(noteId('next', key), { kind: 'next', video, filename: filename || null, at: Date.now(), resumed });
+  writeNotes();
   // The main result first: whatever is building it now, or a search for it.
   await inFlight.get(key);
   await refreshing.get(key);
   if (prefetch?.key === key) await prefetch.job;
   if ((await status(key)).state !== 'ready') {
-    const main = await ensure(video, filename, log, {}, { prefetch: false });
+    const main = await ensure(video, filename, log, {}, { prefetch: false, quiet: true });
+    // Nothing without a translation: asked again after a short while.
+    if (main.untranslated) return noNext(key, true);
     if (!main.ok) return { ok: false };
   }
   await slot();

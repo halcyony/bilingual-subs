@@ -6,16 +6,21 @@ import { toSrt } from '../src/subtitle.js';
 
 const zh = ['你好，我们走吧。', '这个地方真的很安静。', '他说他会回来的。'];
 const en = ['Hello, let us go.', 'This place is really quiet.', 'He said he would come back.'];
+// Irregular gaps, so the aligner can tell the cues apart.
+const time = (i) => {
+  const start = 5000 + i * 4000 + ((i * 7919) % 1900);
+  return { start, end: start + 1500 };
+};
 const marks = { A: '甲', B: '乙', C: '丙' };
-const bilingual = (letter) => toSrt(Array.from({ length: 300 }, (_, i) => ({ start: 5000 + i * 4000, end: 6500 + i * 4000, text: `${marks[letter]}${zh[i % 3]}\n${en[i % 3]}` })));
-const english = toSrt(Array.from({ length: 300 }, (_, i) => ({ start: 5000 + i * 4000, end: 6500 + i * 4000, text: en[i % 3] })));
+const bilingual = (letter) => toSrt(Array.from({ length: 300 }, (_, i) => ({ ...time(i), text: `${marks[letter]}${zh[i % 3]}\n${en[i % 3]}` })));
+const english = toSrt(Array.from({ length: 300 }, (_, i) => ({ ...time(i), text: en[i % 3] })));
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
 
 export function mockSubs() {
   const realFetch = globalThis.fetch;
   // `titles`: imdb number -> Chinese file names, best first ('EN' adds English).
   // `hold`: a file name or imdb number -> a promise its download waits for.
-  const m = { titles: new Map(), hold: new Map(), searches: [], downloads: [], translatorCalls: [], failing: false };
+  const m = { titles: new Map(), hold: new Map(), searches: [], downloads: [], translatorCalls: [], failing: false, ai: new Set(), translate: false };
   // Ids come from title and name, so they are the same after a restart (the
   // download cache goes by them).
   const files = new Map(); // file id -> { body, title, name }
@@ -39,7 +44,7 @@ export function mockSubs() {
       if (!isEn) m.searches.push(title);
       if (m.failing) return new Response('down', { status: 500 });
       const names = (m.titles.get(title) || []).filter((n) => (n === 'EN') === isEn);
-      return json({ data: names.map((name, i) => ({ attributes: { subtitle_id: String(fileId(title, name)), language: isEn ? 'en' : 'zh-cn', download_count: 100 - i, release: 'Mock.Film.1999', files: [{ file_id: fileId(title, name), file_name: `${name}.srt` }] } })) });
+      return json({ data: names.map((name, i) => ({ attributes: { subtitle_id: String(fileId(title, name)), language: isEn ? 'en' : 'zh-cn', ai_translated: m.ai.has(name), download_count: 100 - i, release: 'Mock.Film.1999', files: [{ file_id: fileId(title, name), file_name: `${name}.srt` }] } })) });
     }
     if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/${JSON.parse(opts.body).file_id}` });
     if (u.host === 'dl.example') {

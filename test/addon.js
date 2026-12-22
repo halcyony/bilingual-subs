@@ -1049,9 +1049,11 @@ await test('self-check: tries a TV episode after the film, and fails only for wh
     assert.deepEqual(asked, [CHECK_TITLE, CHECK_EPISODE]);
     assert.ok(logs.some((l) => /^ok +episode-list/.test(l)) && logs.some((l) => /^ok +episode-file/.test(l)), logs.join('\n'));
     // no next episode prepared, neither by the search nor by the saved result
-    assert.equal(await jobsApi.prefetchSettled(), null);
+    // (timed, as one would wait here behind the hung searches of earlier tests)
+    const underWay = () => Promise.race([jobsApi.prefetchSettled(), new Promise((r) => setTimeout(() => r('under way'), 1000))]);
+    assert.equal(await underWay(), null);
     await run();
-    assert.equal(await jobsApi.prefetchSettled(), null);
+    assert.equal(await underWay(), null);
     assert.equal(searchesOf(m, 'tt108778:1:2'), 0);
 
     film = ['list'];
@@ -1111,7 +1113,6 @@ await test('self-check: tries a TV episode after the film, and fails only for wh
     m.noChinese.add('tt108778:1:2');
     await jobsApi.ensure(ep('tt0108778', 1, 2), null, quietLog);
     assert.ok(m.translatorCalls.length > 0);
-    await jobsApi.prefetchSettled();
   } finally {
     srv.close();
     clear();

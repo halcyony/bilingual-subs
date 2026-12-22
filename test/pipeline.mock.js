@@ -550,6 +550,7 @@ subdlMode = 'ok';
 
 console.log('\n### Scenario 9: "nothing exists" is remembered for hours, a temporary failure for minutes');
 const { ensure, status, jobKey, refreshIfStale } = await import('../src/jobs.js');
+const { readRecords } = await import('../src/report.js');
 country = 'Hong Kong, China';
 withSubdl = false;
 let res = await ensure({ imdbId: 'tt0000009', season: null, episode: null }, null, quiet);
@@ -590,6 +591,84 @@ writeFileSync(metaFile, JSON.stringify({ at: Date.now() - 8 * 24 * 3600 * 1000, 
 assert.equal(await refreshIfStale(saved, null, quiet), true, 'an 8-day-old result is rebuilt');
 assert.ok(Date.now() - JSON.parse(readFileSync(metaFile, 'utf8')).at < 60000);
 assert.ok(readFileSync(res.file, 'utf8').includes('你好，我们走吧。'));
+
+console.log('\n### Scenario 11c: a rebuild never replaces a saved subtitle with a worse one');
+{
+  const { config: cfg11 } = await import('../src/config.js');
+  const keyBefore = cfg11.translate.deeplKey;
+  const metaOf = (video) => path.join(process.env.RESULTS_DIR, `${jobKey(video, null)}.meta.json`);
+  const readMeta = (video) => JSON.parse(readFileSync(metaOf(video), 'utf8'));
+  const age = (video, meta = readMeta(video)) => writeFileSync(metaOf(video), JSON.stringify({ ...meta, at: Date.now() - 8 * 24 * 3600 * 1000 }));
+  const noChinese = (yes) => {
+    osChinese = !yes;
+    withSubdl = !yes;
+  };
+  const human = readFileSync(res.file, 'utf8');
+  const lines = [];
+  const logged = (l) => lines.push(l);
+  const keeps = async (why) => {
+    lines.length = 0;
+    assert.equal(await refreshIfStale(saved, null, logged), false, why);
+    assert.equal(readFileSync(res.file, 'utf8'), human, why);
+    assert.equal(lines.filter((l) => /keeping the saved subtitle/.test(l)).length, 1, lines.join('\n'));
+    const meta = readMeta(saved);
+    assert.deepEqual([meta.degraded, meta.mode, meta.clean], [true, 'merged', true], why);
+    assert.ok(Date.now() - meta.at < 60000);
+  };
+  cfg11.translate.deeplKey = 'deepl-test:fx';
+  const translations = calls.deeplTranslate;
+  noChinese(true);
+  age(saved);
+  const records = (await readRecords()).length;
+  await keeps('a human subtitle is not replaced by a translation');
+  assert.equal(calls.deeplTranslate, translations, 'no translation call');
+  assert.equal((await readRecords()).length, records, 'a would-translate rebuild is not recorded');
+  noChinese(false);
+
+  subdlMode = 'searchFails';
+  age(saved);
+  await keeps('a clean result is kept when the rebuild is degraded');
+  age(saved);
+  await keeps('and kept again the next time');
+  age(saved, { degraded: false });
+  lines.length = 0;
+  assert.equal(await refreshIfStale(saved, null, quiet), false, 'old meta: a clean result is kept too');
+  assert.equal(readFileSync(res.file, 'utf8'), human);
+  subdlMode = 'ok';
+
+  osEnglish = false;
+  age(saved, { degraded: false, mode: 'merged' });
+  await keeps('a merged result is not replaced by a Chinese-only one');
+  osEnglish = true;
+
+  // The failure path keeps what is known about the saved subtitle.
+  cfg11.translate.deeplKey = '';
+  noChinese(true);
+  age(saved);
+  assert.equal(await refreshIfStale(saved, null, quiet), false);
+  assert.deepEqual([readMeta(saved).mode, readMeta(saved).clean], ['merged', true]);
+  noChinese(false);
+
+  age(saved, { degraded: false });
+  assert.equal(await refreshIfStale(saved, null, quiet), true, 'old meta without a mode is rebuilt');
+  assert.equal(readMeta(saved).mode, 'merged');
+
+  cfg11.translate.deeplKey = 'deepl-test:fx';
+  const mt = { imdbId: 'tt0000012', season: null, episode: null };
+  noChinese(true);
+  const first = await ensure(mt, null, quiet);
+  assert.equal(readMeta(mt).mode, 'translated');
+  const before = calls.deeplTranslate;
+  age(mt);
+  assert.equal(await refreshIfStale(mt, null, quiet), false, 'a saved translation stays');
+  assert.equal(calls.deeplTranslate, before, 'and is not translated again');
+  noChinese(false);
+  age(mt);
+  assert.equal(await refreshIfStale(mt, null, quiet), true, 'a human subtitle replaces a translation');
+  assert.equal(readMeta(mt).mode, 'merged');
+  assert.ok(!readFileSync(first.file, 'utf8').includes('机器翻译'));
+  cfg11.translate.deeplKey = keyBefore;
+}
 
 console.log('\n### Scenario 11b: an error page sent instead of a subtitle counts as a failed download');
 subdlMode = 'errorPage';

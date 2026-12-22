@@ -12,6 +12,10 @@ const SOURCES = [
   ['hdrip', /\bhd-?rip\b/],
 ];
 const EDITIONS = /\b(extended|remastered|directors?[ .]?cut|unrated|imax|theatrical|criterion)\b/g;
+// Theatrical against any of these is a different cut. Other pairs are not proof
+// of one: they may name the same cut, and imax, remastered or criterion are not
+// about the cut at all.
+const LONGER_CUTS = ['extended', 'directorscut', 'directorcut', 'unrated'];
 const NOISE = new Set(['x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'aac', 'dts', 'ac3', 'eac3', 'atmos', 'truehd', 'mkv', 'mp4', 'avi', 'srt', 'ass', 'hdr', 'sdr', 'dv', '10bit', '8bit']);
 
 function norm(s) {
@@ -72,6 +76,12 @@ export function serviceFamilies(name) {
   return out;
 }
 
+function editionConflict(a, b) {
+  if ([...LONGER_CUTS, 'theatrical'].some((c) => a.includes(c) && b.includes(c))) return false;
+  const against = (x, y) => x.includes('theatrical') && LONGER_CUTS.some((c) => y.includes(c));
+  return against(a, b) || against(b, a);
+}
+
 const sameFamily = (a, b) => a === b || (['webdl', 'webrip', 'web'].includes(a) && ['webdl', 'webrip', 'web'].includes(b)) || (['remux', 'bluray'].includes(a) && ['remux', 'bluray'].includes(b));
 
 // Returns { score: 0..1, why: string[] }.
@@ -105,10 +115,17 @@ export function releaseMatch(videoName, subNames) {
       why.push(v.resolution);
     }
     const ed = v.editions.filter((e) => s.editions.includes(e));
-    if (ed.length) {
+    if (editionConflict(v.editions, s.editions)) {
+      // Checked first, so a shared tag such as remastered cannot hide it.
+      score -= 0.3;
+      why.push('edition mismatch');
+    } else if (ed.length) {
       score += 0.1;
       why.push(`edition=${ed.join('+')}`);
-    } else if (v.editions.length || s.editions.length) {
+    } else if (!v.editions.length !== !s.editions.length) {
+      score -= 0.1;
+      why.push('edition not stated');
+    } else if (v.editions.length) {
       // Keep the existing penalty while reporting disjoint explicit tags too.
       if (v.editions.length !== s.editions.length) score -= 0.1;
       why.push('edition mismatch');

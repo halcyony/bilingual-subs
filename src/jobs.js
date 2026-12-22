@@ -97,7 +97,9 @@ const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${file
 // the "being prepared" placeholder can say so.
 const translating = new Set();
 export const isTranslating = (key) => translating.has(key);
-// IMDb ids that are never machine-translated (the self-check's title).
+// IMDb ids (a whole title) or videoKeys (one episode) that are never
+// machine-translated: what the self-check asks for. A held episode does not
+// start a next-episode prefetch either.
 export const neverTranslate = new Set();
 // `file`: { videoHash, videoSize } of the video, when the player sent them.
 // `extra`: more run() options (a prefetch passes translate: false).
@@ -105,7 +107,7 @@ export const neverTranslate = new Set();
 const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {}) => {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
-  const noTranslate = neverTranslate.has(video.imdbId);
+  const noTranslate = neverTranslate.has(video.imdbId) || neverTranslate.has(videoKey(video));
   try {
     const result = await run({
       ...video,
@@ -310,7 +312,7 @@ const idle = () => (running || waiting.length ? new Promise((r) => idleWaiters.p
 // Returns the prefetch's promise (true when a result was saved), or null when
 // none was started.
 export function prefetchNext(video, filename, log = console.log) {
-  if (!config.prefetchNextEpisode || !isEpisode(video) || prefetch) return null;
+  if (!config.prefetchNextEpisode || !isEpisode(video) || neverTranslate.has(videoKey(video)) || prefetch) return null;
   const state = { key: null, job: null };
   prefetch = state;
   state.job = (async () => {

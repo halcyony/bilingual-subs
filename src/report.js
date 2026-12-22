@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
@@ -8,7 +9,8 @@ import { formatSpend, spendForReport } from './translate.js';
 // logs/jobs.jsonl: what was played, how it ended, which subtitles were used
 // and any warning signs. Once a week the housekeeping pass writes
 // logs/report-<YYYY-MM-DD>.md (and .json) listing the titles that did not end
-// as a clean merged or bilingual result, or that show a warning sign.
+// as a clean merged or bilingual result, or that show a warning sign, and how
+// often each subtitle source failed.
 // Records are kept 8 weeks. No addresses or tokens are stored.
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const WEEK_MS = 7 * DAY_MS;
@@ -19,6 +21,22 @@ export const OUTCOMES = ['merged', 'bilingual', 'translated', 'chinese-only', 'n
 const recordsFile = () => path.join(config.logsDir, 'jobs.jsonl');
 const stateFile = () => path.join(config.logsDir, 'report-state.json');
 const localDate = (ms) => new Date(ms).toLocaleString('sv-SE').slice(0, 10);
+
+// Each file in providers/ is one source, named like its file.
+const PROVIDER_NAMES = new Set(readdirSync(new URL('./providers/', import.meta.url))
+  .filter((f) => f.endsWith('.js')).map((f) => f.slice(0, -3)));
+
+// Failures per source from the pipeline's `trouble` strings ("<name> search: ..",
+// "<name>:<id> download: ..", "<name> season search: .."). Only counts are kept,
+// never the error text. Returns null when no source failed.
+function countFailures(trouble = []) {
+  const n = {};
+  for (const t of trouble) {
+    const name = /^(\w+)(?: search:| season search:|:.*? download:)/.exec(t)?.[1];
+    if (PROVIDER_NAMES.has(name)) n[name] = (n[name] || 0) + 1;
+  }
+  return Object.keys(n).length ? n : null;
+}
 
 // Reads the pipeline's log lines as they go by (jobs.js passes each one here)
 // for what the result alone does not say: the title's name, and whether the
@@ -67,6 +85,8 @@ export function jobRecord(video, filename, { result, error, seen = {} }, now = D
     engine: null,
     warnings: [],
   };
+  const failures = countFailures((error || result).trouble);
+  if (failures) rec.sourceFailures = failures;
   if (error) {
     if (error.code === 'NO_SUBTITLES') rec.outcome = seen.titleMismatch ? 'title-mismatch' : 'nothing';
     else rec.outcome = `failed: ${String(error.message || error).slice(0, 200)}`;
@@ -136,12 +156,27 @@ export async function pruneRecords(now = Date.now()) {
 const outcomeKind = (o) => (String(o).startsWith('failed') ? 'failed' : o);
 const isProblem = (r) => !CLEAN.has(r.outcome) || r.warnings?.length > 0;
 
+// Source failures over every job of the week, most first. Null when none.
+function sumFailures(records) {
+  const sources = new Map();
+  for (const r of records) {
+    for (const [source, n] of Object.entries(r.sourceFailures || {})) {
+      const s = sources.get(source) || { source, failures: 0, jobs: 0 };
+      s.failures += n;
+      s.jobs++;
+      sources.set(source, s);
+    }
+  }
+  if (!sources.size) return null;
+  return { jobs: records.length, sources: [...sources.values()].sort((a, b) => b.failures - a.failures || a.source.localeCompare(b.source)) };
+}
+
 // The report for records in [from, to): the latest record per title and file,
 // problem titles grouped by show, and a count per outcome.
 export function buildReport(records, { from, to, spend }) {
   const latest = new Map();
-  for (const r of records) {
-    if (!(r.at >= from && r.at < to)) continue;
+  const week = records.filter((r) => r.at >= from && r.at < to);
+  for (const r of week) {
     const key = `${r.id}|${r.file || ''}`;
     if (!latest.has(key) || latest.get(key).at <= r.at) latest.set(key, r);
   }
@@ -167,7 +202,8 @@ export function buildReport(records, { from, to, spend }) {
   const problems = [...shows.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([show, items]) => ({ show, items: items.sort((a, b) => a.id.localeCompare(b.id)) }));
-  return { from, to, titles: latest.size, problems, counts, ...(spend && { spend }) };
+  const sourceFailures = sumFailures(week);
+  return { from, to, titles: latest.size, problems, counts, ...(sourceFailures && { sourceFailures }), ...(spend && { spend }) };
 }
 
 export function formatReport(rep) {
@@ -181,6 +217,11 @@ export function formatReport(rep) {
       const what = [i.id, i.file].filter(Boolean).join(' ');
       lines.push(`- ${what}: ${i.reasons.join('; ')}${i.used.length ? ` [${i.used.join(', ')}]` : ''}`);
     }
+    lines.push('');
+  }
+  if (rep.sourceFailures) {
+    lines.push('## Source failures', `${rep.sourceFailures.jobs} job(s) this week.`);
+    for (const s of rep.sourceFailures.sources) lines.push(`- ${s.source}: ${s.failures} failure(s) in ${s.jobs} job(s)`);
     lines.push('');
   }
   lines.push('## Summary');

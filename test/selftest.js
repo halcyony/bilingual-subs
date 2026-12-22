@@ -133,6 +133,41 @@ await test('release matching', () => {
   assert.ok(web.score < 0.3, JSON.stringify(web));
 });
 
+await test('a conflicting cut ranks below an unstated one', () => {
+  const name = (ed) => `Example.2020.${ed ? `${ed}.` : ''}1080p.BluRay-GROUP`;
+  const match = (video, sub) => releaseMatch(name(video), [name(sub)]);
+  const close = (m, score, reason, label) => {
+    assert.ok(Math.abs(m.score - score) < 1e-9, `${label}: ${JSON.stringify(m)}`);
+    if (reason) assert.ok(m.why.includes(reason), `${label}: ${JSON.stringify(m)}`);
+  };
+  const shared = match('Extended', 'Extended');
+  const unstated = match('Extended', '');
+  const conflict = match('Extended', 'Theatrical');
+  assert.ok(shared.score > unstated.score && unstated.score > conflict.score, JSON.stringify([shared, unstated, conflict]));
+  close(shared, 1, 'edition=extended', 'shared');
+  close(unstated, 0.78, 'edition not stated', 'sub silent');
+  close(match('', 'Theatrical'), 0.8, 'edition not stated', 'video silent');
+  close(conflict, 0.58, 'edition mismatch', 'conflict');
+  close(match('', ''), 0.9, null, 'none');
+  for (const cut of ['Extended', 'Directors.Cut', 'Director.Cut', 'Unrated']) {
+    for (const [v, s] of [[cut, 'Theatrical'], ['Theatrical', cut]]) {
+      assert.ok(match(v, s).score < match(v, '').score, `${v} vs ${s}`);
+      assert.ok(match(v, s).why.includes('edition mismatch'), `${v} vs ${s}`);
+    }
+  }
+  // a shared neutral tag does not hide the conflict
+  const remastered = match('Theatrical.Remastered', 'Extended.Remastered');
+  assert.ok(remastered.why.includes('edition mismatch') && !remastered.why.some((w) => w.startsWith('edition=')), JSON.stringify(remastered));
+  assert.ok(remastered.score < match('Theatrical.Remastered', '').score, JSON.stringify(remastered));
+  // a shared cut tag means no conflict
+  assert.ok(match('Theatrical.Extended', 'Extended').why.includes('edition=extended'));
+  // pairs that do not prove a different cut: no penalty, as before
+  for (const [v, s] of [['Extended', 'Unrated'], ['Extended', 'Directors.Cut'], ['Unrated', 'Directors.Cut'], ['IMAX', 'Remastered'], ['Criterion', 'IMAX'], ['Theatrical', 'Remastered'], ['Extended', 'Criterion']]) {
+    const m = match(v, s);
+    close(m, releaseMatch(name(v), [name('')]).score + 0.1, null, `${v} vs ${s}`);
+  }
+});
+
 await test('a release ending in WEB-DL or Blu-ray has no release group', () => {
   assert.equal(features('Some.Show.S01E01.1080p.WEB-DL').group, null);
   assert.equal(features('Movie.2010.1080p.Blu-ray').group, null);

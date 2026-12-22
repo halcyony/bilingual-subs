@@ -8,7 +8,7 @@ import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
-import { ensure, isTranslating, jobKey, otherResult } from '../src/jobs.js';
+import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchesSettled } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { parseVideoId, videoLabel } from '../src/episode.js';
 import { toAss } from '../src/ass.js';
@@ -73,6 +73,8 @@ const PREPARING = placeholder('中英字幕准备中…请稍后重新选择', '
 const TRANSLATING = placeholder('无中文字幕，正在用AI翻译（会产生少量费用）…请稍后重新选择', 'No Chinese subtitle exists, so it is being translated with AI (a small cost). Select it again in a minute.');
 const NOT_FOUND = placeholder('未找到中文字幕', 'No Chinese subtitles were found for this title.');
 
+const NO_OTHER = placeholder('没有其他中文字幕', 'No other Chinese subtitles were found.');
+
 const timeout = (ms) => new Promise((r) => setTimeout(() => r(null), ms));
 
 // While this file's search runs, a result saved for another copy of the same
@@ -108,6 +110,16 @@ const serveSub = (ass) => async (req, res) => {
   const { file } = req.params;
   const imdbId = videoLabel(video);
   const filename = file === '_' ? null : Buffer.from(file, 'base64url').toString('utf8');
+  // ".../Chinese-English.next.zh.srt" is the second best subtitle. It has no
+  // temporary stand-in: the viewer has just rejected the usual one.
+  if (String(req.params.name || '').includes('.next')) {
+    const next = await Promise.race([ensureNext(video, filename, log), timeout(config.subWaitMs)]);
+    res.set('Access-Control-Allow-Origin', '*');
+    res.type('application/x-subrip; charset=utf-8');
+    res.set('Cache-Control', next?.ok ? 'max-age=3600' : 'no-store');
+    if (next?.ok) return res.send(await readFile(next.file));
+    return res.send(!next || next.again ? PREPARING : NO_OTHER);
+  }
   const result = await Promise.race([ensure(video, filename, log), timeout(config.subWaitMs)]);
   res.set('Access-Control-Allow-Origin', '*');
   res.type(ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
@@ -178,14 +190,31 @@ function start() {
     preloadAnimeList(log);
     startHousekeeping(log);
     if (config.selfCheck) runSelfCheck({ log }).catch((e) => log(`self-check stopped: ${e.message}`));
+    // After the self-check has marked its title as never translated.
+    resumeSearches(log).catch((e) => log(`resume failed: ${e.message}`));
   });
 
   // As PID 1 in a container Node ignores SIGTERM unless it is handled, which
   // makes `docker stop` wait out its 10 s grace period.
+  // Searches under way get up to 8 of those 10 s; what is left unfinished is
+  // started again by the next run.
+  let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
-      server.close(() => process.exit(0));
-      setTimeout(() => process.exit(0), 3000).unref();
+      if (stopping) return;
+      stopping = true;
+      const exit = () => process.exit(0);
+      const closed = new Promise((r) => server.close(r));
+      const searches = searchesSettled();
+      if (!searches) {
+        closed.then(exit);
+        setTimeout(exit, 3000).unref();
+        return;
+      }
+      log(`${signal}: waiting for the running searches`);
+      setTimeout(exit, 8000);
+      // A moment for the answers that were waiting on them.
+      searches.then(() => Promise.race([closed, timeout(500)])).then(exit);
     });
   }
 }

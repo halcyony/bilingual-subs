@@ -151,5 +151,11 @@ export const config = {
   // A third entry with the same subtitle as ASS and a larger Chinese line
   // (src/ass.js). LARGE_CHINESE=false turns it off.
   largeChinese: !/^(false|0|off|no)$/i.test(process.env.LARGE_CHINESE || ''),
+  // A "wrong subtitle? try next" entry, which serves the second best
+  // subtitle. NEXT_ENTRY=false turns it off.
+  nextEntry: !/^(false|0|off|no)$/i.test(process.env.NEXT_ENTRY || ''),
+  // Keep hearing-impaired text ("[door slams]", "(laughs)", "JOHN:") in the
+  // English line of a merged subtitle. SOUND_TAGS=false removes it.
+  soundTags: !/^(false|0|off|no)$/i.test(process.env.SOUND_TAGS || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
 };

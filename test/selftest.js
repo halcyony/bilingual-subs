@@ -271,8 +271,39 @@ await test('hearing-impaired extras are left out of the English line', () => {
   const out = mergeBilingual(
     [cue(3000, 5000, '嘿')],
     [cue(0, 2000, '[DOOR SLAMS]'), cue(3000, 5000, 'SKYLER: Hey.'), cue(6000, 8000, '- [laughs]\n- Yes. (sighs)'), cue(9000, 10000, '- Mal!\n- Cobb!')],
+    { soundTags: false },
   );
   assert.deepEqual(out.map((c) => c.text), ['嘿\nHey.', 'Yes.', '- Mal! - Cobb!']);
+});
+
+await test('sound tags and speaker labels are kept by default', () => {
+  const out = mergeBilingual(
+    [cue(3000, 5000, '嘿')],
+    [cue(0, 2000, '[DOOR SLAMS]'), cue(3000, 5000, 'SKYLER: Hey.'), cue(6000, 8000, '- [laughs]\n- Yes. (sighs)'), cue(9000, 10000, '[dramatic music\nplaying]'), cue(11000, 12000, '\u266a \u266a')],
+  );
+  assert.deepEqual(out.map((c) => c.text), ['[DOOR SLAMS]', '嘿\nSKYLER: Hey.', '- [laughs] - Yes. (sighs)', '[dramatic music playing]', '\u266a \u266a']);
+});
+
+await test('a sound-only cue takes no Chinese line and is not joined: Chinese attaches as without it', () => {
+  // the Chinese line overlaps the tag cue more than the dialogue cue
+  const zh = [cue(900, 3000, '快走')];
+  const en = [cue(0, 2400, '[alarm blaring]'), cue(2000, 3000, 'Go!')];
+  assert.deepEqual(mergeBilingual(zh, en).map((c) => c.text), ['[alarm blaring]', '快走\nGo!']);
+  // two dialogue cues under one Chinese line are still joined across a tag cue
+  const long = [cue(0, 4000, '如果让你回家  回到美国的孩子身边')];
+  const lines = [cue(0, 2000, 'MAL: How would you like to go home?'), cue(2000, 2100, '(sighs)'), cue(2100, 4000, 'To America. [rain] To your children.')];
+  assert.deepEqual(mergeBilingual(long, lines).map((c) => c.text), [
+    '如果让你回家  回到美国的孩子身边\nMAL: How would you like to go home? To America. [rain] To your children.',
+    '(sighs)',
+  ]);
+  const bare = mergeBilingual(long, lines, { soundTags: false });
+  assert.deepEqual(bare.map((c) => [c.start, c.end]), [[0, 4000]]);
+});
+
+await test('the 84-character join limit counts the text without tags', () => {
+  const zh = [cue(0, 4000, '你好')];
+  const en = [cue(0, 2000, `[a very long sound description here] ${'x'.repeat(40)}`), cue(2100, 4000, `JOHN: ${'y'.repeat(40)}`)];
+  assert.equal(mergeBilingual(zh, en).length, 1);
 });
 
 await test('the English reference is a whole file when there is one', () => {

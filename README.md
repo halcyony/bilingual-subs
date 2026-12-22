@@ -29,7 +29,9 @@ cp .env.example .env    # then fill in keys
 | `ZHSUB_URL` | the owner's Zimuku & SubHD Stremio add-on, base URL without a trailing slash (optional; on the VPS `http://stremio-zhsubtitle:7000`). Chinese only, no key |
 | `ZHSUB_TIMEOUT_MS` | how long its search may take (default 45000; it scrapes two sites, an uncached list took 23 s on the VPS) |
 | `ZHSUB_DOWNLOAD_TIMEOUT_MS` | how long one of its files may take (default 90000; an uncached Zimuku file took 45 s) |
+| `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
+| `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |
@@ -96,6 +98,14 @@ How it behaves:
   exists for another file name (the closest release name, then the newest),
   that one is served instead of the placeholder, with a note every 5 minutes
   that it is temporary and its timing may be off.
+* `Chinese-English (wrong subtitle? try next)` is the second best subtitle:
+  when it is first selected, the search runs again without the Chinese file
+  the main one used (never with machine translation) and the result is saved
+  beside it until the main one is rebuilt. With nothing else to offer it says
+  so. Each one found is listed in the weekly report.
+* A restart does not lose searches: on stop the server waits up to 8 s for
+  them, and those still unfinished (noted in `logs/searching.json`) are
+  started again on the next start, once, if less than 30 minutes old.
 * A last entry, `Chinese-English (large Chinese)`, is the same subtitle as an
   ASS file with a larger Chinese line, for players that honour ASS sizes.
 * Results are saved in `results/` per movie and release filename, so the
@@ -252,7 +262,11 @@ This setup follows the RedHair self-hosting guide, where apps join the
    builds the image and moves the `stable` tag; Dockhand's auto-update on this
    one container checks `stable` every 10 minutes; Actions then waits for the
    add-on's self-check at `/<ADDON_TOKEN>/health/deploy` and moves `stable` back
-   if it fails. It needs the repository secret `HEALTH_URL` (that full address)
+   if it fails. The self-check tries a film (`tt1375666`) and then a TV episode
+   (Friends S01E01). The episode fails it only when the add-on itself misbehaves
+   (status, list, file or exception), not when nothing is found or a source is
+   down. Those two are never machine-translated by the running add-on, and that
+   one episode does not prepare the next. It needs the repository secret `HEALTH_URL` (that full address)
    and the variable `AUTO_DEPLOY` set to `true`. To go back by hand, run the
    workflow **Set the live version**. Without all this: push, wait for the
    build, then use the stack's **Redeploy** button with **Pull images** ticked.
@@ -260,7 +274,8 @@ This setup follows the RedHair self-hosting guide, where apps join the
    `bilingual-subs` → Terminal) run `node bin/check-deploy.js`. It prints one
    line per check and exits 1 if any fails: the manifest's version equals
    `package.json`; a list request for Inception (`tt1375666`, or the IMDb id
-   given as an argument) has the right `lang`, a label and the right
+   given as an argument; an episode
+   id such as `tt0108778:1:1` is checked as an episode) has the right `lang`, a label and the right
    `Cache-Control`; once that list is finished, its subtitle file is a
    Chinese-English SRT kept for an hour; and the zhsubtitle add-on answers, if
    `ZHSUB_URL` is set. The token is shown as `TOKEN`. If the list is still

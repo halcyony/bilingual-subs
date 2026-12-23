@@ -14,6 +14,7 @@ import { classify, scriptOf, machineTranslationMarker, splitLangs, toSimplified 
 import { releaseMatch } from './release.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
+import { fillGaps } from './fill.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
@@ -289,6 +290,31 @@ async function otherReference({ reference, english, chinese, log }) {
     }
   }
   return null;
+}
+
+// English lines the chosen Chinese file left out, filled from the other human
+// Chinese files already downloaded (fill.js). Only files whose timing fits the
+// reference are used; one that was not aligned yet is aligned first.
+const FILL_FILES = 3;
+async function fillFromOthers({ out, best, others, refCues, log }) {
+  const usable = others.filter((c) => !c.ai && c.hash !== best.hash && !c.flags?.foreignPartsOnly && !c.flags?.multiPart
+    && (config.toSimplified || c.script === best.script));
+  let main = best.alignment?.cues || best.cues;
+  for (const c of usable.slice(0, FILL_FILES)) {
+    try {
+      const { cues, timing } = c.alignment || (await align(refCues, c.cues));
+      if (timing.kind === 'drift' && !timing.fixed) continue;
+      const other = config.toSimplified && c.script === 'traditional' ? cues.map((q) => ({ ...q, text: toSimplified(q.text) })) : cues;
+      const r = fillGaps(out, main, other);
+      if (!r.filled) continue;
+      log(`\n  ${r.filled} English line(s) without Chinese filled from ${c.id}`);
+      out = r.cues;
+      main = [...main, ...other];
+    } catch (e) {
+      log(`  not used to fill gaps: ${c.id}: ${e.message}`);
+    }
+  }
+  return out;
 }
 
 const normLine = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -734,6 +760,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   } else if (refCues) {
     mode = 'merged';
     out = mergeBilingual(best.alignment?.cues || best.cues, refCues, { soundTags });
+    if (config.fillGaps && reference) out = await fillFromOthers({ out, best, others: chinese.slice(1), refCues, log });
   } else {
     mode = 'chinese-only';
     out = best.cues;

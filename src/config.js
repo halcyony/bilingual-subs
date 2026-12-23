@@ -77,6 +77,9 @@ export const config = {
   // allowance is used up or it fails. Neither key set = no translation.
   // A Traditional Chinese result is converted to Simplified unless "false".
   toSimplified: process.env.TO_SIMPLIFIED !== 'false',
+  // English lines the Chinese file left out are filled from another human
+  // Chinese file of the same video (FILL_GAPS=false turns it off).
+  fillGaps: process.env.FILL_GAPS !== 'false',
   translate: {
     deeplKey: process.env.DEEPL_API_KEY || '',
     anthropicKey: process.env.ANTHROPIC_API_KEY || '',

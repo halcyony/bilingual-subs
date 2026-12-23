@@ -32,11 +32,13 @@ cp .env.example .env    # then fill in keys
 | `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
 | `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
-| `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree) |
+| `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree). Where the chosen file misses a whole stretch (CD1/CD2, a half file, a skipped scene), another human file fills it when its timing fits the English and there is further evidence that it is the same film |
 | `CLEAN_LINES` | `false` keeps adverts, translator credits and text mistakes as they are in the files (default: removed or repaired) |
 | `ENTRY_TRADITIONAL`, `ENTRY_PINYIN`, `ENTRY_JYUTPING` | `true` adds that entry to the list (default: off) |
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
-| `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found (ntfy style). Empty = off. Keep it private; it is never logged |
+| `CONSISTENT_NAMES` | `false` turns off giving each character one Chinese name across a show's episodes (default on; needs `ANTHROPIC_API_KEY`) |
+| `SAME_SOURCE` | `false` turns off keeping the same subtitle source through a season (default on) |
+| `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found. Easier: "Turn on phone alerts" on the settings page, which makes a private ntfy topic. Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |
@@ -227,6 +229,19 @@ the file is asked for; nothing is stored. Jyutping is the Cantonese reading of
 the written text, not a Cantonese translation. Idiom meanings come from
 [CC-CEDICT](https://cc-cedict.org) (via `cedict-json`), licensed
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), shortened here.
+
+**Character names.** When a title has 3 or more names, Claude is sent up to 150
+line pairs (never the whole subtitle) only to list the names and their Chinese
+forms, about US$0.001, inside the monthly translation limit. The names are kept
+per show in `logs/characters/<imdbId>.json`, and later episodes use the same
+form. Delete a show's file to start afresh.
+
+**Same source through a season.** When a Chinese file from the source used for
+earlier episodes (same translator tag, or same site and uploader or release
+group) is about as good as the best one, it is used, so names, wording and
+timing do not jump. It never wins over a better release match, a video hash
+match, a human translation or better timing. A source reported as wrong on two
+episodes of a season is no longer preferred.
 
 **Timing in Nuvio.** Nuvio's AutoSync only uses subtitle tracks inside the
 video file. For videos without them, turn on Settings > Playback > "Sync

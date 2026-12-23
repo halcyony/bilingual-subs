@@ -102,6 +102,43 @@ await test('a switch and the limit are saved and applied at once; Reset goes bac
   assert.deepEqual(JSON.parse(read(settingsFile)), {});
 });
 
+await test('phone alerts: one tap makes a private address; a test goes there; off again', async () => {
+  assert.match((await get('/settings')).text, /Phone alerts: off/);
+  const lines = [];
+  const realLog = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  const mocked = globalThis.fetch;
+  const sent = [];
+  let status = 200;
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).startsWith('https://ntfy.sh/')) return mocked(url, opts);
+    sent.push([String(url), opts.method, opts.body]);
+    return new Response('', { status });
+  };
+  try {
+    await post('/settings', { key: 'notifyUrl', value: 'on' });
+    const url = config.notifyUrl;
+    assert.match(url, /^https:\/\/ntfy\.sh\/subs-[0-9a-f]{32}$/);
+    assert.ok((await get('/settings')).text.includes(url.split('/').pop()), 'the topic to type into the app');
+    assert.equal((await post('/settings/test-alert', {}, { 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal(sent.length, 0);
+    const r = await post('/settings/test-alert', {});
+    assert.deepEqual([r.status, r.location], [303, '../settings?alert=sent']);
+    assert.deepEqual(sent, [[url, 'POST', 'Test alert from your subtitle add-on']]);
+    assert.equal((await post('/settings/test-alert', {})).status, 400, 'not again within 5 seconds');
+    assert.match((await get('/settings?alert=sent')).text, /Test sent/);
+    for (const value of ['https://evil.test/x', 'http://169.254.169.254/']) assert.equal((await post('/settings', { key: 'notifyUrl', value })).status, 400);
+    assert.equal(config.notifyUrl, url);
+    await post('/settings', { key: 'notifyUrl', value: 'off' });
+    assert.equal(config.notifyUrl, '');
+    assert.ok(!lines.join('\n').includes(url.split('/').pop()), 'the address is not logged');
+    await post('/settings', { key: 'notifyUrl', reset: '1' });
+  } finally {
+    globalThis.fetch = mocked;
+    console.log = realLog;
+  }
+});
+
 await test('unknown keys, extra fields, bad values and large bodies are refused', async () => {
   const before = read(settingsFile);
   for (const body of [
@@ -247,6 +284,58 @@ await test('a search under way when the report arrives is rebuilt afterwards', a
   await running;
   await jobs.rebuildsSettled();
   for (const name of ['one.1080p.WEB.mkv', 'two.1080p.WEB.mkv']) assert.doesNotMatch(read(file(3, name)), /甲/, name);
+});
+
+await test('status: a subtitle file that is someone else\'s machine translation is said to be one', async () => {
+  const { recordJob } = await import('../src/report.js');
+  const cues = '1\n00:00:01,000 --> 00:00:02,000\n甲\nHi\n';
+  const ai = await recordJob(video(20), 'ai.mkv', { result: { mode: 'merged', srt: cues, chosen: { id: 'subdl:ai', ai: 'machine_translated flag' } } });
+  const human = await recordJob(video(21), 'human.mkv', { result: { mode: 'merged', srt: cues, chosen: { id: 'subdl:human', ai: null } } });
+  const ours = await recordJob(video(22), 'ours.mkv', { result: { mode: 'translated', srt: cues, chosen: { id: 'x (claude)', ai: 'machine-translated by claude' } } });
+  assert.deepEqual([ai.aiFile, human.aiFile, ours.aiFile], [true, undefined, undefined]);
+  const { text } = await get('/status');
+  const section = (n) => text.split('<section>').find((s) => s.includes(imdb(n)));
+  assert.match(section(20), /Chinese: machine translated by someone else/);
+  assert.doesNotMatch(section(20), /existing subtitle file/);
+  assert.match(section(21), /existing subtitle file/);
+  assert.doesNotMatch(section(21), /someone else/);
+  assert.match(section(22), /Chinese: machine translation by claude/);
+});
+
+await test('status: titles played from a saved subtitle are listed, the latest first', async () => {
+  const { candidates } = await import('../src/watch.js');
+  await candidates(); // after every play noted so far
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const record = (n, name, at) => ({ at, id: imdb(n), imdbId: imdb(n), season: null, episode: null, file: name, title: `Film ${n}`, outcome: 'merged', zh: 'subdl:1', en: null, engine: null, warnings: [] });
+  writeFileSync(path.join(process.env.LOGS_DIR, 'jobs.jsonl'), [record(30, 'old.mkv', now - 9 * DAY), record(31, 'new.mkv', now - 2 * DAY), record(32, 'fresh.mkv', now - DAY), record(33, 'gone.mkv', now - 70 * DAY)].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const save = (v, name, zh) => {
+    const key = jobs.jobKey(v, name);
+    writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.srt`), '1\n00:00:01,000 --> 00:00:02,000\n甲\nHi\n');
+    writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.meta.json`), JSON.stringify({ at: now - 40 * DAY, mode: 'bilingual', zh }));
+  };
+  const check = { imdbId: 'tt1375666', season: null, episode: null };
+  save(video(34), 'saved.mkv', 'subdl:2'); // no record left of its search
+  save(check, null, 'subdl:3');
+  const items = [
+    [video(30), 'old.mkv', now - 1000],
+    [video(32), 'fresh.mkv', now - DAY + 60 * 1000], // fetched right after the search
+    [video(34), 'saved.mkv', now - 2000],
+    [video(35), 'nothing-saved.mkv', now],
+    [check, null, now], // the self-check's own request
+  ];
+  writeFileSync(path.join(process.env.LOGS_DIR, 'watch.json'), JSON.stringify({ items: Object.fromEntries(items.map(([v, name, playedAt]) => [jobs.jobKey(v, name), { video: v, filename: name, playedAt }])) }));
+  const { text } = await get('/status');
+  const sections = text.split('<section>').slice(1);
+  assert.deepEqual(sections.map((s) => /tt\d{7}/.exec(s)[0]), [30, 34, 32, 31, 33].map(imdb));
+  const played = sections.map((s) => s.includes('Played from the saved subtitle'));
+  assert.deepEqual(played, [true, true, false, false, false]);
+  assert.match(sections[1], /One file with both languages/);
+  assert.match(sections[1], /This one was wrong/);
+  // an unreadable watch.json leaves the searched titles
+  writeFileSync(path.join(process.env.LOGS_DIR, 'watch.json'), '{');
+  const after = (await get('/status')).text;
+  assert.deepEqual(after.split('<section>').slice(1).map((s) => /tt\d{7}/.exec(s)[0]), [32, 31, 30, 33].map(imdb));
 });
 
 srv.close();

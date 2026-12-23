@@ -1008,9 +1008,12 @@ await test('self-check: tries a TV episode after the film, and fails only for wh
   const express = (await import('express')).default;
   const { rmSync } = await import('node:fs');
   const m = await prefetchMock(); // Cinemeta, OpenSubtitles and a translator that must not be called
-  const saved = { port: config.port, subWaitMs: config.subWaitMs, commit: config.commit };
+  const saved = { port: config.port, subWaitMs: config.subWaitMs, answerWaitMs: config.answerWaitMs, commit: config.commit };
   config.commit = 'abc1234';
   config.subWaitMs = 200;
+  // The list waits for the search, so that a busy machine does not turn one try
+  // into two; only the hung search below is answered early.
+  config.answerWaitMs = 20000;
   // What the wrapper in front of the real app breaks for the episode's list.
   let broken = null;
   const front = express();
@@ -1107,6 +1110,7 @@ await test('self-check: tries a TV episode after the film, and fails only for wh
     clear();
     m.noChinese.delete('tt108778:1:1');
     m.hang.add('tt108778:1:1');
+    config.answerWaitMs = saved.answerWaitMs;
     assert.equal(await run({ budgetMs: 0 }), 'abc1234 passed', logs.join('\n'));
     assert.equal(asked.filter((id) => id === CHECK_EPISODE).length, 1);
     m.hang.clear();

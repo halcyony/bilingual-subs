@@ -1,9 +1,13 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import express from 'express';
 import { config } from './config.js';
 import { parseVideoId, videoKey, videoLabel } from './episode.js';
 import { isRebuilding, readVerdicts, reportBad, savedResult, undoReport } from './jobs.js';
 import { realNameOf, tellsVersion } from './names.js';
 import { emptyChinese, readRecords } from './report.js';
+import { CHECK_EPISODE, CHECK_TITLE } from './selfcheck.js';
+import { notify } from './watch.js';
 import { OPTIONS, changeSetting, defaultOf, isSaved, parseValue, valueOf } from './settings.js';
 
 // Two private pages for the owner's phone: <token>/status (what was chosen for
@@ -11,6 +15,9 @@ import { OPTIONS, changeSetting, defaultOf, isSaved, parseValue, valueOf } from 
 // Plain HTML forms, no scripts. All links are relative, so the token is never
 // written into a page.
 const TITLES = 30;
+// A play this long after the search is one of the saved result; sooner it is
+// the player fetching what it has just asked for.
+const PLAYED_AGAIN_MS = 60 * 60 * 1000;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -71,8 +78,8 @@ function warningText(w) {
   return w;
 }
 
-// The latest record for each title and file name, newest first. "Try next"
-// records are about the second subtitle, so they only add their warning.
+// The latest record for each title and file name. "Try next" records are about
+// the second subtitle, so they only add their warning.
 function latest(records) {
   const rows = new Map();
   const asked = new Map();
@@ -82,15 +89,52 @@ function latest(records) {
     if (r.another) asked.set(key, r.warnings || []);
     else if (!rows.has(key) || rows.get(key).at <= r.at) rows.set(key, r);
   }
-  return [...rows.entries()]
-    .map(([key, r]) => ({ ...r, warnings: [...(r.warnings || []), ...(asked.get(key) || [])] }))
-    .sort((a, b) => b.at - a.at)
-    .slice(0, TITLES);
+  return new Map([...rows.entries()]
+    .map(([key, r]) => [key, { ...r, warnings: [...(r.warnings || []), ...(asked.get(key) || [])] }]));
+}
+
+// When titles were last played, from logs/watch.json (src/watch.js keeps it
+// for 30 days). The self-check's own requests are not plays.
+async function plays() {
+  let items = {};
+  try {
+    items = JSON.parse(await readFile(path.join(config.logsDir, 'watch.json'), 'utf8')).items || {};
+  } catch {
+    return [];
+  }
+  return Object.values(items).filter((i) => typeof i?.video?.imdbId === 'string' && Number.isFinite(i.playedAt))
+    .filter((i) => i.filename || ![CHECK_TITLE, CHECK_EPISODE].includes(videoKey(i.video)));
+}
+
+// The rows of the page, the latest searched or played first. A title played
+// from a saved result long after its search moves up; one whose record is gone
+// is listed from the saved result.
+async function recent(records) {
+  const rows = latest(records);
+  for (const p of await plays()) {
+    const video = videoOf(p.video);
+    const file = p.filename || null;
+    const key = `${videoLabel(video)}|${file || ''}`;
+    const r = rows.get(key);
+    if (r) {
+      if (p.playedAt - r.at >= PLAYED_AGAIN_MS) rows.set(key, { ...r, playedAt: p.playedAt });
+      continue;
+    }
+    const saved = await savedResult(video, file);
+    if (!saved) continue;
+    const title = records.findLast((x) => x?.imdbId === video.imdbId && x.title)?.title ?? null;
+    rows.set(key, { ...video, id: videoLabel(video), file, title, at: null, playedAt: p.playedAt, outcome: saved.mode || null, zh: saved.zh ?? null, en: null, engine: null, warnings: [] });
+  }
+  const when = (r) => r.playedAt ?? r.at;
+  return [...rows.values()].sort((a, b) => when(b) - when(a)).slice(0, TITLES);
 }
 
 const videoOf = (r) => ({ imdbId: r.imdbId, season: r.season ?? null, episode: r.episode ?? null });
 
-async function row(r, verdicts) {
+const time = (ms) => new Date(ms).toLocaleString('sv-SE').slice(0, 16);
+
+// `aiFiles`: ids of subtitle files that are someone else's machine translation.
+async function row(r, verdicts, aiFiles) {
   const video = videoOf(r);
   const vk = videoKey(video);
   const saved = await savedResult(video, r.file);
@@ -98,8 +142,10 @@ async function row(r, verdicts) {
   const zh = saved && saved.zh !== undefined ? saved.zh : r.zh;
   const translated = saved?.mode ? saved.mode === 'translated' : r.outcome === 'translated';
   const lines = [];
-  lines.push(`<p>${esc(outcomeText(r.outcome))}</p>`);
+  if (r.outcome) lines.push(`<p>${esc(outcomeText(r.outcome))}</p>`);
+  if (r.playedAt) lines.push(`<p>Played from the saved subtitle: ${esc(time(r.playedAt))}</p>`);
   if (translated) lines.push(`<p>Chinese: machine translation${r.engine ? ` by ${esc(r.engine)}` : ''}</p>`);
+  else if (aiFiles.has(zh || r.zh)) lines.push('<p>Chinese: machine translated by someone else</p>');
   else if (zh || r.zh) lines.push('<p>Chinese: an existing subtitle file, not translated by this add-on</p>');
   const used = [zh && `Chinese from ${sourceOf(zh)} (${zh})`, r.en && `English from ${sourceOf(r.en)} (${r.en})`].filter(Boolean);
   if (used.length) lines.push(`<p class="small">${esc(used.join('; '))}</p>`);
@@ -123,7 +169,7 @@ async function row(r, verdicts) {
   }
   return `<section>
 <h2>${esc(r.title || r.imdbId)}${r.season != null ? ` ${esc(videoLabel(video).split(' ')[1] || '')}` : ''}</h2>
-<p class="small">${esc(new Date(r.at).toLocaleString('sv-SE').slice(0, 16))} | ${esc(videoLabel(video))}${r.file ? ` | ${esc(r.file)}` : ''}</p>
+<p class="small">${r.at ? `${esc(time(r.at))} | ` : ''}${esc(videoLabel(video))}${r.file ? ` | ${esc(r.file)}` : ''}</p>
 ${lines.join('\n')}
 </section>`;
 }
@@ -136,18 +182,41 @@ async function statusPage() {
   } catch {
     broken = '<p><strong>The saved reports (logs/verdicts.json) cannot be read.</strong></p>';
   }
+  const records = await readRecords();
+  const aiFiles = new Set(records.filter((r) => r?.aiFile && r.zh).map((r) => r.zh));
   const rows = [];
-  for (const r of latest(await readRecords())) rows.push(await row(r, verdicts));
+  for (const r of await recent(records)) rows.push(await row(r, verdicts, aiFiles));
   return page('Recent titles', broken + (rows.join('\n') || '<p>Nothing has been searched yet.</p>'));
 }
 
 const shown = (o, v) => {
-  if (o.kind === 'bool') return v ? 'on' : 'off';
+  if (o.kind === 'bool' || o.kind === 'alerts') return v ? 'on' : 'off';
   return v === null ? 'no limit' : `US$${v}`;
 };
 
-function settingsPage() {
+// Phone alerts: turning them on makes a private ntfy topic to subscribe to.
+function alertsSection(o, note) {
+  const url = valueOf(o.key);
+  const topic = /^https:\/\/ntfy\.sh\/([\w-]+)$/.exec(url)?.[1];
+  const how = topic
+    ? `<p>1. Install the free <strong>ntfy</strong> app from the App Store or Play Store.</p>
+<p>2. In the app, add a subscription (the + button) with this topic name:<br><code>${esc(topic)}</code></p>
+<p>3. Come back here and send a test.</p>
+<p class="small">Keep the name private: anyone who has it can read the alerts. They pass through ntfy.sh and hold the title only.</p>`
+    : '<p class="small">The address was set on the server.</p>';
+  return `<section>
+<h2>${esc(o.label)}: ${url ? 'on' : 'off'}</h2>
+<p class="small">${esc(o.help)}</p>
+${note ? `<p><strong>${esc(note)}</strong></p>` : ''}
+${url ? `${how}${form('settings/test-alert', {}, 'Send a test alert')}${form('settings', { key: o.key, value: 'off' }, 'Turn off')}` : form('settings', { key: o.key, value: 'on' }, 'Turn on phone alerts')}
+</section>`;
+}
+
+const ALERT_NOTES = { sent: 'Test sent. It should reach your phone within a minute.', failed: 'The test could not be sent. Try again later.' };
+
+function settingsPage(alert) {
   const sections = OPTIONS.map((o) => {
+    if (o.kind === 'alerts') return alertsSection(o, ALERT_NOTES[alert]);
     const value = valueOf(o.key);
     const control = o.kind === 'bool'
       ? form('settings', { key: o.key, value: value ? 'off' : 'on' }, value ? 'Turn off' : 'Turn on')
@@ -193,7 +262,7 @@ const refuse = (res, status = 400) => res.status(status).type('text/plain').send
 export function pagesRouter(log = console.log) {
   const router = express.Router();
   if (!config.addonToken) return router;
-  const paths = ['/status', '/status/report', '/status/undo', '/settings'];
+  const paths = ['/status', '/status/report', '/status/undo', '/settings', '/settings/test-alert'];
   router.use(paths, (req, res, next) => {
     res.set({
       'Cache-Control': 'no-store',
@@ -210,7 +279,7 @@ export function pagesRouter(log = console.log) {
   // "status/" would break the relative links: sent back to "status".
   const show = (name, render) => handle(async (req, res) => {
     if (req.path.endsWith('/')) return res.redirect(303, `../${name}`);
-    res.type('text/html; charset=utf-8').send(await render());
+    res.type('text/html; charset=utf-8').send(await render(req));
   });
   const post = [
     (req, res, next) => (sameOrigin(req) ? next() : refuse(res, 403)),
@@ -218,7 +287,7 @@ export function pagesRouter(log = console.log) {
   ];
 
   router.get('/status', show('status', statusPage));
-  router.get('/settings', show('settings', async () => settingsPage()));
+  router.get('/settings', show('settings', async (req) => settingsPage(req.query.alert === 'sent' || req.query.alert === 'failed' ? req.query.alert : null)));
 
   router.post('/status/report', post, handle(async (req, res) => {
     const body = fields(req.body, ['video', 'file', 'zh']);
@@ -248,8 +317,17 @@ export function pagesRouter(log = console.log) {
     const value = body.reset === undefined ? parseValue(option, body.value) : undefined;
     if (body.reset === undefined && value === undefined) return refuse(res);
     await changeSetting(option.key, value);
-    log(`settings: ${option.key} ${value === undefined ? 'reset' : `set to ${value}`}`);
+    // The alerts address is private: not in the log.
+    log(`settings: ${option.key} ${value === undefined ? 'reset' : `set to ${option.kind === 'alerts' ? (value ? 'on' : 'off') : value}`}`);
     res.redirect(303, 'settings');
+  }));
+
+  let lastTest = 0;
+  router.post('/settings/test-alert', post, handle(async (req, res) => {
+    if (!fields(req.body, []) || Date.now() - lastTest < 5000) return refuse(res);
+    lastTest = Date.now();
+    const sent = await notify('Test alert from your subtitle add-on', log);
+    res.redirect(303, `../settings?alert=${sent ? 'sent' : 'failed'}`);
   }));
 
   // A body that is too large or unreadable.

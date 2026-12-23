@@ -56,6 +56,7 @@ export async function search({ imdbId, season, episode }, log) {
       id: `${NAME}:${urlPath.replace(/^\/subtitle\//, '').replace(/\.zip$/, '') || s.sd_id || i}`,
       releases: [s.release_name, s.name, ...(s.releases || [])].filter(Boolean),
       labelLang: lang.startsWith('en') ? 'en' : lang,
+      uploader: s.author && !/^anonymous$/i.test(s.author) ? String(s.author) : null, // src/season.js
       downloads: 0, // SubDL's API does not expose download counts
       flags: { aiTranslated: false, machineTranslated: false },
       text: [s.release_name, s.name, s.comment, s.author].filter(Boolean).join(' '),

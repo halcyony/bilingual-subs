@@ -88,10 +88,10 @@ export function formatSpend({ month, usd, limitUsd, translations }) {
   return `${prefix}US$${usd.toFixed(2)}${limit}, ${translations} translations`;
 }
 
-const addSpend = (usd) => (usd > 0 ? changeSpend((s) => { s.usd += usd; }) : Promise.resolve());
+export const addSpend = (usd) => (usd > 0 ? changeSpend((s) => { s.usd += usd; }) : Promise.resolve());
 
 const claudePrice = () => config.translate.claudePrices[config.translate.claudeModel] ?? config.translate.claudePrices.other;
-const claudeCost = (usage = {}) => {
+export const claudeCost = (usage = {}) => {
   const p = claudePrice();
   const input = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
   return (input * p.input + (usage.output_tokens || 0) * p.output) / 1e6;
@@ -204,7 +204,7 @@ const SCHEMA = {
 };
 
 let client = null;
-const anthropic = () =>
+export const anthropic = () =>
   (client ??= new Anthropic({
     apiKey: config.translate.anthropicKey,
     maxRetries: 2,

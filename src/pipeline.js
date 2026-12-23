@@ -17,6 +17,7 @@ import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
 import { cleanCues } from './clean.js';
+import { consistentNames } from './characters.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
@@ -507,7 +508,7 @@ function noSubtitles(trouble, why = '') {
 // (an AI Chinese file from a site is still discarded for them). The result is
 // rebuilt like a degraded one, so a human Chinese subtitle replaces it once
 // one is uploaded; the translation itself is cached.
-async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags }) {
+async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video }) {
   if (!translationConfigured()) return null;
   const reference = pickEnglishReference(english.filter((c) => c.byId));
   if (!reference) return null;
@@ -529,7 +530,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     return null;
   }
   const zh = reference.cues.map((c, i) => ({ start: c.start, end: c.end, text: t.lines[i] })).filter((c) => c.text);
-  const out = mergeBilingual(zh, reference.cues, { soundTags });
+  const out = await consistentNames(mergeBilingual(zh, reference.cues, { soundTags }), { ...video, human: false, log });
   // Say once, at the start, that the Chinese is machine-made.
   const note = '【机器翻译】';
   if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
@@ -693,7 +694,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     log(`  English was only found by name search (${english.length} file(s)): not used as the timing reference`);
     english = [];
   }
-  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags })) || Promise.reject(noSubtitles(trouble));
+  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video })) || Promise.reject(noSubtitles(trouble));
   if (!chinese.length) return lastResort();
 
   let reference = pickEnglishReference(english);
@@ -818,10 +819,13 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     if (r.removed || r.cut) log(`== Adverts and credits: ${r.removed} cue(s) removed, ${r.cut} trimmed`);
     return r.cues;
   };
-  const shown = tidy(out);
+  // One Chinese name per character (src/characters.js); `translate: false` searches never ask.
+  const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
+  const shown = await consistentNames(tidy(out), { ...names, ask: translate });
+  const shownSecond = second && await consistentNames(tidy(second), { ...names, ask: false });
   return {
     srt: toSrt(shown),
-    altSrt: second ? toSrt(tidy(second)) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
+    altSrt: second ? toSrt(shownSecond) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
     altShiftMs: second ? null : alt?.shiftMs ?? null,
     mode,
     chosen: best,

@@ -175,4 +175,7 @@ export const config = {
   // Told the title of each better subtitle found (src/watch.js): a plain-text
   // POST, ntfy style. Empty = off. Keep it private; it is never logged.
   notifyUrl: process.env.NOTIFY_URL || '',
+  // One Chinese name per character across a show's episodes (src/characters.js).
+  // Needs the Anthropic key. CONSISTENT_NAMES=false turns it off.
+  consistentNames: !/^(false|0|off|no)$/i.test(process.env.CONSISTENT_NAMES || ''),
 };

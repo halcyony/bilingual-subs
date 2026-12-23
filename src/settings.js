@@ -17,6 +17,7 @@ export const OPTIONS = [
   { key: 'entryPinyin', label: 'Pinyin entry', kind: 'bool', help: 'An extra choice with pinyin above the Chinese.' },
   { key: 'entryJyutping', label: 'Jyutping entry', kind: 'bool', help: 'An extra choice with the Cantonese reading of the written Chinese.' },
   { key: 'idiomNotes', label: 'Idiom meanings', kind: 'bool', help: 'A short English meaning under idioms, in the pinyin and Jyutping entries.' },
+  { key: 'consistentNames', label: 'Consistent character names', kind: 'bool', help: 'One Chinese name per character. Needs the Anthropic key; counts toward the monthly limit.' },
   { key: 'translate.monthlyLimitUsd', label: 'Monthly translation limit (US$)', kind: 'usd', min: 0, max: 20, help: '0 turns machine translation off.' },
 ];
 

@@ -18,6 +18,7 @@ export const OPTIONS = [
   { key: 'entryJyutping', label: 'Jyutping entry', kind: 'bool', help: 'An extra choice with the Cantonese reading of the written Chinese.' },
   { key: 'idiomNotes', label: 'Idiom meanings', kind: 'bool', help: 'A short English meaning under idioms, in the pinyin and Jyutping entries.' },
   { key: 'consistentNames', label: 'Consistent character names', kind: 'bool', help: 'One Chinese name per character. Needs the Anthropic key; counts toward the monthly limit.' },
+  { key: 'sameSource', label: 'Same source through a season', kind: 'bool', help: 'Among about equal files, keep the one used for earlier episodes.' },
   { key: 'translate.monthlyLimitUsd', label: 'Monthly translation limit (US$)', kind: 'usd', min: 0, max: 20, help: '0 turns machine translation off.' },
 ];
 

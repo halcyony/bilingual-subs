@@ -178,4 +178,7 @@ export const config = {
   // One Chinese name per character across a show's episodes (src/characters.js).
   // Needs the Anthropic key. CONSISTENT_NAMES=false turns it off.
   consistentNames: !/^(false|0|off|no)$/i.test(process.env.CONSISTENT_NAMES || ''),
+  // Among about equal Chinese files, episodes of a season keep the source used
+  // before (src/season.js). SAME_SOURCE=false turns it off.
+  sameSource: !/^(false|0|off|no)$/i.test(process.env.SAME_SOURCE || ''),
 };

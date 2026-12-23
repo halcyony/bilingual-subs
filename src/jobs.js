@@ -7,6 +7,7 @@ import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, ne
 import { recordJob, watchLine } from './report.js';
 import { releaseMatch } from './release.js';
 import { realNameOf } from './names.js';
+import { noteEpisode } from './season.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -233,6 +234,7 @@ async function save(key, result, video, filename) {
   await writeAtomic(srtPath(key), result.srt);
   await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null });
   await rm(failPath(key), { force: true });
+  if (result.mode !== 'translated') await noteEpisode(video, result.chosen);
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
 

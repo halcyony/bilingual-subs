@@ -103,8 +103,8 @@ await test('while its search runs, the subtitle of the real name stands in, befo
 });
 
 await test('labels: a name that does not say the version is marked as a guess, until the real name is known', async () => {
-  for (const n of [GOOD, REAL, 'House.S01E06.720p.WEB-DL-GRP.mkv', 'Show.S01E01.NF.mkv']) assert.equal(tellsVersion(n), true, n);
-  for (const n of [SCRAMBLED, 'The Legend 1993.mkv', 'S01E01.mkv']) assert.equal(tellsVersion(n), false, n);
+  for (const n of ['Film.1999.1080p-GRP.mkv', GOOD, REAL, 'House.S01E06.720p.WEB-DL-GRP.mkv', 'Show.S01E01.NF.mkv']) assert.equal(tellsVersion(n), true, n);
+  for (const n of [SCRAMBLED, 'The Legend 1993.mkv', 'S01E01.mkv', 'Spider-Man.mkv', 'WALL-E.mkv']) assert.equal(tellsVersion(n), false, n);
   const answer = async (n, name, size) => (await play(n, name, size)).subtitles;
   m.titles.set(13, ['A', 'B']);
   writeFileSync(fileOf(13, SCRAMBLED, 'srt'), 'main');

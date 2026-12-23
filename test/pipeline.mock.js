@@ -1372,7 +1372,21 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
     assert.equal(r.altSrt, null);
     assert.ok(!/is a guess/.test(out.join('\n')));
+    // A bilingual file kept in its own timing: the second entry must differ from
+    // that, not from the reference.
+    const shifted = (list, ms) => list.map((c) => ({ ...c, start: c.start + ms, end: c.end + ms }));
+    files.ec = shifted(files.eb, 3000);
+    files.zy = files.ec.map((c, i) => ({ ...c, text: `${zhLines[i % zhLines.length]}\n${c.text}` }));
+    names.zy = 'Film One';
+    names.ec = names.eb;
+    listed = ['eb', 'ec', 'zy', 'zb'];
+    r = await go('Film One.mkv');
+    assert.equal(r.mode, 'bilingual', out.join('\n'));
+    const firstTime = (srt) => srt.match(/\d\d:\d\d:\d\d,\d+/)[0];
+    assert.ok(r.altSrt);
+    assert.notEqual(firstTime(r.altSrt), firstTime(r.srt), out.join('\n'));
     // an episode works the same way
+    listed = ['eb', 'ea', 'zb', 'za'];
     r = await run({ imdbId: 'tt0412142', season: 1, episode: 6, release: '0760424bae9d9e0afc932320567f0519.mkv', translate: false, log: (l) => out.push(l) });
     assert.ok(r.altSrt && r.altSrt !== r.srt, out.join('\n'));
     // the first reference fits: nothing changes

@@ -27,10 +27,11 @@ export function isScrambled(name) {
   return /^[a-z0-9]{12,}$/i.test(stem);
 }
 // Whether a file name says anything about which version it is. Without that,
-// picking the file that sets the timing is a guess.
+// picking the file that sets the timing is a guess. A last word after a hyphen
+// is a release group only next to a resolution ("Spider-Man.mkv" has none).
 export function tellsVersion(name) {
   const c = clues(name);
-  return Boolean(c.source || c.group || c.editions || serviceFamilies(name).size);
+  return Boolean(c.source || (c.group && features(name).resolution) || c.editions || serviceFamilies(name).size);
 }
 // Worth lending: names where the video came from.
 const isUseful = (name) => Boolean(name) && !isScrambled(name) && Boolean(clues(name).source);

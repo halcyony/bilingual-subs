@@ -320,17 +320,18 @@ async function fillFromOthers({ out, best, others, refCues, log }) {
 }
 
 // The file name says nothing about the version, so `reference` was a guess.
-// The next likely English file with different timing (another cut, or a shift)
+// The next likely English file timed differently from the output (another cut, or a shift)
 // gives a second version of the output, for the second entry. The same Chinese
 // file is used when it fits, else the best one that does. Null when every
-// English file looked at has the reference's timing, or no Chinese fits.
-async function otherVersion({ reference, english, chinese, rejected, soundTags, log }) {
-  let left = english.filter((c) => c !== reference && !c.ai && !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
+// English file looked at has the output's timing, or no Chinese fits. `skip` is
+// the English file the output is known to be timed to.
+async function otherVersion({ out, skip, english, chinese, rejected, soundTags, log }) {
+  let left = english.filter((c) => c !== skip && !c.ai && !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
   for (let i = 0; i < MAX_OTHER_REFERENCES && left.length; i++) {
     const other = pickEnglishReference(left);
     left = left.filter((c) => c !== other);
     try {
-      const { timing, medianShiftMs } = await align(reference.cues, other.cues);
+      const { timing, medianShiftMs } = await align(out, other.cues);
       if (timing.kind !== 'drift' && Math.abs(medianShiftMs) < ALT_MIN_MS) continue;
       for (const c of [...chinese.slice(0, ALIGN_TOP), ...rejected.slice(0, ALIGN_TOP)]) {
         const a = await align(other.cues, c.cues);
@@ -807,7 +808,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   const alt = alternateTiming(chinese, outOffsetMs);
   const guess = Boolean(release) && !tellsVersion(release) && Boolean(reference) && !reference.release.hashMatch;
   if (guess) log('== The file name does not say which version this is: the timing is a guess');
-  const second = guess ? await otherVersion({ reference, english, chinese, rejected, soundTags, log }) : null;
+  const second = guess ? await otherVersion({ out, skip: mode === 'merged' ? reference : null, english, chinese, rejected, soundTags, log }) : null;
   if (alt && !second) log(`== Alternative timing: ${(alt.shiftMs / 1000).toFixed(2)}s (${alt.support} other subtitle file${alt.support > 1 ? 's' : ''} use it)`);
   return {
     srt: toSrt(out),

@@ -16,6 +16,7 @@ import { tellsVersion } from './names.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
+import { cleanCues } from './clean.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
@@ -810,9 +811,17 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   if (guess) log('== The file name does not say which version this is: the timing is a guess');
   const second = guess ? await otherVersion({ out, skip: mode === 'merged' ? reference : null, english, chinese, rejected, soundTags, log }) : null;
   if (alt && !second) log(`== Alternative timing: ${(alt.shiftMs / 1000).toFixed(2)}s (${alt.support} other subtitle file${alt.support > 1 ? 's' : ''} use it)`);
+  // Adverts, credits and text mistakes out of what is served (src/clean.js).
+  const tidy = (cues) => {
+    if (!config.cleanLines) return cues;
+    const r = cleanCues(cues);
+    if (r.removed || r.cut) log(`== Adverts and credits: ${r.removed} cue(s) removed, ${r.cut} trimmed`);
+    return r.cues;
+  };
+  const shown = tidy(out);
   return {
-    srt: toSrt(out),
-    altSrt: second ? toSrt(second) : alt ? toSrt(out.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
+    srt: toSrt(shown),
+    altSrt: second ? toSrt(tidy(second)) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
     altShiftMs: second ? null : alt?.shiftMs ?? null,
     mode,
     chosen: best,

@@ -59,6 +59,16 @@ const MIN_NEAR_PAIRS = 3;
 const REPEAT_MS = 8000;
 const REPEAT_ALIKE = 0.6;
 
+// Subtitle files also carry text nobody says: credits of the subtitle group,
+// signs and place names. Credits are known by their words; a sign shows as far
+// more Chinese than the English line has words for.
+const CREDITS = /字幕|翻译|校对|校對|翻譯|听译|聽譯|时间轴|時間軸|压制|壓制|制作组|製作組|论坛|論壇|仅供|僅供|禁止|www\.|https?:/i;
+const WORD = /[a-z][a-z'’]*/gi;
+function couldSay(english, chinese) {
+  const words = (english.match(WORD) || []).length;
+  return words > 0 && chars(chinese).length <= 2 + 3 * words && !CREDITS.test(chinese);
+}
+
 const agrees = (pairs, min, share) => pairs.length >= min && pairs.filter((p) => p.alike >= ALIKE).length >= share * pairs.length;
 
 // `cues`: merged output ("Chinese\nEnglish"). `main`: the Chinese cues it was
@@ -86,6 +96,7 @@ export function fillGaps(cues, main, other) {
     });
     const cue = cues[best];
     if (!cue || HAN.test(cue.text) || isSoundOnly(cue.text)) continue;
+    if (!couldSay(cue.text, z.text)) continue;
     if (bestOv < 0.5 * Math.min(z.end - z.start, cue.end - cue.start)) continue;
     if (!agrees(pairs.filter((p) => Math.abs(p.at - z.start) <= NEAR_MS), MIN_NEAR_PAIRS, NEAR_SHARE)) continue;
     if (mine.some((m) => m.start < z.end + REPEAT_MS && m.end > z.start - REPEAT_MS && alike(m.text, z.text) >= REPEAT_ALIKE)) continue;

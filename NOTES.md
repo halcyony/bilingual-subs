@@ -135,4 +135,6 @@ The Legend (1993, Extended Cut): 181 of 1,478 lines had no Chinese, because the 
 
 Timing alone does not prove that two files belong together: a Breaking Bad file aligned to The Wandering Earth passed the timing check. The text does. Share of lines on screen together that have at least a third of their characters in common, measured on cached files: same video 0.64 to 1.00 (The Legend, Infernal Affairs, House S01E01, The Wandering Earth, Inception), another title 0.01 to 0.04. The rule asks for 0.3 over the whole file and 0.5 within a minute of the line.
 
+Before-and-after on 20 real titles (`lead/reports/v0.12.0-before-after.md`): 12 lines filled, 2 of them wrong (a place name under a person's name, subtitle credits under a music mark). Since then a line is not taken when it reads like credits, or is far longer than the English has words for.
+
 Not done: bilingual files are not filled, and nothing is downloaded or translated for it.

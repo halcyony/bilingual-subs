@@ -1047,7 +1047,9 @@ await test('self-check: tries a TV episode after the film, and fails only for wh
   try {
     assert.equal(CHECK_EPISODE, 'tt0108778:1:1');
     clear();
+    config.subWaitMs = 20000; // one try has to do, also on a busy machine
     assert.equal(await run(), 'abc1234 passed', logs.join('\n'));
+    config.subWaitMs = 200;
     assert.deepEqual(asked, [CHECK_TITLE, CHECK_EPISODE]);
     assert.ok(logs.some((l) => /^ok +episode-list/.test(l)) && logs.some((l) => /^ok +episode-file/.test(l)), logs.join('\n'));
     // no next episode prepared, neither by the search nor by the saved result

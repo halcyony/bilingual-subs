@@ -17,6 +17,8 @@ import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
 import { latestReport } from '../src/report.js';
 import { runSelfCheck, selfCheckLine } from '../src/selfcheck.js';
+import { pagesRouter } from '../src/pages.js';
+import { loadSettings } from '../src/settings.js';
 
 const token = config.addonToken;
 const prefix = token ? `/${token}` : '';
@@ -40,6 +42,9 @@ const readableUrl = (url) => {
     return url;
   }
 };
+
+// What the settings page saved wins over the environment, from the start.
+loadSettings(log);
 
 const app = express();
 
@@ -162,6 +167,10 @@ routes.get('/report', serveReport(false));
 // Which commit runs and whether its self-check passed, for the deploy workflow.
 // Behind the token, because Pangolin asks for a login everywhere else.
 routes.get('/health/deploy', (req, res) => res.set('Cache-Control', 'no-store').type('text/plain').send(selfCheckLine()));
+
+// <token>/status and <token>/settings (src/pages.js). Before the add-on router,
+// which would let any origin read them.
+routes.use(pagesRouter(log));
 
 routes.get('/', (req, res) => res.redirect(`${prefix}/manifest.json`));
 routes.use(addonRouter(buildAddon(log)));

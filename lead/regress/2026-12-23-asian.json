@@ -1,0 +1,168 @@
+{
+  "date": "2026-12-23T03:02:12.457Z",
+  "offline": false,
+  "titles": [
+    {
+      "id": "tt0373074",
+      "mode": "bilingual",
+      "chosen": "opensubtitles:9379662",
+      "reference": "opensubtitles:1165809",
+      "cues": 562,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 35,
+          "subdl": 34,
+          "assrt": 8,
+          "wyzie": 0,
+          "subsource": 37,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      },
+      "downloadFailed": {
+        "assrt:66577": "HTTP 509 (provider detail redacted)"
+      }
+    },
+    {
+      "id": "tt0286112",
+      "mode": "merged",
+      "chosen": "subdl:293857-1844098",
+      "reference": "opensubtitles:183429",
+      "cues": 986,
+      "altShiftMs": -1600,
+      "sources": {
+        "answered": {
+          "opensubtitles": 42,
+          "subdl": 21,
+          "assrt": 14,
+          "wyzie": 0,
+          "subsource": 24,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      },
+      "downloadFailed": {
+        "assrt:418439": "HTTP 509 (provider detail redacted)"
+      }
+    },
+    {
+      "id": "tt0106936",
+      "mode": "would-translate",
+      "chosen": null,
+      "reference": "opensubtitles:4399517",
+      "cues": 1646,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 12,
+          "subdl": 5,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 6,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt0111512",
+      "mode": "bilingual",
+      "chosen": "opensubtitles:9384667",
+      "reference": "opensubtitles:1164271",
+      "cues": 1372,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 50,
+          "subdl": 26,
+          "assrt": 3,
+          "wyzie": 0,
+          "subsource": 24,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt0338564",
+      "mode": "bilingual",
+      "chosen": "opensubtitles:217375",
+      "reference": "opensubtitles:215866",
+      "cues": 1051,
+      "altShiftMs": 600,
+      "sources": {
+        "answered": {
+          "opensubtitles": 62,
+          "subdl": 33,
+          "assrt": 7,
+          "wyzie": 0,
+          "subsource": 50,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      },
+      "downloadFailed": {
+        "subdl:908714-48126.srt": "HTTP 404 (provider detail redacted)",
+        "subdl:908680-48127.srt": "HTTP 404 (provider detail redacted)"
+      }
+    },
+    {
+      "id": "tt23788642:1:1",
+      "mode": "merged",
+      "chosen": "opensubtitles:11133871",
+      "reference": "opensubtitles:8037193",
+      "cues": 496,
+      "altShiftMs": 5300,
+      "sources": {
+        "answered": {
+          "opensubtitles": 5,
+          "subdl": 1,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 32,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt7521898:1:1",
+      "mode": "would-translate",
+      "chosen": null,
+      "reference": "opensubtitles:8217534",
+      "cues": 730,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 3,
+          "subdl": 3,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 18,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    },
+    {
+      "id": "tt0924651:30:12",
+      "mode": "none",
+      "chosen": null,
+      "reference": null,
+      "cues": null,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 0,
+          "subdl": 0,
+          "assrt": 0,
+          "wyzie": 0,
+          "subsource": 0,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      }
+    }
+  ]
+}

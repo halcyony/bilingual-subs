@@ -2,7 +2,8 @@ import { readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
 import { statsTick } from './stats.js';
-import { pruneRecords, reportTick } from './report.js';
+import { monthTick, pruneRecords, reportTick } from './report.js';
+import { watchTick } from './watch.js';
 
 // Keeps the data folder from growing forever: old downloads, subtitles nobody
 // has played for a long time, and the log file.
@@ -81,12 +82,18 @@ export async function housekeeping(log = () => {}) {
   await statsTick(log);
   // Job records older than 8 weeks go; once a week, the problem report.
   await pruneRecords();
+  // Once a month, the summary of the one before (the report may show it).
+  await monthTick(log);
   await reportTick(log);
   return { cache, results, rotated };
 }
 
 export function startHousekeeping(log) {
-  const tick = () => housekeeping(log).catch((e) => log(`housekeeping failed: ${e.message}`));
+  const tick = () => housekeeping(log)
+    .catch((e) => log(`housekeeping failed: ${e.message}`))
+    // Once a day, a few titles without a human subtitle are searched again.
+    .then(() => watchTick(log))
+    .catch((e) => log(`search for better subtitles failed: ${e.message}`));
   tick();
   setInterval(tick, EVERY_MS).unref();
 }

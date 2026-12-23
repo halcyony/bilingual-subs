@@ -161,4 +161,7 @@ export const config = {
   // English line of a merged subtitle. SOUND_TAGS=false removes it.
   soundTags: !/^(false|0|off|no)$/i.test(process.env.SOUND_TAGS || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
+  // Told the title of each better subtitle found (src/watch.js): a plain-text
+  // POST, ntfy style. Empty = off. Keep it private; it is never logged.
+  notifyUrl: process.env.NOTIFY_URL || '',
 };

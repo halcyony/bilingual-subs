@@ -172,4 +172,7 @@ export const config = {
   entryJyutping: /^(true|1|on|yes)$/i.test(process.env.ENTRY_JYUTPING || ''),
   // In the pinyin and Jyutping entries, the meaning of a four-character idiom.
   idiomNotes: /^(true|1|on|yes)$/i.test(process.env.IDIOM_NOTES || ''),
+  // Told the title of each better subtitle found (src/watch.js): a plain-text
+  // POST, ntfy style. Empty = off. Keep it private; it is never logged.
+  notifyUrl: process.env.NOTIFY_URL || '',
 };

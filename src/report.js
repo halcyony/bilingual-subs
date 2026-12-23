@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { videoLabel } from './episode.js';
 import { isSoundOnly } from './merge.js';
-import { formatSpend, spendForReport } from './translate.js';
+import { formatSpend, monthSpend, spendForReport } from './translate.js';
 
 // Weekly problem report (v0.9-M12). Every finished job adds one line to
 // logs/jobs.jsonl: what was played, how it ended, which subtitles were used
@@ -181,9 +181,106 @@ function sumFailures(records) {
   return { jobs: records.length, sources: [...sources.values()].sort((a, b) => b.failures - a.failures || a.source.localeCompare(b.source)) };
 }
 
+// Better subtitles found by themselves (src/watch.js), one line each.
+const upgradesFile = () => path.join(config.logsDir, 'upgrades.jsonl');
+
+export async function recordUpgrade({ title, from, to }, now = Date.now()) {
+  await mkdir(config.logsDir, { recursive: true });
+  await appendFile(upgradesFile(), `${JSON.stringify({ title, date: localDate(now), from, to, at: now })}\n`);
+}
+
+export async function readUpgrades() {
+  let text = '';
+  try {
+    text = await readFile(upgradesFile(), 'utf8');
+  } catch {
+    return [];
+  }
+  return text.split('\n').flatMap((line) => {
+    try {
+      return line.trim() ? [JSON.parse(line)] : [];
+    } catch {
+      return []; // a half-written line
+    }
+  });
+}
+
+const upgradesBetween = (upgrades, from, to) => upgrades.filter((u) => u.at >= from && u.at < to);
+const upgradeLine = (u) => `- ${u.title} (${u.date}): ${u.from} -> ${u.to}`;
+
+// Monthly summary (logs/month-<YYYY-MM>.md and .json), written by the first
+// housekeeping pass of the next month.
+const monthName = (d) => localDate(d.getTime()).slice(0, 7);
+const lastMonth = (now) => {
+  const d = new Date(now);
+  return { from: new Date(d.getFullYear(), d.getMonth() - 1, 1), to: new Date(d.getFullYear(), d.getMonth(), 1) };
+};
+const monthFile = (month, ext) => path.join(config.logsDir, `month-${month}.${ext}`);
+const readJson = async (file) => {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+// logs/spend.json only holds the current month and starts again at its first
+// translation of a new one, so what it says is copied to spend-months.json on
+// every pass. Returns { history, current: the month spend.json is for }.
+async function noteSpend(now) {
+  await monthSpend(); // after any write of spend.json under way
+  const file = path.join(config.logsDir, 'spend-months.json');
+  const history = (await readJson(file)) || {};
+  const s = await readJson(path.join(config.logsDir, 'spend.json'));
+  if (typeof s?.month === 'string' && Number.isFinite(s.usd)) {
+    history[s.month] = { usd: s.usd, translations: s.translations || 0, at: now };
+    await mkdir(config.logsDir, { recursive: true });
+    await writeFile(`${file}.tmp`, JSON.stringify(history));
+    await rename(`${file}.tmp`, file);
+  }
+  return { history, current: s?.month ?? null };
+}
+
+export function formatMonth(m) {
+  const lines = [`## Month ${m.month}`, `${m.titles} title(s) built: ${m.human} human, ${m.translated} translated, ${m.none} none.`];
+  if (!m.spend) lines.push('Translation cost: not known.');
+  else lines.push(`Translation cost: US$${m.spend.usd.toFixed(2)}, ${m.spend.translations} translation(s)${m.spend.partial ? ' (may miss the last hours of the month)' : ''}.`);
+  lines.push('', 'Failed searches per source:');
+  if (!m.sourceFailures) lines.push('- none');
+  for (const s of m.sourceFailures?.sources || []) lines.push(`- ${s.source}: ${s.failures} failure(s) in ${s.jobs} job(s)`);
+  lines.push('', `Upgraded: ${m.upgrades.length}`, ...m.upgrades.map(upgradeLine));
+  return `${lines.join('\n')}\n`;
+}
+
+// Returns the summary written, or null (already written, or nothing to say).
+export async function monthTick(log = () => {}, now = Date.now()) {
+  const { history, current } = await noteSpend(now);
+  const { from, to } = lastMonth(now);
+  const month = monthName(from);
+  if (await readJson(monthFile(month, 'json'))) return null;
+  const records = (await readRecords()).filter((r) => r.at >= from.getTime() && r.at < to.getTime());
+  const upgrades = upgradesBetween(await readUpgrades(), from.getTime(), to.getTime());
+  const noted = history[month];
+  if (!records.length && !upgrades.length && !noted) return null;
+  // Nothing noted and spend.json not yet past that month: nothing was spent.
+  let spend = current && current > month ? null : { usd: 0, translations: 0 };
+  if (noted) spend = { usd: noted.usd, translations: noted.translations, ...(noted.at < to.getTime() && { partial: true }) };
+  const latest = new Map();
+  for (const r of records) if (!r.another) latest.set(`${r.id}|${r.file || ''}`, r);
+  const kinds = [...latest.values()].map((r) => outcomeKind(r.outcome));
+  const translated = kinds.filter((k) => k === 'translated').length;
+  const human = kinds.filter((k) => ['merged', 'bilingual', 'chinese-only'].includes(k)).length;
+  const summary = { month, titles: kinds.length, human, translated, none: kinds.length - human - translated, spend, sourceFailures: sumFailures(records), upgrades };
+  await mkdir(config.logsDir, { recursive: true });
+  await writeFile(monthFile(month, 'md'), formatMonth(summary));
+  await writeFile(monthFile(month, 'json'), JSON.stringify(summary, null, 2));
+  log(`report: monthly summary written to logs/month-${month}.md`);
+  return summary;
+}
+
 // The report for records in [from, to): the latest record per title and file,
 // problem titles grouped by show, and a count per outcome.
-export function buildReport(records, { from, to, spend }) {
+export function buildReport(records, { from, to, spend, upgrades = [], month = null }) {
   const latest = new Map();
   const week = records.filter((r) => r.at >= from && r.at < to);
   const asked = new Map();
@@ -221,7 +318,8 @@ export function buildReport(records, { from, to, spend }) {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([show, items]) => ({ show, items: items.sort((a, b) => a.id.localeCompare(b.id)) }));
   const sourceFailures = sumFailures(week);
-  return { from, to, titles: latest.size, problems, counts, ...(sourceFailures && { sourceFailures }), ...(spend && { spend }) };
+  const upgraded = upgradesBetween(upgrades, from, to);
+  return { from, to, titles: latest.size, problems, counts, ...(sourceFailures && { sourceFailures }), ...(spend && { spend }), ...(upgraded.length && { upgraded }), ...(month && { month }) };
 }
 
 export function formatReport(rep) {
@@ -242,15 +340,19 @@ export function formatReport(rep) {
     for (const s of rep.sourceFailures.sources) lines.push(`- ${s.source}: ${s.failures} failure(s) in ${s.jobs} job(s)`);
     lines.push('');
   }
+  if (rep.upgraded) lines.push('## Upgraded', ...rep.upgraded.map(upgradeLine), '');
   lines.push('## Summary');
   for (const [o, c] of Object.entries(rep.counts)) lines.push(`- ${o}: ${c}`);
+  if (rep.month) lines.push('', formatMonth(rep.month).trimEnd());
   return `${lines.join('\n')}\n`;
 }
 
 export async function reportFor(from, to, log = console.error) {
   const records = await readRecords();
   const spend = await spendForReport(log);
-  return buildReport(records, { from, to, spend });
+  // The report of a month's first week carries the month before.
+  const month = new Date(to).getDate() <= 7 ? await readJson(monthFile(monthName(lastMonth(to).from), 'json')) : null;
+  return buildReport(records, { from, to, spend, upgrades: await readUpgrades(), month });
 }
 
 // Called by housekeeping. Once 7 days have passed since the last report (or

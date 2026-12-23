@@ -268,6 +268,12 @@ export function resumeSearches(log = console.log) {
   });
 }
 
+// Told of every search a player asks for (src/watch.js keeps the dates).
+let playHook = null;
+export const onPlay = (fn) => {
+  playHook = fn;
+};
+
 // Start (or join) the pipeline for this movie/episode + release. Resolves when done.
 // `prefetch: false` does not go on to the next episode; `resumed` and
 // `noTranslate` are for resumeSearches. `quiet` is the search made for
@@ -276,6 +282,7 @@ export function resumeSearches(log = console.log) {
 export function ensure(video, filename, log = console.log, file = {}, opts = {}) {
   const { prefetch: goOn = true, resumed = false, noTranslate = false, quiet = false } = opts;
   const key = jobKey(video, filename);
+  if (!quiet && !resumed) playHook?.(video, filename, file);
   const note = () => {
     searching.set(noteId('main', key), {
       video,
@@ -310,9 +317,11 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
     if (!quiet) note();
-    // A prefetch of this very episode is running: its result may be enough.
-    if (prefetch?.key === key) {
-      await prefetch.job;
+    // A background search of this very title is running (a prefetch, or one
+    // for a better subtitle): its result may be enough.
+    const background = [prefetch, upgrading].find((b) => b?.key === key);
+    if (background) {
+      await background.job;
       const after = await status(key);
       if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
     }
@@ -579,3 +588,58 @@ export function prefetchNext(video, filename, log = console.log) {
 }
 // For tests: resolves when the prefetch under way (if any) has ended.
 export const prefetchSettled = () => (prefetch ? prefetch.job : Promise.resolve(null));
+
+// A title searched again for a better subtitle (src/watch.js), without
+// machine translation. It starts only when nothing else runs, takes no job
+// slot (a player's search never waits for another title), and replaces the
+// saved result by the same rules as a rebuild. Returns null when the title was
+// not searched, else { saved, mode, title, trouble }.
+let upgrading = null; // { key, job } while one is under way
+
+// The saved result's { mode, clean }, or {} when there is none.
+export async function savedResult(video, filename) {
+  const key = jobKey(video, filename);
+  if (!(await exists(srtPath(key)))) return {};
+  try {
+    const { mode, clean, degraded = false } = JSON.parse(await readFile(metaPath(key), 'utf8'));
+    return { mode, clean: clean ?? !degraded };
+  } catch {
+    return { mode: 'unknown' };
+  }
+}
+
+export async function searchAgain(video, filename, log = console.log, file = {}) {
+  const key = jobKey(video, filename);
+  while (prefetch || upgrading || running || waiting.length) {
+    await prefetch?.job;
+    await upgrading?.job;
+    await idle();
+  }
+  if (heldBack(video) || inFlight.has(key) || refreshing.has(key)) return null;
+  const build = builds.get(key);
+  const work = async () => {
+    const seen = {};
+    try {
+      const result = await runPipeline(video, filename, log, file, { translate: false }, seen);
+      const trouble = result?.trouble || [];
+      const saved = await savedResult(video, filename);
+      // Replaced while this search ran: not touched.
+      if (builds.get(key) !== build || whyKeep(result, saved)) return { saved: false, trouble };
+      await save(key, result, video, filename);
+      await recordJob(video, filename, { result, seen });
+      return { saved: true, mode: result.mode, title: seen.title || null, trouble };
+    } catch (e) {
+      if (e.code !== 'NO_SUBTITLES') log(`${labelOf(video, filename)} search for a better subtitle failed: ${e.message}`);
+      return { saved: false, trouble: e.trouble?.length ? e.trouble : [String(e.message)] };
+    }
+  };
+  const state = { key, job: null };
+  upgrading = state;
+  state.job = work().finally(() => {
+    upgrading = null;
+    refreshing.delete(key);
+  });
+  // A play meanwhile does not start a rebuild of the same title.
+  refreshing.set(key, state.job.then((r) => r.saved));
+  return state.job;
+}

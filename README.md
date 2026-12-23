@@ -32,7 +32,7 @@ cp .env.example .env    # then fill in keys
 | `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
 | `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
-| `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree) |
+| `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree). Where the chosen file misses a whole stretch (CD1/CD2, a half file, a skipped scene), another human file fills it when its timing fits the English and there is further evidence that it is the same film |
 | `CLEAN_LINES` | `false` keeps adverts, translator credits and text mistakes as they are in the files (default: removed or repaired) |
 | `ENTRY_TRADITIONAL`, `ENTRY_PINYIN`, `ENTRY_JYUTPING` | `true` adds that entry to the list (default: off) |
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |

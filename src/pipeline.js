@@ -16,7 +16,11 @@ import { tellsVersion } from './names.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
+<<<<<<< HEAD
 import { seasonPreference } from './season.js';
+=======
+import { addParts } from './parts.js';
+>>>>>>> builder/v0.15-M3
 import { cleanCues } from './clean.js';
 import { consistentNames } from './characters.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
@@ -303,7 +307,9 @@ const FILL_FILES = 3;
 async function fillFromOthers({ out, best, others, refCues, log }) {
   const usable = others.filter((c) => !c.ai && c.hash !== best.hash && !c.flags?.foreignPartsOnly && !c.flags?.multiPart
     && (config.toSimplified || c.script === best.script));
-  let main = best.alignment?.cues || best.cues;
+  // Whole stretches the chosen file lacks come first (parts.js).
+  let main;
+  ({ cues: out, main } = await addParts({ out, best, others, refCues, log }));
   for (const c of usable.slice(0, FILL_FILES)) {
     try {
       const { cues, timing } = c.alignment || (await align(refCues, c.cues));

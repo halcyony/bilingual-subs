@@ -39,6 +39,9 @@ export const ALT_FILE_NAME = 'Chinese-English.alt.zh.srt';
 export const NEXT_FILE_NAME = 'Chinese-English.next.zh.srt';
 export const LARGE_FILE_NAME = 'Chinese-English.large.zh.ass';
 export const LARGE_ALT_FILE_NAME = 'Chinese-English.large.alt.zh.ass';
+export const TRADITIONAL_FILE_NAME = 'Chinese-English.traditional.zh.ass';
+export const PINYIN_FILE_NAME = 'Chinese-English.pinyin.zh.ass';
+export const JYUTPING_FILE_NAME = 'Chinese-English.jyutping.zh.ass';
 
 function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
   const base = requestContext.getStore()?.baseUrl || `http://127.0.0.1:${config.port}`;
@@ -147,6 +150,14 @@ export function buildAddon(log = console.log) {
     if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, guess && config.largeChinese ? LARGE_ALT_FILE_NAME : ALT_FILE_NAME), lang: config.subtitleLang, label: guess ? `${config.subtitleLabel} (out of sync? other version)` : `${config.subtitleLabel} (alt timing)` });
     // Then the second best subtitle, searched only when its link is asked for.
     if (config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
+    // Optional extras, made from the same subtitle when asked for (src/learn.js).
+    for (const [on, kind, name, note] of [
+      [config.entryTraditional, 'traditional', TRADITIONAL_FILE_NAME, 'Traditional'],
+      [config.entryPinyin, 'pinyin', PINYIN_FILE_NAME, 'pinyin'],
+      [config.entryJyutping, 'jyutping', JYUTPING_FILE_NAME, 'Jyutping'],
+    ]) {
+      if (on) entries.push({ id: `bilingual-${kind}-${videoKey(video)}`, url: subtitleUrl(video, filename, name), lang: config.subtitleLang, label: label(note) });
+    }
     await count(ready ? 'ready' : 'pending');
     log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" label="${config.subtitleLabel}" url=${subtitleUrl(video, filename)}`);
     // A finished list may be kept for 6 hours (players such as Nuvio's

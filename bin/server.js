@@ -123,7 +123,19 @@ const serveSub = (ass) => async (req, res) => {
   const result = await Promise.race([ensure(video, filename, log), timeout(config.subWaitMs)]);
   res.set('Access-Control-Allow-Origin', '*');
   res.type(ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
-  const send = (srt) => res.send(ass ? toAss(String(srt)) : srt);
+  // ".../Chinese-English.pinyin.zh.ass" and the like are the extra entries.
+  const extra = ass && String(req.params.name || '').match(/\.(traditional|pinyin|jyutping)(\.|$)/)?.[1];
+  const send = async (srt) => {
+    if (!extra) return res.send(ass ? toAss(String(srt)) : srt);
+    try {
+      const { learnAss } = await import('../src/learn.js');
+      return res.send(await learnAss(String(srt), extra, log));
+    } catch (e) {
+      log(`  ${extra} subtitle failed, sending the usual one: ${e.message}`);
+      res.set('Cache-Control', 'no-store');
+      return res.send(toAss(String(srt)));
+    }
+  };
   // ".../Chinese-English.alt.zh.srt" is the alternative-timing copy; fall back
   // to the main file if there isn't one.
   const wantsAlt = String(req.params.name || '').includes('.alt');

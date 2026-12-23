@@ -35,7 +35,7 @@ function time(cs) {
 }
 
 // Braces and backslashes would be read as ASS commands.
-const clean = (line) => line.replace(/<\/?[a-z][^<>]*>/gi, '').replace(/\\[Nnh]/g, ' ').replace(/[{}\\]/g, '').trim();
+export const clean = (line) => line.replace(/<\/?[a-z][^<>]*>/gi, '').replace(/\\[Nnh]/g, ' ').replace(/[{}\\]/g, '').trim();
 
 // Players wrap at spaces only, which Chinese does not have, so long Chinese
 // lines are broken here. Width is counted in Chinese characters (Latin letters
@@ -71,14 +71,16 @@ function textOf(text) {
   return [...chinese.map((l) => `${CHINESE}${l}`), ...other.map((l) => `${ENGLISH}${l}`)].join('\\N');
 }
 
-export function toAss(srt) {
+// `textOf` lays out one cue (src/learn.js has its own); `comment` goes into
+// the script header.
+export function toAss(srt, { textOf: layout = textOf, comment = '' } = {}) {
   const events = [];
   for (const c of parse(srt)) {
-    const text = textOf(c.text);
+    const text = layout(c.text);
     if (!text) continue;
     const start = Math.min(MAX_CS - 1, Math.max(0, Math.round(c.start / 10)));
     const end = Math.min(MAX_CS, Math.max(start + 1, Math.round(c.end / 10)));
     events.push(`Dialogue: 0,${time(start)},${time(end)},Default,,0,0,0,,${text}\n`);
   }
-  return HEADER + events.join('');
+  return (comment ? HEADER.replace('[Script Info]\n', `[Script Info]\n; ${comment}\n`) : HEADER) + events.join('');
 }

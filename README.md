@@ -33,6 +33,10 @@ cp .env.example .env    # then fill in keys
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
 | `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
 | `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree) |
+| `CLEAN_LINES` | `false` keeps adverts, translator credits and text mistakes as they are in the files (default: removed or repaired) |
+| `ENTRY_TRADITIONAL`, `ENTRY_PINYIN`, `ENTRY_JYUTPING` | `true` adds that entry to the list (default: off) |
+| `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
+| `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found (ntfy style). Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |
@@ -162,6 +166,15 @@ How it behaves:
   "24h" covers the time the server was down too. An extra line shows the
   server month's translation spend, limit and translation count. It says
   `no limit` for an empty limit or `translation off` when the limit is zero.
+* A better subtitle is looked for by itself. Once a day, at most 5 titles
+  played in the last 30 days that only got a machine translation, or no Chinese
+  at all, are searched again (never translating), one at a time and only when
+  nothing else runs. It stops for the day at the first quota error. A better
+  result replaces the saved one and is listed under "Upgraded" in the weekly
+  report.
+* On the 1st, `logs/month-<YYYY-MM>.md` (and `.json`) sums up the month before:
+  titles built, translation cost, failed searches per source and upgrades. The
+  first weekly report of a month ends with it.
 * Weekly problem report. Every finished search (and background rebuild)
   adds one line to `logs/jobs.jsonl`: date, id, file name, outcome
   (`merged`, `bilingual`, `translated`, `chinese-only`, `nothing`,
@@ -207,6 +220,13 @@ When the file name says nothing about the version (a scrambled usenet name, or
 just the title), the labels say "timing is a guess", and an entry "out of sync?
 other version" is timed to the next likely version. Once the same title has been
 opened under its real release name with nearly the same size, that name is used.
+
+**Extra entries (off by default).** Traditional Chinese, or a line of pinyin or
+Jyutping above the Chinese. All are ASS with the large Chinese line, made when
+the file is asked for; nothing is stored. Jyutping is the Cantonese reading of
+the written text, not a Cantonese translation. Idiom meanings come from
+[CC-CEDICT](https://cc-cedict.org) (via `cedict-json`), licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), shortened here.
 
 **Timing in Nuvio.** Nuvio's AutoSync only uses subtitle tracks inside the
 video file. For videos without them, turn on Settings > Playback > "Sync

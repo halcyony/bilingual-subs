@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
+import { testLink } from './aiostreams.js';
 import { config } from './config.js';
 import { parseVideoId, videoKey, videoLabel } from './episode.js';
 import { isRebuilding, readVerdicts, reportBad, savedResult, undoReport } from './jobs.js';
@@ -190,7 +191,7 @@ async function statusPage() {
 }
 
 const shown = (o, v) => {
-  if (o.kind === 'bool' || o.kind === 'alerts') return v ? 'on' : 'off';
+  if (o.kind === 'bool' || o.kind === 'alerts' || o.kind === 'link') return v ? 'on' : 'off';
   return v === null ? 'no limit' : `US$${v}`;
 };
 
@@ -212,11 +213,26 @@ ${url ? `${how}${form('settings/test-alert', {}, 'Send a test alert')}${form('se
 </section>`;
 }
 
+const LINK_NOTES = { ok: 'Saved, and the link works.', bad: 'Not saved: that link did not answer as AIOStreams. Copy it again from Nuvio.' };
+// The saved link is never shown, only whether there is one.
+function linkSection(o, note) {
+  const on = Boolean(valueOf(o.key));
+  return `<section>
+<h2>${esc(o.label)}: ${on ? 'on' : 'off'}</h2>
+<p class="small">${esc(o.help)}</p>
+${note ? `<p><strong>${esc(note)}</strong></p>` : ''}
+<p>Paste the AIOStreams address from Nuvio's add-ons (it ends in <code>/manifest.json</code>). It is kept on your server and not shown again.</p>
+${form('settings/link', { key: o.key }, on ? 'Replace' : 'Save', '<input type="password" name="value" autocomplete="off" required aria-label="AIOStreams address"> ')}
+${on ? form('settings', { key: o.key, value: 'off' }, 'Turn off') : ''}
+</section>`;
+}
+
 const ALERT_NOTES = { sent: 'Test sent. It should reach your phone within a minute.', failed: 'The test could not be sent. Try again later.' };
 
-function settingsPage(alert) {
+function settingsPage(alert, link) {
   const sections = OPTIONS.map((o) => {
     if (o.kind === 'alerts') return alertsSection(o, ALERT_NOTES[alert]);
+    if (o.kind === 'link') return linkSection(o, LINK_NOTES[link]);
     const value = valueOf(o.key);
     const control = o.kind === 'bool'
       ? form('settings', { key: o.key, value: value ? 'off' : 'on' }, value ? 'Turn off' : 'Turn on')
@@ -262,7 +278,7 @@ const refuse = (res, status = 400) => res.status(status).type('text/plain').send
 export function pagesRouter(log = console.log) {
   const router = express.Router();
   if (!config.addonToken) return router;
-  const paths = ['/status', '/status/report', '/status/undo', '/settings', '/settings/test-alert'];
+  const paths = ['/status', '/status/report', '/status/undo', '/settings', '/settings/test-alert', '/settings/link'];
   router.use(paths, (req, res, next) => {
     res.set({
       'Cache-Control': 'no-store',
@@ -287,7 +303,7 @@ export function pagesRouter(log = console.log) {
   ];
 
   router.get('/status', show('status', statusPage));
-  router.get('/settings', show('settings', async (req) => settingsPage(req.query.alert === 'sent' || req.query.alert === 'failed' ? req.query.alert : null)));
+  router.get('/settings', show('settings', async (req) => settingsPage(['sent', 'failed'].includes(req.query.alert) ? req.query.alert : null, ['ok', 'bad'].includes(req.query.link) ? req.query.link : null)));
 
   router.post('/status/report', post, handle(async (req, res) => {
     const body = fields(req.body, ['video', 'file', 'zh']);
@@ -318,7 +334,7 @@ export function pagesRouter(log = console.log) {
     if (body.reset === undefined && value === undefined) return refuse(res);
     await changeSetting(option.key, value);
     // The alerts address is private: not in the log.
-    log(`settings: ${option.key} ${value === undefined ? 'reset' : `set to ${option.kind === 'alerts' ? (value ? 'on' : 'off') : value}`}`);
+    log(`settings: ${option.key} ${value === undefined ? 'reset' : `set to ${option.kind === 'alerts' ? (value ? 'on' : 'off') : option.kind === 'link' ? 'off' : value}`}`);
     res.redirect(303, 'settings');
   }));
 
@@ -328,6 +344,18 @@ export function pagesRouter(log = console.log) {
     lastTest = Date.now();
     const sent = await notify('Test alert from your subtitle add-on', log);
     res.redirect(303, `../settings?alert=${sent ? 'sent' : 'failed'}`);
+  }));
+
+  router.post('/settings/link', post, handle(async (req, res) => {
+    const body = fields(req.body, ['key', 'value']);
+    const option = OPTIONS.find((o) => o.key === body?.key && o.kind === 'link');
+    if (!option || !body.value || body.value.length > 4000) return refuse(res);
+    const works = await testLink(body.value);
+    if (works) {
+      await changeSetting(option.key, body.value.trim());
+      log(`settings: ${option.key} set`);
+    }
+    res.redirect(303, `../settings?link=${works ? 'ok' : 'bad'}`);
   }));
 
   // A body that is too large or unreadable.

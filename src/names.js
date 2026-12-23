@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { releaseNames } from './aiostreams.js';
 import { config } from './config.js';
 import { videoKey } from './episode.js';
 import { features, serviceFamilies } from './release.js';
@@ -58,16 +59,66 @@ export async function noteName(video, filename, size) {
     const all = await load();
     const now = Date.now();
     const key = videoKey(video);
-    const rest = (all.get(key) || []).filter((e) => e.filename !== filename);
-    all.set(key, [{ filename, size, at: now }, ...rest].slice(0, MAX_PER_TITLE));
+    put(all, key, { filename, size, at: now });
     for (const [k, list] of all) if (!list.some((e) => now - e.at < MAX_AGE_MS)) all.delete(k);
-    saving = saving.then(async () => {
-      await mkdir(config.logsDir, { recursive: true });
-      await writeFile(`${file()}.tmp`, JSON.stringify(Object.fromEntries(all)));
-      await rename(`${file()}.tmp`, file());
-    }).catch(() => {});
-    await saving;
+    await write(all);
   } catch {}
+}
+
+// A name's entry, first in its title's list; what was known about it is kept.
+function put(all, key, entry) {
+  const list = all.get(key) || [];
+  const old = list.find((e) => e.filename === entry.filename);
+  all.set(key, [{ ...old, ...entry }, ...list.filter((e) => e !== old)].slice(0, MAX_PER_TITLE));
+}
+function write(all) {
+  saving = saving.then(async () => {
+    await mkdir(config.logsDir, { recursive: true });
+    await writeFile(`${file()}.tmp`, JSON.stringify(Object.fromEntries(all)));
+    await rename(`${file()}.tmp`, file());
+  }).catch(() => {});
+  return saving;
+}
+
+// Asks the owner's AIOStreams (src/aiostreams.js) which release a scrambled
+// file is, and keeps the answer (`real`). The file name must be exactly the
+// same, so it cannot pick another file. Further tries are only for no answer,
+// or a list without the file yet: TRIES a day, RETRY_MS apart. Never fails.
+const TRIES = 4;
+const RETRY_MS = 3000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const asked = new Map(); // "title|file name" -> times of the tries
+const asking = new Map(); // the same key -> the promise under way
+export function askRealName(video, filename, log = () => {}, { retryMs = RETRY_MS } = {}) {
+  if (!config.aiostreamsUrl || !isScrambled(filename)) return Promise.resolve(null);
+  const key = videoKey(video);
+  const id = `${key}|${filename}`;
+  if (asking.has(id)) return asking.get(id);
+  const job = (async () => {
+    const all = await load();
+    const known = (all.get(key) || []).find((e) => e.filename === filename)?.real;
+    if (known) return known;
+    for (let i = 0; i < 2; i++) {
+      const tries = (asked.get(id) || []).filter((t) => Date.now() - t < DAY_MS);
+      if (tries.length >= TRIES) return null;
+      if (i) await new Promise((r) => setTimeout(r, retryMs));
+      asked.set(id, [...tries, Date.now()]);
+      const r = await releaseNames(video, filename);
+      const good = (r.names || []).filter(isUseful);
+      if (good.length && new Set(good.map((n) => JSON.stringify(clues(n)))).size === 1) {
+        put(all, key, { filename, real: good[0], at: Date.now() });
+        await write(all);
+        log(`real name of the scrambled file, from AIOStreams: ${good[0]}`);
+        return good[0];
+      }
+      log(`AIOStreams asked for the real name: ${r.error || (good.length ? 'it lists different releases for this file' : r.withData ? 'the file is not in its list' : 'its list has no names')}`);
+      if (good.length) return null;
+    }
+    return null;
+  })().catch(() => null).finally(() => asking.delete(id));
+  asking.set(id, job);
+  if (asked.size > 1000) asked.delete(asked.keys().next().value);
+  return job;
 }
 
 // The real release name for a scrambled one, or null: not scrambled, no size
@@ -76,7 +127,9 @@ export async function realNameOf(video, filename, size = null) {
   if (!isScrambled(filename)) return null;
   try {
     const list = ((await load()).get(videoKey(video)) || []).filter((e) => Date.now() - e.at < MAX_AGE_MS);
-    const own = size || list.find((e) => e.filename === filename)?.size;
+    const mine = list.find((e) => e.filename === filename);
+    if (mine?.real) return mine.real; // from AIOStreams, for exactly this file
+    const own = size || mine?.size;
     if (!own) return null;
     const fits = list.filter((e) => isUseful(e.filename) && e.size >= own * SMALLEST && e.size <= own * BIGGEST);
     if (new Set(fits.map((e) => JSON.stringify(clues(e.filename)))).size !== 1) return null;

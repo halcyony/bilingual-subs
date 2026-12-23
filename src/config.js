@@ -172,6 +172,9 @@ export const config = {
   entryJyutping: /^(true|1|on|yes)$/i.test(process.env.ENTRY_JYUTPING || ''),
   // In the pinyin and Jyutping entries, the meaning of a four-character idiom.
   idiomNotes: /^(true|1|on|yes)$/i.test(process.env.IDIOM_NOTES || ''),
+  // The owner's AIOStreams add-on link, asked for the real release name of a
+  // scrambled file (src/aiostreams.js). Private: never logged or shown.
+  aiostreamsUrl: process.env.AIOSTREAMS_URL || '',
   // Told the title of each better subtitle found (src/watch.js): a plain-text
   // POST, ntfy style. Empty = off. Keep it private; it is never logged.
   notifyUrl: process.env.NOTIFY_URL || '',

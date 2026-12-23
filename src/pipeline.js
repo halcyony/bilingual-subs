@@ -309,7 +309,8 @@ async function fillFromOthers({ out, best, others, refCues, log }) {
       if (!r.filled) continue;
       log(`\n  ${r.filled} English line(s) without Chinese filled from ${c.id}`);
       out = r.cues;
-      main = [...main, ...other];
+      // Only what was used: an unused line must not keep a later file's out.
+      main = [...main, ...r.added];
     } catch (e) {
       log(`  not used to fill gaps: ${c.id}: ${e.message}`);
     }

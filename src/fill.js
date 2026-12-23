@@ -63,15 +63,17 @@ const agrees = (pairs, min, share) => pairs.length >= min && pairs.filter((p) =>
 
 // `cues`: merged output ("Chinese\nEnglish"). `main`: the Chinese cues it was
 // made from, `other`: those of another file, both in the output's timing.
-// Returns { cues, filled }; only cues without Chinese change.
+// Returns { cues, filled, added }: `added` are the lines taken from `other`.
+// Only cues without Chinese change.
 export function fillGaps(cues, main, other) {
   const zhOnly = (list) => list.map((c) => ({ start: c.start, end: c.end, text: chineseLines(c.text) })).filter((c) => c.text);
   const mine = zhOnly(main);
   const theirs = zhOnly(other).sort((a, b) => a.start - b.start);
   const pairs = comparePairs(mine, theirs);
-  if (!agrees(pairs, MIN_PAIRS, MIN_SHARE)) return { cues, filled: 0 };
+  if (!agrees(pairs, MIN_PAIRS, MIN_SHARE)) return { cues, filled: 0, added: [] };
 
   const add = new Map();
+  const added = [];
   for (const z of theirs) {
     let best = -1;
     let bestOv = 0;
@@ -88,9 +90,11 @@ export function fillGaps(cues, main, other) {
     if (!agrees(pairs.filter((p) => Math.abs(p.at - z.start) <= NEAR_MS), MIN_NEAR_PAIRS, NEAR_SHARE)) continue;
     if (mine.some((m) => m.start < z.end + REPEAT_MS && m.end > z.start - REPEAT_MS && alike(m.text, z.text) >= REPEAT_ALIKE)) continue;
     add.set(best, [...(add.get(best) || []), z.text]);
+    added.push(z);
   }
   return {
     cues: cues.map((c, i) => (add.has(i) ? { ...c, text: `${add.get(i).join(' ')}\n${c.text}` } : c)),
     filled: add.size,
+    added,
   };
 }

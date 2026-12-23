@@ -1327,6 +1327,16 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     assert.equal(r.chosen.id, 'opensubtitles:zb');
     assert.match(out.join('\n'), /20 English line\(s\) without Chinese filled from opensubtitles:zx/);
     assert.ok(r.srt.includes(`${own(20)}呀\n`) && !r.srt.includes(`${own(21)}呀\n`), 'only the missing lines');
+    // A line of one file that was not used does not keep the next file's out:
+    // zx has line 20 too far off to use, zy has it in place.
+    const late = { start: full[20].end + 300, end: full[20].end + 1300 };
+    files.zx = full.map((c, i) => (i === 20 ? { ...c, ...late } : c)).filter((_, i) => i !== 21).map((c) => ({ ...c, text: `${c.text}呀` }));
+    files.zy = full.map((c) => ({ ...c, text: `${c.text}啊` }));
+    names.zy = 'film';
+    listed = ['eb', 'zb', 'zx', 'zy'];
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
+    assert.match(out.join('\n'), /filled from opensubtitles:zx/);
+    assert.ok(r.srt.includes(`${own(20)}啊\n`), out.join('\n'));
     config.fillGaps = false;
     r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
     config.fillGaps = true;

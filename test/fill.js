@@ -21,6 +21,8 @@ for (const i of gaps) assert.equal(textAt(r, i), `${zh(i)}\nLine ${i}`);
 assert.deepEqual(r.cues.filter((_, i) => !gaps.includes(i)), out.filter((_, i) => !gaps.includes(i)), 'lines that have Chinese stay as they are');
 assert.equal(textAt({ cues: out }, 10), 'Line 10', 'the input is not changed');
 
+assert.deepEqual(r.added.map((z) => z.text), gaps.map(zh), 'what was taken');
+
 // Another title with the same timing adds nothing.
 r = fillGaps(out, main, all.map((i) => cue(i, zh(i + 100))));
 assert.equal(r.filled, 0);

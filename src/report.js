@@ -109,6 +109,8 @@ export function jobRecord(video, filename, { result, error, seen = {}, another =
     rec.engine = /machine-translated by (.+)/.exec(result.chosen?.ai || '')?.[1] || null;
   } else {
     rec.zh = result.chosen?.id || null;
+    // The file itself was marked as machine-made (see detect.js).
+    if (result.chosen?.ai) rec.aiFile = true;
   }
   const e = emptyChinese(result.srt);
   if (e.cues && (e.empty / e.cues > 0.01 || e.longestRun >= 2)) {

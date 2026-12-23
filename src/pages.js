@@ -1,9 +1,12 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import express from 'express';
 import { config } from './config.js';
 import { parseVideoId, videoKey, videoLabel } from './episode.js';
 import { isRebuilding, readVerdicts, reportBad, savedResult, undoReport } from './jobs.js';
 import { realNameOf, tellsVersion } from './names.js';
 import { emptyChinese, readRecords } from './report.js';
+import { CHECK_EPISODE, CHECK_TITLE } from './selfcheck.js';
 import { OPTIONS, changeSetting, defaultOf, isSaved, parseValue, valueOf } from './settings.js';
 
 // Two private pages for the owner's phone: <token>/status (what was chosen for
@@ -11,6 +14,9 @@ import { OPTIONS, changeSetting, defaultOf, isSaved, parseValue, valueOf } from 
 // Plain HTML forms, no scripts. All links are relative, so the token is never
 // written into a page.
 const TITLES = 30;
+// A play this long after the search is one of the saved result; sooner it is
+// the player fetching what it has just asked for.
+const PLAYED_AGAIN_MS = 60 * 60 * 1000;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -71,8 +77,8 @@ function warningText(w) {
   return w;
 }
 
-// The latest record for each title and file name, newest first. "Try next"
-// records are about the second subtitle, so they only add their warning.
+// The latest record for each title and file name. "Try next" records are about
+// the second subtitle, so they only add their warning.
 function latest(records) {
   const rows = new Map();
   const asked = new Map();
@@ -82,15 +88,52 @@ function latest(records) {
     if (r.another) asked.set(key, r.warnings || []);
     else if (!rows.has(key) || rows.get(key).at <= r.at) rows.set(key, r);
   }
-  return [...rows.entries()]
-    .map(([key, r]) => ({ ...r, warnings: [...(r.warnings || []), ...(asked.get(key) || [])] }))
-    .sort((a, b) => b.at - a.at)
-    .slice(0, TITLES);
+  return new Map([...rows.entries()]
+    .map(([key, r]) => [key, { ...r, warnings: [...(r.warnings || []), ...(asked.get(key) || [])] }]));
+}
+
+// When titles were last played, from logs/watch.json (src/watch.js keeps it
+// for 30 days). The self-check's own requests are not plays.
+async function plays() {
+  let items = {};
+  try {
+    items = JSON.parse(await readFile(path.join(config.logsDir, 'watch.json'), 'utf8')).items || {};
+  } catch {
+    return [];
+  }
+  return Object.values(items).filter((i) => typeof i?.video?.imdbId === 'string' && Number.isFinite(i.playedAt))
+    .filter((i) => i.filename || ![CHECK_TITLE, CHECK_EPISODE].includes(videoKey(i.video)));
+}
+
+// The rows of the page, the latest searched or played first. A title played
+// from a saved result long after its search moves up; one whose record is gone
+// is listed from the saved result.
+async function recent(records) {
+  const rows = latest(records);
+  for (const p of await plays()) {
+    const video = videoOf(p.video);
+    const file = p.filename || null;
+    const key = `${videoLabel(video)}|${file || ''}`;
+    const r = rows.get(key);
+    if (r) {
+      if (p.playedAt - r.at >= PLAYED_AGAIN_MS) rows.set(key, { ...r, playedAt: p.playedAt });
+      continue;
+    }
+    const saved = await savedResult(video, file);
+    if (!saved) continue;
+    const title = records.findLast((x) => x?.imdbId === video.imdbId && x.title)?.title ?? null;
+    rows.set(key, { ...video, id: videoLabel(video), file, title, at: null, playedAt: p.playedAt, outcome: saved.mode || null, zh: saved.zh ?? null, en: null, engine: null, warnings: [] });
+  }
+  const when = (r) => r.playedAt ?? r.at;
+  return [...rows.values()].sort((a, b) => when(b) - when(a)).slice(0, TITLES);
 }
 
 const videoOf = (r) => ({ imdbId: r.imdbId, season: r.season ?? null, episode: r.episode ?? null });
 
-async function row(r, verdicts) {
+const time = (ms) => new Date(ms).toLocaleString('sv-SE').slice(0, 16);
+
+// `aiFiles`: ids of subtitle files that are someone else's machine translation.
+async function row(r, verdicts, aiFiles) {
   const video = videoOf(r);
   const vk = videoKey(video);
   const saved = await savedResult(video, r.file);
@@ -98,8 +141,10 @@ async function row(r, verdicts) {
   const zh = saved && saved.zh !== undefined ? saved.zh : r.zh;
   const translated = saved?.mode ? saved.mode === 'translated' : r.outcome === 'translated';
   const lines = [];
-  lines.push(`<p>${esc(outcomeText(r.outcome))}</p>`);
+  if (r.outcome) lines.push(`<p>${esc(outcomeText(r.outcome))}</p>`);
+  if (r.playedAt) lines.push(`<p>Played from the saved subtitle: ${esc(time(r.playedAt))}</p>`);
   if (translated) lines.push(`<p>Chinese: machine translation${r.engine ? ` by ${esc(r.engine)}` : ''}</p>`);
+  else if (aiFiles.has(zh || r.zh)) lines.push('<p>Chinese: machine translated by someone else</p>');
   else if (zh || r.zh) lines.push('<p>Chinese: an existing subtitle file, not translated by this add-on</p>');
   const used = [zh && `Chinese from ${sourceOf(zh)} (${zh})`, r.en && `English from ${sourceOf(r.en)} (${r.en})`].filter(Boolean);
   if (used.length) lines.push(`<p class="small">${esc(used.join('; '))}</p>`);
@@ -123,7 +168,7 @@ async function row(r, verdicts) {
   }
   return `<section>
 <h2>${esc(r.title || r.imdbId)}${r.season != null ? ` ${esc(videoLabel(video).split(' ')[1] || '')}` : ''}</h2>
-<p class="small">${esc(new Date(r.at).toLocaleString('sv-SE').slice(0, 16))} | ${esc(videoLabel(video))}${r.file ? ` | ${esc(r.file)}` : ''}</p>
+<p class="small">${r.at ? `${esc(time(r.at))} | ` : ''}${esc(videoLabel(video))}${r.file ? ` | ${esc(r.file)}` : ''}</p>
 ${lines.join('\n')}
 </section>`;
 }
@@ -136,8 +181,10 @@ async function statusPage() {
   } catch {
     broken = '<p><strong>The saved reports (logs/verdicts.json) cannot be read.</strong></p>';
   }
+  const records = await readRecords();
+  const aiFiles = new Set(records.filter((r) => r?.aiFile && r.zh).map((r) => r.zh));
   const rows = [];
-  for (const r of latest(await readRecords())) rows.push(await row(r, verdicts));
+  for (const r of await recent(records)) rows.push(await row(r, verdicts, aiFiles));
   return page('Recent titles', broken + (rows.join('\n') || '<p>Nothing has been searched yet.</p>'));
 }
 

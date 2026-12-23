@@ -67,6 +67,37 @@ kept(`${zh(1)}\nThe subtitles by the door were wrong.`);
 kept(`${zh(1)}\nSync by midnight or else.`);
 kept(`- ${zh(1)} - ${zh(2)}\n- Yes. - No.`);
 
+// Notices and credits without a colon or address, at the start or end only. The
+// marker words are those seen on cached real files; names are stand-ins.
+const noticeLine = `本字幕仅供学习交流，严禁用于商业用途`;
+for (const at of [1, 38]) {
+  gone(`${zh(1)}影视论坛荣誉出品\n${noticeLine}`, at);
+  gone(`本作品由Some Team傾情奉獻\n感謝原作提供資源.僅供內部學習交流.嚴禁用於商業行為!\n請自覺於下載後24小時內刪除!${zh(2)}`, at);
+  gone(`更多精彩 盡在www.SomeTeam.com`, at);
+  gone(`字幕由本人（${zh(1)}）OCR自WEB版本  转载或压制必须注明[${zh(1)}]`, at);
+  gone('Compression:Some-Name Subtitles:Some-Name', at);
+  gone('Downloaded From www.AllSubs.org', at);
+  becomes(`字幕由本人（${zh(1)}）OCR自WEB版本  转载或压制必须注明[${zh(1)}]\nHello there.`, 'Hello there.', at);
+}
+// The same lines in the middle of a file stay.
+for (const text of [`本作品由${zh(1)}傾情奉獻`, 'Compression:Some-Name Subtitles:Some-Name', `請自覺於下載後24小時內刪除`]) kept(text);
+kept(`字幕由本人OCR自WEB版本 转载或压制必须注明`);
+assert.equal(clean(`${zh(1)}影视论坛荣誉出品\n${noticeLine}`), `${zh(1)}影视论坛荣誉出品`, 'mid-file: only the notice goes, as before');
+// Dialogue near the start or end that uses one of those words stays.
+for (const text of [
+  `${zh(1)}论坛${zh(2)}出品\nThe forum made it.`, // no notice in the cue
+  `请在24小时内删除${zh(1)}\nDelete it within 24 hours.`,
+  `转载${zh(1)}\nYou may repost it.`,
+  `请注明${zh(1)}，不要转载\nName the source.`, // not about subtitles
+  `${zh(1)}仅供${zh(2)}\nFor reference only.`,
+  `更多精彩${zh(1)}\nMore to come.`,
+  'Compression: good. Timing: perfect.',
+  'Subtitles: Off Timing: Bad', // no job done on a video file
+  'Compression: it hurts. Encoding: none of it.',
+  'I downloaded from www.example.com yesterday.',
+  'Downloaded from the ship computer.',
+]) kept(text, 1);
+
 // Repairs.
 assert.equal(repairLine(`${zh(1)},${zh(2)}?${zh(3)}! ${zh(4)}.${zh(5)}`), `${zh(1)}，${zh(2)}？${zh(3)}！${zh(4)}。${zh(5)}`);
 assert.equal(repairLine(`<i>${zh(1)}</i>  <font color="#fff">${zh(2)}</font>{\\an8}`), `${zh(1)} ${zh(2)}`);

@@ -271,8 +271,8 @@ await test('the pipeline makes names consistent, and translate: false never asks
   const quiet = await run({ imdbId: 'tt2000001', log: () => {}, translate: false });
   assert.equal(requests.length, 1, 'no request');
   assert.ok(quiet.srt.includes(ANNA2), 'a form never seen is not replaced without asking');
-  const res = await run({ imdbId: 'tt2000001', log: () => {} });
-  assert.equal(requests.length, 2);
+  const res = await run({ imdbId: 'tt2000001', log: () => {}, translate: false, askNames: true });
+  assert.equal(requests.length, 2, 'the next episode prepared ahead asks for names, though it never translates');
   assert.ok(res.srt.includes(ANNA) && !res.srt.includes(ANNA2));
 
   // A machine translation takes the names of the human files.

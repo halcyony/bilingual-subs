@@ -726,7 +726,7 @@ export function prefetchNext(video, filename, log = console.log) {
       if (await taken()) return false;
       state.key = key;
       log(`${tag} searching ${videoLabel(next)}${name ? ` (${name})` : ''} in the background`);
-      const result = await runPipeline(next, name, (l) => log(l.replace(/^\[/gm, '[prefetch ')), {}, { translate: false });
+      const result = await runPipeline(next, name, (l) => log(l.replace(/^\[/gm, '[prefetch ')), {}, { translate: false, askNames: true });
       if (!result?.srt || result.mode === 'would-translate') {
         log(`${tag} ${videoLabel(next)} has no Chinese subtitle, nothing saved (no translation ahead of time)`);
         return false;

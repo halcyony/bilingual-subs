@@ -84,6 +84,7 @@ export async function search({ imdbId, season, episode, meta, absolute = null, v
     id: `${NAME}:${a.subtitle_id}`,
     releases: [a.release, file.file_name].filter(Boolean),
     labelLang: String(a.language || '').toLowerCase(),
+    uploader: a.uploader?.name && !/^anonymous$/i.test(a.uploader.name) ? a.uploader.name : null, // src/season.js
     downloads: a.download_count || 0,
     moviehashMatch: false,
     flags: {

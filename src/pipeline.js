@@ -570,7 +570,7 @@ function describeTiming(a) {
 // the same content ("wrong subtitle? try next", jobs.js). A result whose id is
 // listed is not downloaded, so the next one takes its place.
 // `soundTags` overrides config.soundTags for the merged output.
-export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags }) {
+export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags, askNames = translate }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const asked = video; // the numbers asked for (the title check may change them)
@@ -828,9 +828,10 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     if (r.removed || r.cut) log(`== Adverts and credits: ${r.removed} cue(s) removed, ${r.cut} trimmed`);
     return r.cues;
   };
-  // One Chinese name per character (src/characters.js); `translate: false` searches never ask.
+  // One Chinese name per character (src/characters.js); `translate: false` searches never ask,
+  // except for the next episode prepared ahead (`askNames`).
   const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
-  const shown = await consistentNames(tidy(out), { ...names, ask: translate });
+  const shown = await consistentNames(tidy(out), { ...names, ask: askNames });
   const shownSecond = second && await consistentNames(tidy(second), { ...names, ask: false });
   return {
     srt: toSrt(shown),

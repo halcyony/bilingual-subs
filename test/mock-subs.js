@@ -22,8 +22,9 @@ const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type':
 export function mockSubs() {
   const realFetch = globalThis.fetch;
   // `titles`: imdb number -> Chinese file names, best first ('EN' adds English).
+  // `releases`: a file name -> its release name.
   // `hold`: a file name or imdb number -> a promise its download waits for.
-  const m = { titles: new Map(), hold: new Map(), searches: [], downloads: [], translatorCalls: [], failing: false, ai: new Set(), translate: false, tagged: false };
+  const m = { titles: new Map(), hold: new Map(), searches: [], downloads: [], translatorCalls: [], failing: false, ai: new Set(), translate: false, tagged: false, releases: new Map() };
   // Ids come from title and name, so they are the same after a restart (the
   // download cache goes by them).
   const files = new Map(); // file id -> { body, title, name }
@@ -47,7 +48,7 @@ export function mockSubs() {
       if (!isEn) m.searches.push(title);
       if (m.failing) return new Response('down', { status: 500 });
       const names = (m.titles.get(title) || []).filter((n) => (n === 'EN') === isEn);
-      return json({ data: names.map((name, i) => ({ attributes: { subtitle_id: String(fileId(title, name)), language: isEn ? 'en' : 'zh-cn', ai_translated: m.ai.has(name), download_count: 100 - i, release: 'Mock.Film.1999', files: [{ file_id: fileId(title, name), file_name: `${name}.srt` }] } })) });
+      return json({ data: names.map((name, i) => ({ attributes: { subtitle_id: String(fileId(title, name)), language: isEn ? 'en' : 'zh-cn', ai_translated: m.ai.has(name), download_count: 100 - i, release: m.releases.get(name) || 'Mock.Film.1999', files: [{ file_id: fileId(title, name), file_name: `${name}.srt` }] } })) });
     }
     if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/${JSON.parse(opts.body).file_id}` });
     if (u.host === 'dl.example') {

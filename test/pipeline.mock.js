@@ -1313,6 +1313,36 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     hash = ['ea'];
     r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv', { videoHash: '8e245d9679d31e12', videoSize: 1234567 });
     assert.equal(r.mode, 'would-translate', 'nor against a hash match');
+    // Lines the chosen Chinese file leaves out come from the other one (fill.js).
+    const own = (i) => '我们的' + String.fromCodePoint(...Array.from({ length: 6 }, (_, k) => 0x5200 + i * 6 + k));
+    const full = files.eb.map((c, i) => ({ ...c, text: own(i) }));
+    const missing = (i) => i % 40 === 20;
+    files.zb = full.filter((_, i) => !missing(i));
+    files.zx = full.map((c, i) => ({ ...c, text: `${c.text}呀` }));
+    names.zb = names.ea;
+    names.zx = 'film';
+    hash = [];
+    listed = ['eb', 'zb', 'zx'];
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
+    assert.equal(r.chosen.id, 'opensubtitles:zb');
+    assert.match(out.join('\n'), /20 English line\(s\) without Chinese filled from opensubtitles:zx/);
+    assert.ok(r.srt.includes(`${own(20)}呀\n`) && !r.srt.includes(`${own(21)}呀\n`), 'only the missing lines');
+    // A line of one file that was not used does not keep the next file's out:
+    // zx has line 20 too far off to use, zy has it in place.
+    const late = { start: full[20].end + 300, end: full[20].end + 1300 };
+    files.zx = full.map((c, i) => (i === 20 ? { ...c, ...late } : c)).filter((_, i) => i !== 21).map((c) => ({ ...c, text: `${c.text}呀` }));
+    files.zy = full.map((c) => ({ ...c, text: `${c.text}啊` }));
+    names.zy = 'film';
+    listed = ['eb', 'zb', 'zx', 'zy'];
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
+    assert.match(out.join('\n'), /filled from opensubtitles:zx/);
+    assert.ok(r.srt.includes(`${own(20)}啊\n`), out.join('\n'));
+    config.fillGaps = false;
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
+    config.fillGaps = true;
+    assert.ok(!r.srt.includes(own(20)), 'FILL_GAPS=false leaves them out');
+    files.zb = cut(zhLines, 99);
+    names.zb = 'film';
     // the first reference fits: nothing changes
     hash = [];
     listed = ['eb', 'ea', 'zb'];

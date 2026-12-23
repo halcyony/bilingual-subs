@@ -126,7 +126,10 @@ export function buildAddon(log = console.log) {
       hasAlt = Boolean(done?.altFile);
     }
     const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: config.subtitleLabel }];
-    // Second entry: the same subtitle in the other timing group's timing,
+    // First, as the owner prefers it (2026-12-23): the same subtitle as ASS with
+    // a larger Chinese line. The plain one follows, for players that ignore ASS sizes.
+    if (config.largeChinese) entries.unshift({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (large Chinese)` });
+    // Next entry: the same subtitle in the other timing group's timing,
     // labelled "... (alt timing)" where the player shows labels. Nuvio only
     // asks once per playback, so while the search is still running the entry
     // is listed anyway; if no second timing turns up, its link serves the main
@@ -134,10 +137,8 @@ export function buildAddon(log = console.log) {
     if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (alt timing)` });
     // Then the second best subtitle, searched only when its link is asked for.
     if (config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
-    // Last: the same subtitle as ASS with a larger Chinese line.
-    if (config.largeChinese) entries.push({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (large Chinese)` });
     await count(ready ? 'ready' : 'pending');
-    log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" label="${config.subtitleLabel}" url=${entries[0].url}`);
+    log(`  answered ${videoLabel(video)}${ready ? '' : ' (search still running)'}${hasAlt ? ' + alternative timing' : ''}: lang="${config.subtitleLang}" label="${config.subtitleLabel}" url=${subtitleUrl(video, filename)}`);
     // A finished list may be kept for 6 hours (players such as Nuvio's
     // Android app cache answers on disk). While the search runs the list must
     // not be kept at all, so the next request can show the alternative-timing

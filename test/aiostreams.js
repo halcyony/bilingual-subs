@@ -101,6 +101,8 @@ await test('not listed yet or no answer: a second try, four in a day at most; di
   asked.length = 0;
   streams = [[SCRAMBLED, REAL], [SCRAMBLED, 'Mock.Film.1999.DVDRip-OLD']];
   assert.equal(await askRealName(video(4), SCRAMBLED, log), null);
+  streams = [[SCRAMBLED, 'Show.S01E03.1080p.NF.WEB-DL-GRP'], [SCRAMBLED, 'Show.S01E03.1080p.AMZN.WEB-DL-GRP']];
+  assert.equal(await askRealName(video(6), SCRAMBLED, log), null, 'two services can be timed differently');
   streams = [[SCRAMBLED, 'another8f7e6d5c4b3a2']];
   assert.equal(await askRealName(video(5), SCRAMBLED, log, { retryMs: 1 }), null, 'a scrambled release name is no use');
 });

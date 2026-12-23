@@ -20,7 +20,7 @@ const BIGGEST = 1.08;
 
 const clues = (name) => {
   const f = features(name);
-  return { source: f.source, group: f.group, editions: [...new Set(f.editions)].sort().join('+') };
+  return { source: f.source, group: f.group, editions: [...new Set(f.editions)].sort().join('+'), services: [...serviceFamilies(name)].sort().join('+') };
 };
 // One long run of letters and digits, with nothing about the release in it.
 export function isScrambled(name) {
@@ -32,7 +32,7 @@ export function isScrambled(name) {
 // is a release group only next to a resolution ("Spider-Man.mkv" has none).
 export function tellsVersion(name) {
   const c = clues(name);
-  return Boolean(c.source || (c.group && features(name).resolution) || c.editions || serviceFamilies(name).size);
+  return Boolean(c.source || (c.group && features(name).resolution) || c.editions || c.services);
 }
 // Worth lending: names where the video came from.
 const isUseful = (name) => Boolean(name) && !isScrambled(name) && Boolean(clues(name).source);

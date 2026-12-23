@@ -68,6 +68,9 @@ export function loadSettings(log = console.log) {
   } catch (e) {
     if (e.code === 'ENOENT') return;
     log(`settings: logs/settings.json could not be read, translation is off (${e.message})`);
+    // Kept as a saved value, so saving another option does not bring the
+    // environment's limit back at the next start.
+    saved = { 'translate.monthlyLimitUsd': 0 };
     apply('translate.monthlyLimitUsd', 0);
     return;
   }

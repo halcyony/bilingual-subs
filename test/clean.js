@@ -59,6 +59,7 @@ kept(`翻译：${zh(1)}。\nHe says we should leave.`, 1); // a sentence, not a 
 kept('翻译：张三\nTranslation: Zhang San.', 1);
 kept(`${zh(1)}：${zh(2)}\nListen.`, 1);
 kept(`${zh(1)}google.com${zh(2)}\nJust look on google.com.`);
+kept(`${zh(1)}google.com\ngoogle.com`);
 kept(`${zh(1)} QQ:82883464\nMy number is 82883464.`);
 kept(`${zh(1)}QQ${zh(2)}\nAdd me.`);
 kept(`${zh(1)}\nGo to www.example.com and see.`);

@@ -145,6 +145,17 @@ await test('an unreadable settings file turns translation off rather than using 
   rmSync(settingsFile);
   loadSettings(quiet);
   assert.equal(config.translate.monthlyLimitUsd, 3);
+  // Saving another option keeps it off after a restart, until a limit is saved.
+  writeFileSync(path.join(config.logsDir, 'settings.json'), '{');
+  loadSettings(quiet);
+  const { changeSetting } = await import('../src/settings.js');
+  await changeSetting('largeChinese', false);
+  loadSettings(quiet);
+  assert.equal(config.translate.monthlyLimitUsd, 0);
+  assert.equal(config.largeChinese, false);
+  await changeSetting('translate.monthlyLimitUsd', undefined);
+  await changeSetting('largeChinese', undefined);
+  assert.notEqual(config.translate.monthlyLimitUsd, 0);
 });
 
 const NASTY = '<script>alert("x")</script>&.mkv';

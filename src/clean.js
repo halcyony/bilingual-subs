@@ -58,11 +58,14 @@ function otherCredit(line) {
 
 // The lines of one cue without their adverts and credits.
 function withoutCredits(lines, nearEdge) {
-  const english = lines.filter((l) => !HAN.test(l) && !otherCredit(l)).join(' ').toLowerCase();
+  // An address alone on the English line counts too, unless it is a known
+  // subtitle site's or a credit.
+  const english = lines.filter((l) => !HAN.test(l) && (!otherCredit(l) || !(SUBTITLE_SITE.test(l) || BY.test(l)))).join(' ').toLowerCase();
+  const chinese = lines.filter((l) => HAN.test(l)).join(' ').toLowerCase();
   // The English says the same address or number: it is being spoken.
-  const spoken = (p) => {
+  const spoken = (p, other = english) => {
     const what = digitsOrDomain(p)?.toLowerCase();
-    return Boolean(what) && what.length >= 3 && english.includes(what);
+    return Boolean(what) && what.length >= 3 && other.includes(what);
   };
   const contact = (p) => (URL.test(p) || CONTACT.test(p)) && !spoken(p);
   const all = lines.filter((l) => HAN.test(l)).flatMap(parts);
@@ -79,7 +82,7 @@ function withoutCredits(lines, nearEdge) {
   };
 
   return lines.map((line) => {
-    if (otherCredit(line)) return spoken(line) ? line : '';
+    if (otherCredit(line)) return !SUBTITLE_SITE.test(line) && !BY.test(line) && spoken(line, chinese) ? line : '';
     if (!HAN.test(line)) return line;
     const notice = line.includes('字幕') && NOTICE.test(line);
     const kept = [];

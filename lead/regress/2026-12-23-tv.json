@@ -1,0 +1,76 @@
+{
+  "date": "2026-12-23T03:27:16.129Z",
+  "offline": false,
+  "titles": [
+    {
+      "id": "tt2661044:1:1",
+      "mode": "bilingual",
+      "chosen": "assrt:254202#地球百子.The 100.S01E01.中英双语.真爱字幕组出品/地球百子.The 100.S01E01.中英双语.真爱字幕组出品.ass",
+      "reference": "opensubtitles:2759646",
+      "cues": 737,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 17,
+          "subdl": 24,
+          "assrt": 6,
+          "wyzie": 0,
+          "subsource": 20,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      },
+      "downloadFailed": {
+        "assrt:253888": "HTTP 509 (provider detail redacted)",
+        "assrt:254050": "HTTP 509 (provider detail redacted)",
+        "assrt:254135": "HTTP 509 (provider detail redacted)"
+      }
+    },
+    {
+      "id": "tt3230854:1:1",
+      "mode": "bilingual",
+      "chosen": "assrt:691869#The.Expanse.S01E01.1080p.BluRay.x265-RARBG.chs&eng.ass",
+      "reference": "opensubtitles:2813093",
+      "cues": 672,
+      "altShiftMs": 4600,
+      "sources": {
+        "answered": {
+          "opensubtitles": 20,
+          "subdl": 27,
+          "assrt": 9,
+          "wyzie": 0,
+          "subsource": 27,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      },
+      "downloadFailed": {
+        "assrt:630622": "HTTP 509 (provider detail redacted)",
+        "assrt:651472": "HTTP 509 (provider detail redacted)"
+      }
+    },
+    {
+      "id": "tt0412142:1:1",
+      "mode": "merged",
+      "chosen": "opensubtitles:1594250",
+      "reference": "opensubtitles:1594264",
+      "cues": 659,
+      "altShiftMs": null,
+      "sources": {
+        "answered": {
+          "opensubtitles": 18,
+          "subdl": 14,
+          "assrt": 13,
+          "wyzie": 0,
+          "subsource": 20,
+          "zhsubtitle": 0
+        },
+        "failed": {}
+      },
+      "downloadFailed": {
+        "assrt:717901": "HTTP 509 (provider detail redacted)",
+        "assrt:716031": "HTTP 509 (provider detail redacted)"
+      }
+    }
+  ]
+}

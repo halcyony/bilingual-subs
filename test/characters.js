@@ -52,7 +52,7 @@ globalThis.fetch = async (url, opts = {}) => {
 };
 
 const { config } = await import('../src/config.js');
-const { consistentNames, samplePairs, nameCandidates } = await import('../src/characters.js');
+const { consistentNames, samplePairs, nameCandidates, queued } = await import('../src/characters.js');
 const { monthSpend } = await import('../src/translate.js');
 const { OPTIONS } = await import('../src/settings.js');
 
@@ -238,6 +238,11 @@ await test('the pairs sent stay within the limits and cover every name', () => {
 await test('the setting is on by default', () => {
   assert.equal(config.consistentNames, true);
   assert.ok(OPTIONS.some((o) => o.key === 'consistentNames' && o.kind === 'bool'));
+});
+
+await test('nothing is kept in memory once the work on a show is done', async () => {
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(queued(), 0);
 });
 
 await test('the pipeline makes names consistent, and translate: false never asks', async () => {

@@ -104,14 +104,17 @@ const titleOf = ({ imdbId, season, episode }, title) => {
 
 // One POST per success, the title only. The address is private: a failure is
 // one line saying why, without it (the error message may contain it).
-async function notify(title, log) {
+// Returns whether it was accepted (the settings page's test says so).
+export async function notify(title, log) {
   const url = config.notifyUrl;
-  if (!url) return;
+  if (!url) return false;
   try {
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: title, signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS) });
     if (!res.ok) log(`notification failed: HTTP ${res.status}`);
+    return res.ok;
   } catch (e) {
     log(`notification failed: ${e.cause?.code || e.name}`);
+    return false;
   }
 }
 

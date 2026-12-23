@@ -38,7 +38,7 @@ cp .env.example .env    # then fill in keys
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
 | `CONSISTENT_NAMES` | `false` turns off giving each character one Chinese name across a show's episodes (default on; needs `ANTHROPIC_API_KEY`) |
 | `SAME_SOURCE` | `false` turns off keeping the same subtitle source through a season (default on) |
-| `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found (ntfy style). Empty = off. Keep it private; it is never logged |
+| `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found. Easier: "Turn on phone alerts" on the settings page, which makes a private ntfy topic. Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
 | `MAX_OPENSUBTITLES_DOWNLOADS` | OpenSubtitles downloads per language bucket (default 1) |

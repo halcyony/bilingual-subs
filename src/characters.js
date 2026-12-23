@@ -308,6 +308,7 @@ function apply(cues, glossary, forms) {
 // ---- The whole step -------------------------------------------------------
 
 const queues = new Map(); // file -> the work on it, one at a time
+export const queued = () => queues.size; // for tests
 
 async function work(cues, { file, key, mayAsk, human, log, timeoutMs }) {
   const glossary = await readGlossary(file);
@@ -357,5 +358,9 @@ export async function consistentNames(cues, { imdbId, season = null, episode = n
       return cues;
     });
   queues.set(file, done);
+  // Nothing kept once the last one is done: the promise holds the whole subtitle.
+  done.then(() => {
+    if (queues.get(file) === done) queues.delete(file);
+  });
   return done;
 }

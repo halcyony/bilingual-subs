@@ -7,6 +7,7 @@ import { isRebuilding, readVerdicts, reportBad, savedResult, undoReport } from '
 import { realNameOf, tellsVersion } from './names.js';
 import { emptyChinese, readRecords } from './report.js';
 import { CHECK_EPISODE, CHECK_TITLE } from './selfcheck.js';
+import { notify } from './watch.js';
 import { OPTIONS, changeSetting, defaultOf, isSaved, parseValue, valueOf } from './settings.js';
 
 // Two private pages for the owner's phone: <token>/status (what was chosen for
@@ -189,12 +190,33 @@ async function statusPage() {
 }
 
 const shown = (o, v) => {
-  if (o.kind === 'bool') return v ? 'on' : 'off';
+  if (o.kind === 'bool' || o.kind === 'alerts') return v ? 'on' : 'off';
   return v === null ? 'no limit' : `US$${v}`;
 };
 
-function settingsPage() {
+// Phone alerts: turning them on makes a private ntfy topic to subscribe to.
+function alertsSection(o, note) {
+  const url = valueOf(o.key);
+  const topic = /^https:\/\/ntfy\.sh\/([\w-]+)$/.exec(url)?.[1];
+  const how = topic
+    ? `<p>1. Install the free <strong>ntfy</strong> app from the App Store or Play Store.</p>
+<p>2. In the app, add a subscription (the + button) with this topic name:<br><code>${esc(topic)}</code></p>
+<p>3. Come back here and send a test.</p>
+<p class="small">Keep the name private: anyone who has it can read the alerts. They pass through ntfy.sh and hold the title only.</p>`
+    : '<p class="small">The address was set on the server.</p>';
+  return `<section>
+<h2>${esc(o.label)}: ${url ? 'on' : 'off'}</h2>
+<p class="small">${esc(o.help)}</p>
+${note ? `<p><strong>${esc(note)}</strong></p>` : ''}
+${url ? `${how}${form('settings/test-alert', {}, 'Send a test alert')}${form('settings', { key: o.key, value: 'off' }, 'Turn off')}` : form('settings', { key: o.key, value: 'on' }, 'Turn on phone alerts')}
+</section>`;
+}
+
+const ALERT_NOTES = { sent: 'Test sent. It should reach your phone within a minute.', failed: 'The test could not be sent. Try again later.' };
+
+function settingsPage(alert) {
   const sections = OPTIONS.map((o) => {
+    if (o.kind === 'alerts') return alertsSection(o, ALERT_NOTES[alert]);
     const value = valueOf(o.key);
     const control = o.kind === 'bool'
       ? form('settings', { key: o.key, value: value ? 'off' : 'on' }, value ? 'Turn off' : 'Turn on')
@@ -240,7 +262,7 @@ const refuse = (res, status = 400) => res.status(status).type('text/plain').send
 export function pagesRouter(log = console.log) {
   const router = express.Router();
   if (!config.addonToken) return router;
-  const paths = ['/status', '/status/report', '/status/undo', '/settings'];
+  const paths = ['/status', '/status/report', '/status/undo', '/settings', '/settings/test-alert'];
   router.use(paths, (req, res, next) => {
     res.set({
       'Cache-Control': 'no-store',
@@ -257,7 +279,7 @@ export function pagesRouter(log = console.log) {
   // "status/" would break the relative links: sent back to "status".
   const show = (name, render) => handle(async (req, res) => {
     if (req.path.endsWith('/')) return res.redirect(303, `../${name}`);
-    res.type('text/html; charset=utf-8').send(await render());
+    res.type('text/html; charset=utf-8').send(await render(req));
   });
   const post = [
     (req, res, next) => (sameOrigin(req) ? next() : refuse(res, 403)),
@@ -265,7 +287,7 @@ export function pagesRouter(log = console.log) {
   ];
 
   router.get('/status', show('status', statusPage));
-  router.get('/settings', show('settings', async () => settingsPage()));
+  router.get('/settings', show('settings', async (req) => settingsPage(req.query.alert === 'sent' || req.query.alert === 'failed' ? req.query.alert : null)));
 
   router.post('/status/report', post, handle(async (req, res) => {
     const body = fields(req.body, ['video', 'file', 'zh']);
@@ -295,8 +317,17 @@ export function pagesRouter(log = console.log) {
     const value = body.reset === undefined ? parseValue(option, body.value) : undefined;
     if (body.reset === undefined && value === undefined) return refuse(res);
     await changeSetting(option.key, value);
-    log(`settings: ${option.key} ${value === undefined ? 'reset' : `set to ${value}`}`);
+    // The alerts address is private: not in the log.
+    log(`settings: ${option.key} ${value === undefined ? 'reset' : `set to ${option.kind === 'alerts' ? (value ? 'on' : 'off') : value}`}`);
     res.redirect(303, 'settings');
+  }));
+
+  let lastTest = 0;
+  router.post('/settings/test-alert', post, handle(async (req, res) => {
+    if (!fields(req.body, []) || Date.now() - lastTest < 5000) return refuse(res);
+    lastTest = Date.now();
+    const sent = await notify('Test alert from your subtitle add-on', log);
+    res.redirect(303, `../settings?alert=${sent ? 'sent' : 'failed'}`);
   }));
 
   // A body that is too large or unreadable.

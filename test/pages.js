@@ -102,6 +102,43 @@ await test('a switch and the limit are saved and applied at once; Reset goes bac
   assert.deepEqual(JSON.parse(read(settingsFile)), {});
 });
 
+await test('phone alerts: one tap makes a private address; a test goes there; off again', async () => {
+  assert.match((await get('/settings')).text, /Phone alerts: off/);
+  const lines = [];
+  const realLog = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  const mocked = globalThis.fetch;
+  const sent = [];
+  let status = 200;
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).startsWith('https://ntfy.sh/')) return mocked(url, opts);
+    sent.push([String(url), opts.method, opts.body]);
+    return new Response('', { status });
+  };
+  try {
+    await post('/settings', { key: 'notifyUrl', value: 'on' });
+    const url = config.notifyUrl;
+    assert.match(url, /^https:\/\/ntfy\.sh\/subs-[0-9a-f]{32}$/);
+    assert.ok((await get('/settings')).text.includes(url.split('/').pop()), 'the topic to type into the app');
+    assert.equal((await post('/settings/test-alert', {}, { 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal(sent.length, 0);
+    const r = await post('/settings/test-alert', {});
+    assert.deepEqual([r.status, r.location], [303, '../settings?alert=sent']);
+    assert.deepEqual(sent, [[url, 'POST', 'Test alert from your subtitle add-on']]);
+    assert.equal((await post('/settings/test-alert', {})).status, 400, 'not again within 5 seconds');
+    assert.match((await get('/settings?alert=sent')).text, /Test sent/);
+    for (const value of ['https://evil.test/x', 'http://169.254.169.254/']) assert.equal((await post('/settings', { key: 'notifyUrl', value })).status, 400);
+    assert.equal(config.notifyUrl, url);
+    await post('/settings', { key: 'notifyUrl', value: 'off' });
+    assert.equal(config.notifyUrl, '');
+    assert.ok(!lines.join('\n').includes(url.split('/').pop()), 'the address is not logged');
+    await post('/settings', { key: 'notifyUrl', reset: '1' });
+  } finally {
+    globalThis.fetch = mocked;
+    console.log = realLog;
+  }
+});
+
 await test('unknown keys, extra fields, bad values and large bodies are refused', async () => {
   const before = read(settingsFile);
   for (const body of [

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { baseOf } from './aiostreams.js';
 import { config } from './config.js';
 
 // Options the settings page can change while the server runs. The environment
@@ -20,6 +21,7 @@ export const OPTIONS = [
   { key: 'idiomNotes', label: 'Idiom meanings', kind: 'bool', help: 'A short English meaning under idioms, in the pinyin and Jyutping entries.' },
   { key: 'consistentNames', label: 'Consistent character names', kind: 'bool', help: 'One Chinese name per character. Needs the Anthropic key; counts toward the monthly limit.' },
   { key: 'sameSource', label: 'Same source through a season', kind: 'bool', help: 'Among about equal files, keep the one used for earlier episodes.' },
+  { key: 'aiostreamsUrl', label: 'Real names from AIOStreams', kind: 'link', help: 'For scrambled file names: asks your AIOStreams which release the file is, so the timing is not a guess.' },
   { key: 'notifyUrl', label: 'Phone alerts', kind: 'alerts', help: 'A message when a title you played finally gets a human Chinese subtitle. Uses the free ntfy app.' },
   { key: 'translate.monthlyLimitUsd', label: 'Monthly translation limit (US$)', kind: 'usd', min: 0, max: 20, help: '0 turns machine translation off.' },
 ];
@@ -51,12 +53,14 @@ export const newAlertsAddress = () => `https://ntfy.sh/subs-${randomBytes(16).to
 
 const valid = (option, value) => (option.kind === 'bool'
   ? typeof value === 'boolean'
+  : option.kind === 'link' ? value === '' || (typeof value === 'string' && value.length <= 4000 && Boolean(baseOf(value)))
   : option.kind === 'alerts' ? value === '' || TOPIC.test(value)
   : typeof value === 'number' && Number.isFinite(value) && value >= option.min && value <= option.max);
 
 // The text a form sends as the option's value, or undefined when it is not one.
 export function parseValue(option, text) {
   if (option.kind === 'bool') return text === 'on' ? true : text === 'off' ? false : undefined;
+  if (option.kind === 'link') return text === 'off' ? '' : undefined; // a new link is tested first (pages.js)
   if (option.kind === 'alerts') return text === 'on' ? newAlertsAddress() : text === 'off' ? '' : undefined;
   if (!/^\d{1,4}(\.\d{1,2})?$/.test(text)) return undefined;
   const n = Number(text);

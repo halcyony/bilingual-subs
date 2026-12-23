@@ -38,6 +38,7 @@ cp .env.example .env    # then fill in keys
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
 | `CONSISTENT_NAMES` | `false` turns off giving each character one Chinese name across a show's episodes (default on; needs `ANTHROPIC_API_KEY`) |
 | `SAME_SOURCE` | `false` turns off keeping the same subtitle source through a season (default on) |
+| `AIOSTREAMS_URL` | optional: your AIOStreams add-on link, asked for the real release name of a scrambled file. Easier on the settings page, which tests it. Keep it private; it is never logged or shown |
 | `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found. Easier: "Turn on phone alerts" on the settings page, which makes a private ntfy topic. Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
@@ -222,6 +223,8 @@ When the file name says nothing about the version (a scrambled usenet name, or
 just the title), the labels say "timing is a guess", and an entry "out of sync?
 other version" is timed to the next likely version. Once the same title has been
 opened under its real release name with nearly the same size, that name is used.
+With your AIOStreams link on the settings page, the add-on asks AIOStreams for the
+real name of exactly that file, so nothing has to be guessed.
 
 **Extra entries (off by default).** Traditional Chinese, or a line of pinyin or
 Jyutping above the Chinese. All are ASS with the large Chinese line, made when

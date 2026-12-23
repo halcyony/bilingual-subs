@@ -6,7 +6,7 @@ import { run, seriesMeta } from './pipeline.js';
 import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
 import { recordJob, watchLine } from './report.js';
 import { releaseMatch } from './release.js';
-import { realNameOf } from './names.js';
+import { askRealName, realNameOf } from './names.js';
 import { noteEpisode } from './season.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
@@ -157,8 +157,9 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   const noTranslate = never || heldBack(video);
-  const real = await realNameOf(video, filename, file.videoSize);
-  if (real) log(`${prefix} scrambled file name; matched as ${real} (same title, fitting size)`);
+  // Asked first: it is about exactly this file, a fitting size is not.
+  const real = (await askRealName(video, filename, (l) => log(`${prefix} ${l}`))) || (await realNameOf(video, filename, file.videoSize));
+  if (real) log(`${prefix} scrambled file name; matched as ${real}`);
   const exclude = [...new Set([...(await bannedFor(video)), ...(extra.exclude || [])])];
   try {
     const result = await run({
@@ -540,7 +541,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
       }
     }
     // A scrambled file name whose real one became known since: matched again now.
-    const real = await realNameOf(video, filename, file.videoSize);
+    const real = (await askRealName(video, filename, (l) => log(`${labelOf(video, filename)} ${l}`))) || (await realNameOf(video, filename, file.videoSize));
     const learned = Boolean(real) && real !== matchedAs;
     if (!learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     // Older meta files have no `clean`: not degraded means it was.

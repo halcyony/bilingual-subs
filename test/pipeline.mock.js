@@ -1252,4 +1252,76 @@ console.log('\n### Scenario M3: the player\'s video hash reaches OpenSubtitles; 
   }
 }
 
+console.log('\n### Scenario 31: no Chinese fits the first English file → the other English files are tried before giving up');
+{
+  const realFetch = globalThis.fetch;
+  // Two cuts with their own, irregular timing; the same Chinese fits only cut B.
+  const cut = (lines, seed, n = 800) => {
+    let x = seed;
+    let at = 20000;
+    return Array.from({ length: n }, (_, i) => {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      at += 1300 + (Math.floor(x / 65536) % 5000);
+      return { start: at, end: at + 1100, text: `${lines[i % lines.length]}` };
+    });
+  };
+  const zhLines = ['我们走吧。', '这里真的很安静。', '他说他会回来的。', '希望是美好的事情。', '我们在监狱里度过了很多年。'];
+  const files = { ea: cut(en, 777), eb: cut([...en.slice(1), en[0]], 99), zb: cut(zhLines, 99), zx: cut(zhLines, 53) };
+  const names = { ea: 'Film.1994.1080p.BluRay.x264-AAA', eb: 'Film.1994.1080p.BluRay.x264-AAA', zb: 'film', zx: 'film' };
+  let listed = [];
+  let hash = [];
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(url);
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/subtitles')) {
+      const langs = u.searchParams.get('languages').split(',');
+      const data = listed.filter((k) => langs.includes(k[0] === 'e' ? 'en' : 'zh-cn')).map((k, i) => ({ attributes: {
+        subtitle_id: k, language: k[0] === 'e' ? 'en' : 'zh-cn', download_count: 900 - i, moviehash_match: hash.includes(k), release: names[k],
+        files: [{ file_id: k, file_name: `${names[k]}.srt` }] } }));
+      return json({ data });
+    }
+    if (u.host === 'api.opensubtitles.com' && u.pathname.endsWith('/download')) return json({ link: `https://dl.example/${JSON.parse(opts.body).file_id}` });
+    const f = u.host === 'dl.example' && files[u.pathname.split('/').pop()];
+    if (f) return new Response(toSrt(f));
+    return realFetch(url, opts);
+  };
+  withSubdl = false;
+  assrtMode = 'none';
+  const go = async (release = null, more = {}) => {
+    out = [];
+    return run({ imdbId: 'tt0111161', release, translate: false, log: (l) => out.push(l), ...more });
+  };
+  try {
+    listed = ['ea', 'eb', 'zb'];
+    r = await go();
+    assert.equal(r.mode, 'merged', out.join('\n'));
+    assert.equal(r.reference.id, 'opensubtitles:eb', 'the English file of the same cut');
+    assert.equal(r.chosen.id, 'opensubtitles:zb');
+    assert.match(out.join('\n'), /English reference changed to opensubtitles:eb/);
+    // a Chinese file that fits neither is still refused
+    listed = ['ea', 'eb', 'zx'];
+    r = await go();
+    assert.equal(r.mode, 'would-translate');
+    assert.equal(r.reference.id, 'opensubtitles:ea');
+    // the first English file matches the video better than the other pair does
+    names.eb = 'film';
+    listed = ['ea', 'eb', 'zb'];
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
+    assert.equal(r.mode, 'would-translate', 'human Chinese for another cut than the video is not used');
+    names.eb = names.ea;
+    hash = ['ea'];
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv', { videoHash: '8e245d9679d31e12', videoSize: 1234567 });
+    assert.equal(r.mode, 'would-translate', 'nor against a hash match');
+    // the first reference fits: nothing changes
+    hash = [];
+    listed = ['eb', 'ea', 'zb'];
+    r = await go();
+    assert.equal(r.reference.id, 'opensubtitles:eb');
+    assert.ok(!/reference changed/.test(out.join('\n')));
+  } finally {
+    globalThis.fetch = realFetch;
+    withSubdl = true;
+    assrtMode = 'ok';
+  }
+}
+
 console.log('\npipeline mock: all assertions passed');

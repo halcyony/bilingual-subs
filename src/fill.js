@@ -5,6 +5,7 @@ import { chineseLines, isSoundOnly } from './merge.js';
 import { toSimplified } from './detect.js';
 
 const HAN = /\p{Script=Han}/u;
+export const zhOnly = (list) => list.map((c) => ({ start: c.start, end: c.end, text: chineseLines(c.text) })).filter((c) => c.text);
 const overlap = (a, b) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
 
 // How alike two Chinese lines are, 0..1: shared characters over the shorter
@@ -76,15 +77,21 @@ const agrees = (pairs, min, share) => pairs.length >= min && pairs.filter((p) =>
 // Returns { cues, filled, added }: `added` are the lines taken from `other`.
 // Only cues without Chinese change.
 export function fillGaps(cues, main, other) {
-  const zhOnly = (list) => list.map((c) => ({ start: c.start, end: c.end, text: chineseLines(c.text) })).filter((c) => c.text);
   const mine = zhOnly(main);
   const theirs = zhOnly(other).sort((a, b) => a.start - b.start);
   const pairs = comparePairs(mine, theirs);
   if (!agrees(pairs, MIN_PAIRS, MIN_SHARE)) return { cues, filled: 0, added: [] };
 
+  return place(cues, theirs, (z) => agrees(pairs.filter((p) => Math.abs(p.at - z.start) <= NEAR_MS), MIN_NEAR_PAIRS, NEAR_SHARE)
+    && !mine.some((m) => m.start < z.end + REPEAT_MS && m.end > z.start - REPEAT_MS && alike(m.text, z.text) >= REPEAT_ALIKE));
+}
+
+// Puts Chinese lines on the output cues that have none: each line on the cue it
+// overlaps most, unless `accept(line, cue)` says no. Also used by parts.js.
+export function place(cues, lines, accept) {
   const add = new Map();
   const added = [];
-  for (const z of theirs) {
+  for (const z of lines) {
     let best = -1;
     let bestOv = 0;
     cues.forEach((c, i) => {
@@ -98,8 +105,7 @@ export function fillGaps(cues, main, other) {
     if (!cue || HAN.test(cue.text) || isSoundOnly(cue.text)) continue;
     if (!couldSay(cue.text, z.text)) continue;
     if (bestOv < 0.5 * Math.min(z.end - z.start, cue.end - cue.start)) continue;
-    if (!agrees(pairs.filter((p) => Math.abs(p.at - z.start) <= NEAR_MS), MIN_NEAR_PAIRS, NEAR_SHARE)) continue;
-    if (mine.some((m) => m.start < z.end + REPEAT_MS && m.end > z.start - REPEAT_MS && alike(m.text, z.text) >= REPEAT_ALIKE)) continue;
+    if (!accept(z, cue)) continue;
     add.set(best, [...(add.get(best) || []), z.text]);
     added.push(z);
   }

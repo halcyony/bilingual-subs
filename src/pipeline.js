@@ -260,8 +260,9 @@ export function pickEnglishReference(all) {
 // from another cut. The other English files are tried before all Chinese is
 // given up (The Legend, 1993: one English file runs 104 minutes, the other
 // fits the Chinese within 0.3 s). Returns { reference, fitting } or null.
-//  - The new pair may not match the video worse than the old reference did:
-//    human Chinese for another cut is no better than none.
+//  - The other English file may not match the video worse than the reference
+//    did: the output follows its timing, and human Chinese for another cut than
+//    the video is no better than none.
 //  - The Chinese must fit with one constant correction. Fitting only piece by
 //    piece is how a wrong title slips through, and each file tried is one more
 //    chance for that.
@@ -271,11 +272,10 @@ async function otherReference({ reference, english, chinese, log }) {
   for (let i = 0; i < MAX_OTHER_REFERENCES && left.length; i++) {
     const other = pickEnglishReference(left);
     left = left.filter((c) => c !== other);
-    const asGood = (c) => (reference.release.hashMatch
-      ? other.release.hashMatch || c.release.hashMatch
-      : Math.max(other.release.score, c.release.score) >= reference.release.score);
+    if (reference.release.hashMatch && !other.release.hashMatch) continue;
+    if (other.release.score < reference.release.score) continue;
     const fitting = [];
-    await Promise.all(chinese.filter(asGood).sort((a, b) => b.score - a.score).slice(0, ALIGN_TOP).map(async (c) => {
+    await Promise.all([...chinese].sort((a, b) => b.score - a.score).slice(0, ALIGN_TOP).map(async (c) => {
       try {
         const alignment = await align(other.cues, c.cues);
         if (alignment.timing.kind !== 'drift') fitting.push({ ...c, alignment, aligned: true, rejected: false });

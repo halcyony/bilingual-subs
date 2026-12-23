@@ -1303,7 +1303,9 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     assert.equal(r.mode, 'would-translate');
     assert.equal(r.reference.id, 'opensubtitles:ea');
     // the first English file matches the video better than the other pair does
+    // (a well-named Chinese file does not help: the output follows the English)
     names.eb = 'film';
+    names.zb = names.ea;
     listed = ['ea', 'eb', 'zb'];
     r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
     assert.equal(r.mode, 'would-translate', 'human Chinese for another cut than the video is not used');

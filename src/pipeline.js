@@ -16,11 +16,8 @@ import { tellsVersion } from './names.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
-<<<<<<< HEAD
 import { seasonPreference } from './season.js';
-=======
 import { addParts } from './parts.js';
->>>>>>> builder/v0.15-M3
 import { cleanCues } from './clean.js';
 import { consistentNames } from './characters.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';

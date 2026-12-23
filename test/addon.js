@@ -1229,7 +1229,7 @@ await test('while the search runs, the link serves another copy with notes; not 
 });
 
 // ---- Larger Chinese line (v0.10) ----
-await test('large Chinese: on by default, a last entry labelled so; not with the monthly-limit entry', async () => {
+await test('large Chinese: on by default, the first entry, labelled so; not with the monthly-limit entry', async () => {
   const { config } = await import('../src/config.js');
   for (const [v, want] of [['false', false], ['off', false], [undefined, true], ['', true]]) {
     if (v === undefined) delete process.env.LARGE_CHINESE; else process.env.LARGE_CHINESE = v;
@@ -1242,12 +1242,12 @@ await test('large Chinese: on by default, a last entry labelled so; not with the
     save('tt0900080', null, { alt: true });
     const res = await ask('movie', 'tt0900080');
     assert.equal(res.subtitles.length, 3);
-    assert.deepEqual(res.subtitles[2], {
+    assert.deepEqual(res.subtitles[0], {
       id: 'bilingual-large-tt0900080', url: 'https://subs.example.test/tok/sub/tt0900080/_/Chinese-English.large.zh.ass',
       lang: 'chi-test', label: 'Chinese-English (large Chinese)',
     });
     save('tt0900081', null);
-    assert.deepEqual((await ask('movie', 'tt0900081')).subtitles.map((s) => s.id), ['bilingual-tt0900081', 'bilingual-large-tt0900081']);
+    assert.deepEqual((await ask('movie', 'tt0900081')).subtitles.map((s) => s.id), ['bilingual-large-tt0900081', 'bilingual-tt0900081']);
     assert.equal((await ask('movie', 'tt0000013')).subtitles.length, 1, 'the monthly-limit entry alone');
   } finally {
     config.largeChinese = false;

@@ -52,7 +52,9 @@ export async function checkDeploy({ base, token = config.addonToken, lang = conf
 
   // 3. main file, only when the list is finished
   if (listOk && finished && subs.length) {
-    const f = await get(subs[0].url.replace(/^https?:\/\/[^/]+/, base));
+    // The plain subtitle: the first entry may be the ASS copy with larger Chinese.
+    const plain = subs.find((s) => s.id === `bilingual-${id}`) || subs[0];
+    const f = await get(plain.url.replace(/^https?:\/\/[^/]+/, base));
     // Not only the first cues: films often open with Chinese-only credits.
     const cues = f.text.replace(/\r/g, '').split(/\n\n+/).slice(0, 100).map((c) => c.split('\n'));
     const isSrt = /^\d+\n\d\d:\d\d:\d\d,\d{3} --> /.test(f.text.replace(/\r/g, '').trimStart());

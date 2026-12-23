@@ -61,14 +61,14 @@ const link = async (n, name = 'Chinese-English.next.zh.srt') => {
 };
 const NONE = /没有其他中文字幕\nNo other Chinese subtitles were found\./;
 
-await test('the entry is listed after the alt timing and before the large one; NEXT_ENTRY=false leaves it out', async () => {
+await test('the entry is listed last, after the large one, the plain one and the alt timing; NEXT_ENTRY=false leaves it out', async () => {
   m.titles.set(1, ['A', 'B']);
   const subs = await list(1);
   const ids = subs.map((s) => s.id.replace(`-${imdb(1)}`, ''));
-  assert.deepEqual(ids, ['bilingual', 'bilingual-next', 'bilingual-large']);
-  assert.deepEqual(subs[1], { id: `bilingual-next-${imdb(1)}`, url: `https://s.test/sub/${imdb(1)}/_/Chinese-English.next.zh.srt`, lang: 'zho', label: 'Chinese-English (wrong subtitle? try next)' });
+  assert.deepEqual(ids, ['bilingual-large', 'bilingual', 'bilingual-next']);
+  assert.deepEqual(subs[2], { id: `bilingual-next-${imdb(1)}`, url: `https://s.test/sub/${imdb(1)}/_/Chinese-English.next.zh.srt`, lang: 'zho', label: 'Chinese-English (wrong subtitle? try next)' });
   writeFileSync(file(1, 'alt.srt'), 'x');
-  assert.deepEqual((await list(1)).map((s) => s.id.replace(`-${imdb(1)}`, '')), ['bilingual', 'bilingual-alt', 'bilingual-next', 'bilingual-large']);
+  assert.deepEqual((await list(1)).map((s) => s.id.replace(`-${imdb(1)}`, '')), ['bilingual-large', 'bilingual', 'bilingual-alt', 'bilingual-next']);
   config.nextEntry = false;
   assert.equal((await list(1)).some((s) => s.id.includes('next')), false);
   config.nextEntry = true;

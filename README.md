@@ -106,7 +106,7 @@ How it behaves:
 * A restart does not lose searches: on stop the server waits up to 8 s for
   them, and those still unfinished (noted in `logs/searching.json`) are
   started again on the next start, once, if less than 30 minutes old.
-* A last entry, `Chinese-English (large Chinese)`, is the same subtitle as an
+* The first entry, `Chinese-English (large Chinese)`, is the same subtitle as an
   ASS file with a larger Chinese line, for players that honour ASS sizes.
 * Results are saved in `results/` per movie and release filename, so the
   second time is instant. A saved subtitle played again after 7 days is

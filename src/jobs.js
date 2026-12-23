@@ -24,6 +24,46 @@ const MAX_PARALLEL = 2;
 // How good each result mode is: a rebuild never replaces a higher one.
 const RANK = { merged: 3, bilingual: 3, 'chinese-only': 2, translated: 1 };
 
+// Chinese files a viewer reported as wrong (the status page), per videoKey, in
+// logs/verdicts.json: { "<videoKey>": [{ id, hash, at }] }. Every build of the
+// title leaves them out, under any file name.
+const verdictsFile = () => path.join(config.logsDir, 'verdicts.json');
+let verdictQueue = Promise.resolve();
+export async function readVerdicts() {
+  try {
+    const all = JSON.parse(await readFile(verdictsFile(), 'utf8'));
+    if (!all || typeof all !== 'object' || Array.isArray(all)) throw new Error('logs/verdicts.json is not a list of titles');
+    return all;
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    throw e;
+  }
+}
+// The ids and content hashes to leave out for a title. A broken file must not
+// stop subtitles being made.
+async function bannedFor(video) {
+  try {
+    await verdictQueue;
+    return ((await readVerdicts())[videoKey(video)] || []).flatMap((v) => [v.id, v.hash].filter(Boolean));
+  } catch {
+    return [];
+  }
+}
+// `change` gets the title's list and returns the new one. A file that can't be
+// read is left alone (the call fails) rather than overwritten.
+function changeVerdicts(video, change) {
+  const done = verdictQueue.then(async () => {
+    const all = await readVerdicts();
+    const list = change(all[videoKey(video)] || []);
+    if (list.length) all[videoKey(video)] = list;
+    else delete all[videoKey(video)];
+    await mkdir(config.logsDir, { recursive: true });
+    await writeAtomic(verdictsFile(), JSON.stringify(all));
+  });
+  verdictQueue = done.catch(() => {});
+  return done;
+}
+
 const inFlight = new Map(); // key -> Promise<{ok, file?, error?}>
 const refreshing = new Map(); // key -> Promise<boolean>
 let running = 0;
@@ -118,6 +158,7 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
   const noTranslate = never || heldBack(video);
   const real = await realNameOf(video, filename, file.videoSize);
   if (real) log(`${prefix} scrambled file name; matched as ${real} (same title, fitting size)`);
+  const exclude = [...new Set([...(await bannedFor(video)), ...(extra.exclude || [])])];
   try {
     const result = await run({
       ...video,
@@ -130,6 +171,7 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
       },
       onTranslate: () => translating.add(key),
       ...extra,
+      exclude,
       ...(noTranslate ? { translate: false } : {}),
     });
     // Not a finished "nothing exists": tried again after a short while.
@@ -268,6 +310,12 @@ export function resumeSearches(log = console.log) {
   });
 }
 
+// Told of every search a player asks for (src/watch.js keeps the dates).
+let playHook = null;
+export const onPlay = (fn) => {
+  playHook = fn;
+};
+
 // Start (or join) the pipeline for this movie/episode + release. Resolves when done.
 // `prefetch: false` does not go on to the next episode; `resumed` and
 // `noTranslate` are for resumeSearches. `quiet` is the search made for
@@ -276,6 +324,7 @@ export function resumeSearches(log = console.log) {
 export function ensure(video, filename, log = console.log, file = {}, opts = {}) {
   const { prefetch: goOn = true, resumed = false, noTranslate = false, quiet = false } = opts;
   const key = jobKey(video, filename);
+  if (!quiet && !resumed) playHook?.(video, filename, file);
   const note = () => {
     searching.set(noteId('main', key), {
       video,
@@ -310,9 +359,11 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
     if (!quiet) note();
-    // A prefetch of this very episode is running: its result may be enough.
-    if (prefetch?.key === key) {
-      await prefetch.job;
+    // A background search of this very title is running (a prefetch, or one
+    // for a better subtitle): its result may be enough.
+    const background = [prefetch, upgrading].find((b) => b?.key === key);
+    if (background) {
+      await background.job;
       const after = await status(key);
       if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
     }
@@ -474,8 +525,10 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     let mode;
     let clean;
     let matchedAs = null;
+    let zh;
+    let zhHash;
     try {
-      ({ at: builtAt, degraded = false, mode, clean, matchedAs = null } = JSON.parse(await readFile(metaPath(key), 'utf8')));
+      ({ at: builtAt, degraded = false, mode, clean, matchedAs = null, zh, zhHash } = JSON.parse(await readFile(metaPath(key), 'utf8')));
     } catch {
       // Saved before build details were recorded: go by the file's date.
       try {
@@ -490,11 +543,14 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     if (!learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     // Older meta files have no `clean`: not degraded means it was.
     clean ??= !degraded;
+    // The saved one uses a file reported as wrong: anything else beats it.
+    const banned = await bannedFor(video);
+    const reported = banned.includes(zh) || banned.includes(zhHash);
     await slot();
     const seen = {};
     try {
       const result = await runPipeline(video, filename, log, file, { translate: false }, seen);
-      const why = whyKeep(result, { mode, clean });
+      const why = whyKeep(result, reported ? {} : { mode, clean });
       if (why) {
         if (result?.mode !== 'would-translate') await recordJob(video, filename, { result, seen });
         log(`${labelOf(video, filename)} keeping the saved subtitle: ${why}`);
@@ -521,6 +577,114 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
   })().finally(() => refreshing.delete(key));
   refreshing.set(key, job);
   return job;
+}
+
+// The saved result for one file name: what was built and its subtitle, or null.
+export async function savedResult(video, filename) {
+  const key = jobKey(video, filename);
+  try {
+    const srt = await readFile(srtPath(key), 'utf8');
+    let meta = {};
+    try {
+      meta = JSON.parse(await readFile(metaPath(key), 'utf8'));
+    } catch {}
+    return { ...meta, srt };
+  } catch {
+    return null;
+  }
+}
+
+// Every saved result of a title, under any file name.
+async function savedFor(video) {
+  const found = [];
+  let names = [];
+  try {
+    names = await readdir(config.resultsDir);
+  } catch {}
+  for (const name of names) {
+    if (!name.endsWith('.meta.json')) continue;
+    try {
+      const meta = JSON.parse(await readFile(path.join(config.resultsDir, name), 'utf8'));
+      const key = name.slice(0, -'.meta.json'.length);
+      if (meta.video === videoKey(video) && key === jobKey(video, meta.filename) && (await exists(srtPath(key)))) found.push({ key, meta });
+    } catch {}
+  }
+  return found;
+}
+
+// One saved result built again with today's verdicts, never translating. The
+// old one stays when nothing else is found.
+async function rebuildOne(key, video, filename, log) {
+  await slot();
+  const seen = {};
+  try {
+    const result = await runPipeline(video, filename, log, {}, { translate: false }, seen);
+    if (!result?.srt || result.mode === 'would-translate') {
+      log(`${labelOf(video, filename)} keeping the saved subtitle: nothing else found`);
+      await writeMeta(key, { degraded: true });
+      return;
+    }
+    await save(key, result, video, filename);
+    await recordJob(video, filename, { result, seen });
+    log(`${labelOf(video, filename)} saved subtitle rebuilt`);
+  } catch (e) {
+    log(`${labelOf(video, filename)} keeping the saved subtitle: ${e.message}`);
+    await writeMeta(key, { degraded: true }).catch(() => {});
+  } finally {
+    release();
+  }
+}
+
+const rebuilding = new Map(); // videoKey -> Promise
+export const isRebuilding = (video) => rebuilding.has(videoKey(video));
+// For tests: resolves when the rebuilds asked for by the status page have ended.
+export const rebuildsSettled = () => Promise.all(rebuilding.values());
+
+// Rebuilds, in the background, the saved results of a title that `wanted` picks.
+// Searches already under way started before the change, so they end first.
+function rebuildTitle(video, wanted, log) {
+  const vk = videoKey(video);
+  const before = [...inFlight.values(), ...refreshing.values(), prefetch?.job, rebuilding.get(vk)];
+  const job = (async () => {
+    await Promise.allSettled(before);
+    for (const { key, meta } of await savedFor(video)) {
+      // A "try next" file may have been made from the reported one.
+      await rm(nextPath(key), { force: true });
+      await rm(nextFailPath(key), { force: true });
+      if (!wanted(key, meta)) continue;
+      await refreshing.get(key);
+      const one = rebuildOne(key, video, meta.filename, log).finally(() => refreshing.delete(key));
+      refreshing.set(key, one);
+      await one;
+    }
+  })()
+    .catch((e) => log(`${labelOf(video)} rebuild failed: ${e.message}`))
+    .finally(() => {
+      if (rebuilding.get(vk) === job) rebuilding.delete(vk);
+    });
+  rebuilding.set(vk, job);
+}
+
+// "This one was wrong": `zh` is the Chinese file the viewer got for this file
+// name. Resolves once that is recorded; the rebuild goes on in the background.
+export async function reportBad(video, filename, zh, log = console.log) {
+  const reported = jobKey(video, filename);
+  const hash = (await savedFor(video)).find(({ meta }) => meta.zh === zh && meta.zhHash)?.meta.zhHash ?? null;
+  await changeVerdicts(video, (list) => [...list.filter((v) => v.id !== zh), { id: zh, hash, at: Date.now() }]);
+  log(`${labelOf(video, filename)} viewer reported ${zh} as wrong`);
+  // Saved before the file used was recorded: the reported name is rebuilt too.
+  rebuildTitle(video, (key, meta) => meta.zh === zh || (Boolean(hash) && meta.zhHash === hash) || (key === reported && meta.zh === undefined), log);
+}
+
+export async function undoReport(video, zh, log = console.log) {
+  let gone = null;
+  await changeVerdicts(video, (list) => {
+    gone = list.find((v) => v.id === zh) || null;
+    return list.filter((v) => v.id !== zh);
+  });
+  if (!gone) return;
+  log(`${labelOf(video)} report of ${zh} undone`);
+  rebuildTitle(video, (key, meta) => meta.zh !== zh, log);
 }
 
 // Next-episode prefetch (v0.9-M4). When a real request finishes an episode
@@ -579,3 +743,58 @@ export function prefetchNext(video, filename, log = console.log) {
 }
 // For tests: resolves when the prefetch under way (if any) has ended.
 export const prefetchSettled = () => (prefetch ? prefetch.job : Promise.resolve(null));
+
+// A title searched again for a better subtitle (src/watch.js), without
+// machine translation. It starts only when nothing else runs, takes no job
+// slot (a player's search never waits for another title), and replaces the
+// saved result by the same rules as a rebuild. Returns null when the title was
+// not searched, else { saved, mode, title, trouble }.
+let upgrading = null; // { key, job } while one is under way
+
+// The saved result's { mode, clean }, or {} when there is none.
+export async function savedMode(video, filename) {
+  const key = jobKey(video, filename);
+  if (!(await exists(srtPath(key)))) return {};
+  try {
+    const { mode, clean, degraded = false } = JSON.parse(await readFile(metaPath(key), 'utf8'));
+    return { mode, clean: clean ?? !degraded };
+  } catch {
+    return { mode: 'unknown' };
+  }
+}
+
+export async function searchAgain(video, filename, log = console.log, file = {}) {
+  const key = jobKey(video, filename);
+  while (prefetch || upgrading || running || waiting.length) {
+    await prefetch?.job;
+    await upgrading?.job;
+    await idle();
+  }
+  if (heldBack(video) || inFlight.has(key) || refreshing.has(key)) return null;
+  const build = builds.get(key);
+  const work = async () => {
+    const seen = {};
+    try {
+      const result = await runPipeline(video, filename, log, file, { translate: false }, seen);
+      const trouble = result?.trouble || [];
+      const saved = await savedMode(video, filename);
+      // Replaced while this search ran: not touched.
+      if (builds.get(key) !== build || whyKeep(result, saved)) return { saved: false, trouble };
+      await save(key, result, video, filename);
+      await recordJob(video, filename, { result, seen });
+      return { saved: true, mode: result.mode, title: seen.title || null, trouble };
+    } catch (e) {
+      if (e.code !== 'NO_SUBTITLES') log(`${labelOf(video, filename)} search for a better subtitle failed: ${e.message}`);
+      return { saved: false, trouble: e.trouble?.length ? e.trouble : [String(e.message)] };
+    }
+  };
+  const state = { key, job: null };
+  upgrading = state;
+  state.job = work().finally(() => {
+    upgrading = null;
+    refreshing.delete(key);
+  });
+  // A play meanwhile does not start a rebuild of the same title.
+  refreshing.set(key, state.job.then((r) => r.saved));
+  return state.job;
+}

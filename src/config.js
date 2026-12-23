@@ -161,4 +161,18 @@ export const config = {
   // English line of a merged subtitle. SOUND_TAGS=false removes it.
   soundTags: !/^(false|0|off|no)$/i.test(process.env.SOUND_TAGS || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
+  // Take adverts and translator credits out of the finished subtitle and
+  // repair mechanical text mistakes (src/clean.js). CLEAN_LINES=false keeps
+  // the lines as they are.
+  cleanLines: !/^(false|0|off|no)$/i.test(process.env.CLEAN_LINES || ''),
+  // Extra entries (src/learn.js), all off unless "true": the subtitle in
+  // Traditional Chinese, with pinyin above the Chinese, or with Jyutping.
+  entryTraditional: /^(true|1|on|yes)$/i.test(process.env.ENTRY_TRADITIONAL || ''),
+  entryPinyin: /^(true|1|on|yes)$/i.test(process.env.ENTRY_PINYIN || ''),
+  entryJyutping: /^(true|1|on|yes)$/i.test(process.env.ENTRY_JYUTPING || ''),
+  // In the pinyin and Jyutping entries, the meaning of a four-character idiom.
+  idiomNotes: /^(true|1|on|yes)$/i.test(process.env.IDIOM_NOTES || ''),
+  // Told the title of each better subtitle found (src/watch.js): a plain-text
+  // POST, ntfy style. Empty = off. Keep it private; it is never logged.
+  notifyUrl: process.env.NOTIFY_URL || '',
 };

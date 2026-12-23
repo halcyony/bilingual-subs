@@ -17,6 +17,8 @@ import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
 import { latestReport } from '../src/report.js';
 import { runSelfCheck, selfCheckLine } from '../src/selfcheck.js';
+import { pagesRouter } from '../src/pages.js';
+import { loadSettings } from '../src/settings.js';
 
 const token = config.addonToken;
 const prefix = token ? `/${token}` : '';
@@ -40,6 +42,9 @@ const readableUrl = (url) => {
     return url;
   }
 };
+
+// What the settings page saved wins over the environment, from the start.
+loadSettings(log);
 
 const app = express();
 
@@ -123,7 +128,19 @@ const serveSub = (ass) => async (req, res) => {
   const result = await Promise.race([ensure(video, filename, log), timeout(config.subWaitMs)]);
   res.set('Access-Control-Allow-Origin', '*');
   res.type(ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
-  const send = (srt) => res.send(ass ? toAss(String(srt)) : srt);
+  // ".../Chinese-English.pinyin.zh.ass" and the like are the extra entries.
+  const extra = ass && String(req.params.name || '').match(/\.(traditional|pinyin|jyutping)(\.|$)/)?.[1];
+  const send = async (srt) => {
+    if (!extra) return res.send(ass ? toAss(String(srt)) : srt);
+    try {
+      const { learnAss } = await import('../src/learn.js');
+      return res.send(await learnAss(String(srt), extra, log));
+    } catch (e) {
+      log(`  ${extra} subtitle failed, sending the usual one: ${e.message}`);
+      res.set('Cache-Control', 'no-store');
+      return res.send(toAss(String(srt)));
+    }
+  };
   // ".../Chinese-English.alt.zh.srt" is the alternative-timing copy; fall back
   // to the main file if there isn't one.
   const wantsAlt = String(req.params.name || '').includes('.alt');
@@ -162,6 +179,10 @@ routes.get('/report', serveReport(false));
 // Which commit runs and whether its self-check passed, for the deploy workflow.
 // Behind the token, because Pangolin asks for a login everywhere else.
 routes.get('/health/deploy', (req, res) => res.set('Cache-Control', 'no-store').type('text/plain').send(selfCheckLine()));
+
+// <token>/status and <token>/settings (src/pages.js). Before the add-on router,
+// which would let any origin read them.
+routes.use(pagesRouter(log));
 
 routes.get('/', (req, res) => res.redirect(`${prefix}/manifest.json`));
 routes.use(addonRouter(buildAddon(log)));

@@ -161,4 +161,11 @@ export const config = {
   // English line of a merged subtitle. SOUND_TAGS=false removes it.
   soundTags: !/^(false|0|off|no)$/i.test(process.env.SOUND_TAGS || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
+  // Extra entries (src/learn.js), all off unless "true": the subtitle in
+  // Traditional Chinese, with pinyin above the Chinese, or with Jyutping.
+  entryTraditional: /^(true|1|on|yes)$/i.test(process.env.ENTRY_TRADITIONAL || ''),
+  entryPinyin: /^(true|1|on|yes)$/i.test(process.env.ENTRY_PINYIN || ''),
+  entryJyutping: /^(true|1|on|yes)$/i.test(process.env.ENTRY_JYUTPING || ''),
+  // In the pinyin and Jyutping entries, the meaning of a four-character idiom.
+  idiomNotes: /^(true|1|on|yes)$/i.test(process.env.IDIOM_NOTES || ''),
 };

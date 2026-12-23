@@ -36,6 +36,8 @@ cp .env.example .env    # then fill in keys
 | `CLEAN_LINES` | `false` keeps adverts, translator credits and text mistakes as they are in the files (default: removed or repaired) |
 | `ENTRY_TRADITIONAL`, `ENTRY_PINYIN`, `ENTRY_JYUTPING` | `true` adds that entry to the list (default: off) |
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
+| `CONSISTENT_NAMES` | `false` turns off giving each character one Chinese name across a show's episodes (default on; needs `ANTHROPIC_API_KEY`) |
+| `SAME_SOURCE` | `false` turns off keeping the same subtitle source through a season (default on) |
 | `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found (ntfy style). Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
@@ -227,6 +229,19 @@ the file is asked for; nothing is stored. Jyutping is the Cantonese reading of
 the written text, not a Cantonese translation. Idiom meanings come from
 [CC-CEDICT](https://cc-cedict.org) (via `cedict-json`), licensed
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), shortened here.
+
+**Character names.** When a title has 3 or more names, Claude is sent up to 150
+line pairs (never the whole subtitle) only to list the names and their Chinese
+forms, about US$0.001, inside the monthly translation limit. The names are kept
+per show in `logs/characters/<imdbId>.json`, and later episodes use the same
+form. Delete a show's file to start afresh.
+
+**Same source through a season.** When a Chinese file from the source used for
+earlier episodes (same translator tag, or same site and uploader or release
+group) is about as good as the best one, it is used, so names, wording and
+timing do not jump. It never wins over a better release match, a video hash
+match, a human translation or better timing. A source reported as wrong on two
+episodes of a season is no longer preferred.
 
 **Timing in Nuvio.** Nuvio's AutoSync only uses subtitle tracks inside the
 video file. For videos without them, turn on Settings > Playback > "Sync

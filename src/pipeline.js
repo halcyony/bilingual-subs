@@ -256,6 +256,41 @@ export function pickEnglishReference(all) {
   )[0];
 }
 
+// No Chinese file fits the English reference: the English one may be the file
+// from another cut. The other English files are tried before all Chinese is
+// given up (The Legend, 1993: one English file runs 104 minutes, the other
+// fits the Chinese within 0.3 s). Returns { reference, fitting } or null.
+//  - The other English file may not match the video worse than the reference
+//    did: the output follows its timing, and human Chinese for another cut than
+//    the video is no better than none.
+//  - The Chinese must fit with one constant correction. Fitting only piece by
+//    piece is how a wrong title slips through, and each file tried is one more
+//    chance for that.
+const MAX_OTHER_REFERENCES = 3;
+async function otherReference({ reference, english, chinese, log }) {
+  let left = english.filter((c) => c !== reference && !c.ai && !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
+  for (let i = 0; i < MAX_OTHER_REFERENCES && left.length; i++) {
+    const other = pickEnglishReference(left);
+    left = left.filter((c) => c !== other);
+    if (reference.release.hashMatch && !other.release.hashMatch) continue;
+    if (other.release.score < reference.release.score) continue;
+    const fitting = [];
+    await Promise.all([...chinese].sort((a, b) => b.score - a.score).slice(0, ALIGN_TOP).map(async (c) => {
+      try {
+        const alignment = await align(other.cues, c.cues);
+        if (alignment.timing.kind !== 'drift') fitting.push({ ...c, alignment, aligned: true, rejected: false });
+      } catch (e) {
+        log(`  align failed ${c.id}: ${e.message}`);
+      }
+    }));
+    if (fitting.length) {
+      log(`\n== English reference changed to ${other.id} (${other.cues.length} cues): ${fitting.length} Chinese file(s) fit it, none fit ${reference.id}`);
+      return { reference: other, fitting };
+    }
+  }
+  return null;
+}
+
 const normLine = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const MIN_LINES_TO_JUDGE = 20;
 const MIN_ENGLISH_MATCH = 0.1;
@@ -602,7 +637,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags })) || Promise.reject(noSubtitles(trouble));
   if (!chinese.length) return lastResort();
 
-  const reference = pickEnglishReference(english);
+  let reference = pickEnglishReference(english);
   let refCues = reference?.cues || null;
   if (reference) {
     log(`\n== English reference: ${reference.id} (${reference.cues.length} cues, release ${reference.release.score.toFixed(2)} ${reference.release.why?.join(' ') || ''})${reference.ai ? ' [AI/MT]' : ''}`);
@@ -617,6 +652,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   }
 
   log('\n== Score');
+  const rejected = [];
   const rescore = (c) => {
     const s = scoreCandidate(c, { refCueCount: refCues?.length });
     c.score = s.total;
@@ -636,6 +672,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     const t = c.alignment?.timing;
     if (reference && t?.kind === 'drift' && !t.fixed) {
       c.rejected = true;
+      rejected.push(c);
       log(`  reject  ${c.id}: timing can't be matched to the English subtitle (another cut or title)`);
     }
     rescore(c);
@@ -653,6 +690,16 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     settle();
     while (chinese.length && !chinese[0].aligned) {
       await alignOne(chinese[0]);
+      settle();
+    }
+  }
+  if (!chinese.length && reference) {
+    const other = await otherReference({ reference, english, chinese: rejected, log });
+    if (other) {
+      reference = other.reference;
+      refCues = reference.cues;
+      chinese = other.fitting;
+      chinese.forEach(rescore);
       settle();
     }
   }

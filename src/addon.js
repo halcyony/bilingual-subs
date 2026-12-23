@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, VERSION } from './config.js';
 import { ensure, status, jobKey, refreshIfStale, prefetchNext } from './jobs.js';
-import { noteName } from './names.js';
+import { noteName, realNameOf, tellsVersion } from './names.js';
 import { parseVideoId, isEpisode, videoKey, videoLabel } from './episode.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
 import { countAnswer, isNuvioPhone } from './stats.js';
@@ -38,6 +38,7 @@ export const SUB_FILE_NAME = 'Chinese-English.zh.srt';
 export const ALT_FILE_NAME = 'Chinese-English.alt.zh.srt';
 export const NEXT_FILE_NAME = 'Chinese-English.next.zh.srt';
 export const LARGE_FILE_NAME = 'Chinese-English.large.zh.ass';
+export const LARGE_ALT_FILE_NAME = 'Chinese-English.large.alt.zh.ass';
 
 function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
   const base = requestContext.getStore()?.baseUrl || `http://127.0.0.1:${config.port}`;
@@ -127,16 +128,23 @@ export function buildAddon(log = console.log) {
       ready = Boolean(done?.ok);
       hasAlt = Boolean(done?.altFile);
     }
-    const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: config.subtitleLabel }];
+    // A name that does not say which version this is: the labels say so, and the
+    // second entry is made for the next likely version (otherVersion, pipeline.js).
+    const guess = Boolean(filename) && !tellsVersion(filename) && !(await realNameOf(video, filename, file.videoSize));
+    const label = (...notes) => {
+      const said = [...notes, guess && 'timing is a guess'].filter(Boolean).join(', ');
+      return said ? `${config.subtitleLabel} (${said})` : config.subtitleLabel;
+    };
+    const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: label() }];
     // First, as the owner prefers it (2026-12-23): the same subtitle as ASS with
     // a larger Chinese line. The plain one follows, for players that ignore ASS sizes.
-    if (config.largeChinese) entries.unshift({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (large Chinese)` });
+    if (config.largeChinese) entries.unshift({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: label('large Chinese') });
     // Next entry: the same subtitle in the other timing group's timing,
     // labelled "... (alt timing)" where the player shows labels. Nuvio only
     // asks once per playback, so while the search is still running the entry
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
-    if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, ALT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (alt timing)` });
+    if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, guess && config.largeChinese ? LARGE_ALT_FILE_NAME : ALT_FILE_NAME), lang: config.subtitleLang, label: guess ? `${config.subtitleLabel} (out of sync? other version)` : `${config.subtitleLabel} (alt timing)` });
     // Then the second best subtitle, searched only when its link is asked for.
     if (config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
     await count(ready ? 'ready' : 'pending');

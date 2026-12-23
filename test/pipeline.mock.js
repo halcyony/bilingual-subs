@@ -1343,7 +1343,54 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     assert.ok(!r.srt.includes(own(20)), 'FILL_GAPS=false leaves them out');
     files.zb = cut(zhLines, 99);
     names.zb = 'film';
+    // A file name that does not say which version it is: the second entry is
+    // the other version, with the Chinese that fits it (v0.13).
+    const scrambled = 'GF5SciVAxYMFuCMoVKRsU7UiOPfnWswq.mkv';
+    const own2 = (mark) => zhLines.map((l) => `${mark}${l}`);
+    files.za = cut(own2('甲'), 777);
+    files.zb = cut(own2('乙'), 99);
+    names.za = 'film';
+    names.zb = 'film';
+    listed = ['eb', 'ea', 'zb', 'za'];
+    r = await go(scrambled);
+    const [first, second] = r.reference.id === 'opensubtitles:eb' ? ['乙', '甲'] : ['甲', '乙'];
+    assert.ok(r.srt.includes(first) && !r.srt.includes(second));
+    assert.ok(r.altSrt?.includes(second) && !r.altSrt.includes(first), out.join('\n'));
+    assert.match(out.join('\n'), /timing is a guess/);
+    // no second version when the other English file has the same timing, when no
+    // Chinese fits the other version, or when the name does say the version
+    const { ea } = files;
+    files.ea = cut(en, 99);
+    r = await go(scrambled);
+    assert.equal(r.altSrt, null);
+    files.ea = ea;
+    listed = r.reference.id === 'opensubtitles:eb' ? ['eb', 'ea', 'zb'] : ['ea', 'eb', 'za'];
+    r = await go(scrambled);
+    assert.equal(r.mode, 'merged');
+    assert.equal(r.altSrt, null);
+    listed = ['eb', 'ea', 'zb', 'za'];
+    r = await go('Film.1994.1080p.BluRay.x264-AAA.mkv');
+    assert.equal(r.altSrt, null);
+    assert.ok(!/is a guess/.test(out.join('\n')));
+    // A bilingual file kept in its own timing: the second entry must differ from
+    // that, not from the reference.
+    const shifted = (list, ms) => list.map((c) => ({ ...c, start: c.start + ms, end: c.end + ms }));
+    files.ec = shifted(files.eb, 3000);
+    files.zy = files.ec.map((c, i) => ({ ...c, text: `${zhLines[i % zhLines.length]}\n${c.text}` }));
+    names.zy = 'Film One';
+    names.ec = names.eb;
+    listed = ['eb', 'ec', 'zy', 'zb'];
+    r = await go('Film One.mkv');
+    assert.equal(r.mode, 'bilingual', out.join('\n'));
+    const firstTime = (srt) => srt.match(/\d\d:\d\d:\d\d,\d+/)[0];
+    assert.ok(r.altSrt);
+    assert.notEqual(firstTime(r.altSrt), firstTime(r.srt), out.join('\n'));
+    // an episode works the same way
+    listed = ['eb', 'ea', 'zb', 'za'];
+    r = await run({ imdbId: 'tt0412142', season: 1, episode: 6, release: '0760424bae9d9e0afc932320567f0519.mkv', translate: false, log: (l) => out.push(l) });
+    assert.ok(r.altSrt && r.altSrt !== r.srt, out.join('\n'));
     // the first reference fits: nothing changes
+    files.zb = cut(zhLines, 99);
     hash = [];
     listed = ['eb', 'ea', 'zb'];
     r = await go();

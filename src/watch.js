@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
-import { jobKey, onPlay, savedResult, searchAgain } from './jobs.js';
+import { jobKey, onPlay, savedMode, searchAgain } from './jobs.js';
 import { readRecords, recordUpgrade } from './report.js';
 
 // Better subtitle found (v0.14-M4). A title that only got a machine
@@ -64,7 +64,7 @@ onPlay(notePlay);
 // What a title is waiting for a human subtitle from: 'translated',
 // 'would-translate', 'nothing', or null when it is not waiting.
 async function waitingFrom(video, filename, record) {
-  const { mode } = await savedResult(video, filename);
+  const { mode } = await savedMode(video, filename);
   if (mode) return ['translated', 'would-translate'].includes(mode) ? mode : null;
   const outcome = String(record?.outcome || '');
   if (outcome === 'translated') return outcome;

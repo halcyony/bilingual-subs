@@ -238,6 +238,20 @@ with the community list [Fribb/anime-lists](https://github.com/Fribb/anime-lists
 The list is downloaded on first use and refreshed weekly. Titles missing from
 the list get no entry, and the log says so.
 
+## Status and settings pages
+
+`PUBLIC_URL/<ADDON_TOKEN>/status` shows the last 30 searched titles: what was
+used, warnings, lines without Chinese and whether the timing is a guess. **This
+one was wrong** records that Chinese file in `logs/verdicts.json` and rebuilds
+the title without it, never machine-translating; the old subtitle stays if
+nothing else is found. Later builds of the title leave the file out under any
+file name. **Undo** brings it back.
+
+`PUBLIC_URL/<ADDON_TOKEN>/settings` switches the entries and text options, and
+sets the monthly translation limit (US$ 0 to 20). Changes are saved in
+`logs/settings.json` and override the environment until **Reset**. Without
+`ADDON_TOKEN` neither page exists.
+
 ## Running on a server (Docker)
 
 GitHub Actions (`.github/workflows/docker.yml`) builds

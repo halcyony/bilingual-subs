@@ -12,6 +12,11 @@ export const OPTIONS = [
   { key: 'soundTags', label: 'Sound descriptions', kind: 'bool', help: 'Keep "[door slams]" and speaker names in the English line.' },
   { key: 'fillGaps', label: 'Fill gaps', kind: 'bool', help: 'Fill lines missing Chinese from a second Chinese file.' },
   { key: 'toSimplified', label: 'Convert to Simplified', kind: 'bool', help: 'Show Traditional Chinese as Simplified.' },
+  { key: 'cleanLines', label: 'Remove adverts and credits', kind: 'bool', help: 'Also repairs punctuation and stray codes in the Chinese.' },
+  { key: 'entryTraditional', label: 'Traditional Chinese entry', kind: 'bool', help: 'An extra subtitle choice.' },
+  { key: 'entryPinyin', label: 'Pinyin entry', kind: 'bool', help: 'An extra choice with pinyin above the Chinese.' },
+  { key: 'entryJyutping', label: 'Jyutping entry', kind: 'bool', help: 'An extra choice with the Cantonese reading of the written Chinese.' },
+  { key: 'idiomNotes', label: 'Idiom meanings', kind: 'bool', help: 'A short English meaning under idioms, in the pinyin and Jyutping entries.' },
   { key: 'translate.monthlyLimitUsd', label: 'Monthly translation limit (US$)', kind: 'usd', min: 0, max: 20, help: '0 turns machine translation off.' },
 ];
 

@@ -752,7 +752,7 @@ export const prefetchSettled = () => (prefetch ? prefetch.job : Promise.resolve(
 let upgrading = null; // { key, job } while one is under way
 
 // The saved result's { mode, clean }, or {} when there is none.
-export async function savedResult(video, filename) {
+export async function savedMode(video, filename) {
   const key = jobKey(video, filename);
   if (!(await exists(srtPath(key)))) return {};
   try {
@@ -777,7 +777,7 @@ export async function searchAgain(video, filename, log = console.log, file = {})
     try {
       const result = await runPipeline(video, filename, log, file, { translate: false }, seen);
       const trouble = result?.trouble || [];
-      const saved = await savedResult(video, filename);
+      const saved = await savedMode(video, filename);
       // Replaced while this search ran: not touched.
       if (builds.get(key) !== build || whyKeep(result, saved)) return { saved: false, trouble };
       await save(key, result, video, filename);

@@ -162,7 +162,7 @@ ${control}
 ${from}
 </section>`;
   });
-  return page('Settings', `<p class="small">Sound descriptions, gaps and Simplified apply to subtitles built from now on. Saved ones change when they are next rebuilt.</p>\n${sections.join('\n')}`);
+  return page('Settings', `<p class="small">Changes to entries show the next time a title is opened (a player may keep its list for up to 6 hours). Sound descriptions, gaps, adverts and Simplified apply to subtitles built from now on.</p>\n${sections.join('\n')}`);
 }
 
 // A change must come from one of these pages, not from another site.

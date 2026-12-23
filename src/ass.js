@@ -4,6 +4,12 @@ import { parse } from './subtitle.js';
 
 const ENGLISH_SIZE = 48;
 const CHINESE_SIZE = Math.round(ENGLISH_SIZE * 1.6);
+// Arial has no Chinese, so players fetched each character from whichever font
+// had it, and simplified ones could come out thinner than the rest (seen on
+// Windows, 2026-12-23). YaHei comes with Windows and has them all. Players
+// without it choose a font themselves, as before.
+const CHINESE = `{\\fnMicrosoft YaHei\\b1}{\\fs${CHINESE_SIZE}}`;
+const ENGLISH = `{\\fnArial\\b0}{\\fs${ENGLISH_SIZE}}`;
 const HAN = /\p{Script=Han}/u;
 
 const HEADER = `[Script Info]
@@ -57,12 +63,12 @@ function wrap(line) {
   return out.filter(Boolean);
 }
 
-// Chinese lines first, each with its own size.
+// Chinese lines first, each with its own font and size.
 function textOf(text) {
   const lines = text.split('\n').map(clean).filter(Boolean);
   const chinese = lines.filter((l) => HAN.test(l)).flatMap(wrap);
   const other = lines.filter((l) => !HAN.test(l));
-  return [...chinese.map((l) => `{\\fs${CHINESE_SIZE}}${l}`), ...other.map((l) => `{\\fs${ENGLISH_SIZE}}${l}`)].join('\\N');
+  return [...chinese.map((l) => `${CHINESE}${l}`), ...other.map((l) => `${ENGLISH}${l}`)].join('\\N');
 }
 
 export function toAss(srt) {

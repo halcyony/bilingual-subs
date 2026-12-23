@@ -17,15 +17,15 @@ for (const line of ['PlayResX: 1920', 'PlayResY: 1080', 'WrapStyle: 0']) assert.
 assert.equal(ass.match(/^Style: /gm).length, 1);
 assert.match(ass, /^Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,.*,2,60,60,50,1$/m);
 assert.deepEqual(events(ass).map((l) => l.replace('Default,,0,0,0,,', '')), [
-  'Dialogue: 0,0:00:01.00,0:00:02.50,{\\fs77}你好，世界\\N{\\fs48}Hello, world',
-  'Dialogue: 0,0:01:00.00,0:01:00.01,{\\fs77}只有中文',
-  'Dialogue: 0,0:02:00.00,0:02:01.00,{\\fs48}English only',
-  'Dialogue: 0,0:03:00.00,0:03:01.00,{\\fs77}大括号\\N{\\fs48}a b c:d',
-  'Dialogue: 0,9:59:59.98,9:59:59.99,{\\fs77}很晚',
+  'Dialogue: 0,0:00:01.00,0:00:02.50,{\\fnMicrosoft YaHei\\b1}{\\fs77}你好，世界\\N{\\fnArial\\b0}{\\fs48}Hello, world',
+  'Dialogue: 0,0:01:00.00,0:01:00.01,{\\fnMicrosoft YaHei\\b1}{\\fs77}只有中文',
+  'Dialogue: 0,0:02:00.00,0:02:01.00,{\\fnArial\\b0}{\\fs48}English only',
+  'Dialogue: 0,0:03:00.00,0:03:01.00,{\\fnMicrosoft YaHei\\b1}{\\fs77}大括号\\N{\\fnArial\\b0}{\\fs48}a b c:d',
+  'Dialogue: 0,9:59:59.98,9:59:59.99,{\\fnMicrosoft YaHei\\b1}{\\fs77}很晚',
 ]);
 // A long Chinese line is broken, without losing text or starting a line with
 // punctuation; a short one is left alone.
 const long = `${'长'.repeat(22)}，${'句'.repeat(20)} OpenSubtitles 完`;
-const parts = events(toAss(srt([['00:00:01,000 --> 00:00:02,000', long]])))[0].split(',,0,0,0,,')[1].split('\\N').map((l) => l.replace('{\\fs77}', ''));
+const parts = events(toAss(srt([['00:00:01,000 --> 00:00:02,000', long]])))[0].split(',,0,0,0,,')[1].split('\\N').map((l) => l.replace('{\\fnMicrosoft YaHei\\b1}{\\fs77}', ''));
 assert.deepEqual(parts, [`${'长'.repeat(22)}，`, `${'句'.repeat(20)}`, 'OpenSubtitles 完']);
 console.log('ass: all assertions passed');

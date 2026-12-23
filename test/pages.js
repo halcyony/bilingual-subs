@@ -249,6 +249,58 @@ await test('a search under way when the report arrives is rebuilt afterwards', a
   for (const name of ['one.1080p.WEB.mkv', 'two.1080p.WEB.mkv']) assert.doesNotMatch(read(file(3, name)), /甲/, name);
 });
 
+await test('status: a subtitle file that is someone else\'s machine translation is said to be one', async () => {
+  const { recordJob } = await import('../src/report.js');
+  const cues = '1\n00:00:01,000 --> 00:00:02,000\n甲\nHi\n';
+  const ai = await recordJob(video(20), 'ai.mkv', { result: { mode: 'merged', srt: cues, chosen: { id: 'subdl:ai', ai: 'machine_translated flag' } } });
+  const human = await recordJob(video(21), 'human.mkv', { result: { mode: 'merged', srt: cues, chosen: { id: 'subdl:human', ai: null } } });
+  const ours = await recordJob(video(22), 'ours.mkv', { result: { mode: 'translated', srt: cues, chosen: { id: 'x (claude)', ai: 'machine-translated by claude' } } });
+  assert.deepEqual([ai.aiFile, human.aiFile, ours.aiFile], [true, undefined, undefined]);
+  const { text } = await get('/status');
+  const section = (n) => text.split('<section>').find((s) => s.includes(imdb(n)));
+  assert.match(section(20), /Chinese: machine translated by someone else/);
+  assert.doesNotMatch(section(20), /existing subtitle file/);
+  assert.match(section(21), /existing subtitle file/);
+  assert.doesNotMatch(section(21), /someone else/);
+  assert.match(section(22), /Chinese: machine translation by claude/);
+});
+
+await test('status: titles played from a saved subtitle are listed, the latest first', async () => {
+  const { candidates } = await import('../src/watch.js');
+  await candidates(); // after every play noted so far
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const record = (n, name, at) => ({ at, id: imdb(n), imdbId: imdb(n), season: null, episode: null, file: name, title: `Film ${n}`, outcome: 'merged', zh: 'subdl:1', en: null, engine: null, warnings: [] });
+  writeFileSync(path.join(process.env.LOGS_DIR, 'jobs.jsonl'), [record(30, 'old.mkv', now - 9 * DAY), record(31, 'new.mkv', now - 2 * DAY), record(32, 'fresh.mkv', now - DAY), record(33, 'gone.mkv', now - 70 * DAY)].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const save = (v, name, zh) => {
+    const key = jobs.jobKey(v, name);
+    writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.srt`), '1\n00:00:01,000 --> 00:00:02,000\n甲\nHi\n');
+    writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.meta.json`), JSON.stringify({ at: now - 40 * DAY, mode: 'bilingual', zh }));
+  };
+  const check = { imdbId: 'tt1375666', season: null, episode: null };
+  save(video(34), 'saved.mkv', 'subdl:2'); // no record left of its search
+  save(check, null, 'subdl:3');
+  const items = [
+    [video(30), 'old.mkv', now - 1000],
+    [video(32), 'fresh.mkv', now - DAY + 60 * 1000], // fetched right after the search
+    [video(34), 'saved.mkv', now - 2000],
+    [video(35), 'nothing-saved.mkv', now],
+    [check, null, now], // the self-check's own request
+  ];
+  writeFileSync(path.join(process.env.LOGS_DIR, 'watch.json'), JSON.stringify({ items: Object.fromEntries(items.map(([v, name, playedAt]) => [jobs.jobKey(v, name), { video: v, filename: name, playedAt }])) }));
+  const { text } = await get('/status');
+  const sections = text.split('<section>').slice(1);
+  assert.deepEqual(sections.map((s) => /tt\d{7}/.exec(s)[0]), [30, 34, 32, 31, 33].map(imdb));
+  const played = sections.map((s) => s.includes('Played from the saved subtitle'));
+  assert.deepEqual(played, [true, true, false, false, false]);
+  assert.match(sections[1], /One file with both languages/);
+  assert.match(sections[1], /This one was wrong/);
+  // an unreadable watch.json leaves the searched titles
+  writeFileSync(path.join(process.env.LOGS_DIR, 'watch.json'), '{');
+  const after = (await get('/status')).text;
+  assert.deepEqual(after.split('<section>').slice(1).map((s) => /tt\d{7}/.exec(s)[0]), [32, 31, 30, 33].map(imdb));
+});
+
 srv.close();
 m.restore();
 console.log(`\n${passed} tests passed`);

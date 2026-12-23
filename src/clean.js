@@ -8,6 +8,8 @@
 // TODO: WeChat and chat group numbers written with Chinese labels are not
 // recognised: no checked source for those words.
 
+import { toSimplified } from './detect.js';
+
 const HAN = /\p{Script=Han}/u;
 
 // "字幕" and "翻译" turn up in dialogue; the others name a job on a subtitle.
@@ -54,6 +56,50 @@ function otherCredit(line) {
     const rest = p.replace(CONTACT, '').replace(URL, '');
     return rest !== p && !/[\p{L}\p{N}]/u.test(rest);
   });
+}
+
+// Notices and credits seen on real files that carry no address or colon, only
+// taken at the start or end of the file. The Chinese words are copied from
+// those files, some in Traditional; they are matched on the Simplified form of
+// a line.
+const has = (line, ...words) => words.every((w) => line.includes(toSimplified(w)));
+const any = (line, ...words) => words.some((w) => has(line, w));
+// "these subtitles are only for ...", or "only for study and exchange".
+const isNotice = (s) => has(s, '仅供') && any(s, '字幕', '学习交流');
+// Inside a cue that has such a notice: the group's own line, and "delete
+// within 24 hours".
+const groupLine = (s) => any(s, '论坛', '本作品') && any(s, '出品', '奉獻');
+const deleteLine = (s) => has(s, '24', '小時', '刪除');
+// "More great stuff at <address>": nothing is left of it without the address.
+const moreAt = (s) => has(s, '更多精彩', '盡在') && URL.test(s);
+// "OCR'd by ..., reposts must credit ...": both "repost" and "credit" (the
+// note), and what it is a note about.
+const creditMe = (s) => has(s, '转载', '注明') && (has(s, '字幕') || /(?<![a-z])OCR/i.test(s));
+// "Compression:name Subtitles:name": two or more jobs with names, one of them
+// a job done on the video file.
+const TECH_JOB = '(?:compression|encod(?:ing|ed|er)|rip(?:ped|per)?|subtitles?|timing|sync(?:ed)?|translat(?:ion|ed|or))(?: by)?';
+const TECH_LINE = new RegExp(`^(?:${TECH_JOB}\\s*[:：]\\s*[\\p{L}\\p{N}_@&\\[\\]-]{1,24}\\s*){2,}$`, 'iu');
+const VIDEO_JOB = /(?:compression|encod(?:ing|ed|er)|rip(?:ped|per)?)(?: by)?\s*[:：]/i;
+const DOWNLOADED = /^\W*downloaded from\W+(?=\S)/i;
+const downloadedFrom = (l) => DOWNLOADED.test(l) && !/[\p{L}\p{N}]/u.test(l.replace(DOWNLOADED, '').replace(URL, '')) && URL.test(l);
+
+// The lines of one cue near the start or end without those.
+function withoutNotices(lines) {
+  const inNotice = lines.some((l) => isNotice(toSimplified(l)));
+  return lines.map((line) => {
+    if (!HAN.test(line)) return (TECH_LINE.test(line) && VIDEO_JOB.test(line)) || downloadedFrom(line) ? '' : line;
+    const s = toSimplified(line);
+    if (moreAt(s) || (inNotice && (groupLine(s) || deleteLine(s)))) return '';
+    const mustCredit = creditMe(s);
+    const gone = (p) => {
+      const sp = toSimplified(p);
+      // With 字幕 the existing notice rule below takes the line apart.
+      return (has(sp, '仅供', '学习交流') && !has(sp, '字幕')) || (mustCredit && (any(sp, '字幕', '转载', '注明') || /(?<![a-z])OCR/i.test(sp)));
+    };
+    const all = parts(line);
+    const kept = all.filter((p) => !gone(p));
+    return kept.length === all.length ? line : kept.join(' ');
+  }).filter(Boolean);
 }
 
 // The lines of one cue without their adverts and credits.
@@ -129,8 +175,9 @@ export function cleanCues(cues) {
   let cut = 0;
   cues.forEach((c, i) => {
     const lines = c.text.split('\n').map(repairLine).filter(Boolean);
-    const left = withoutCredits(lines, i < EDGE_CUES || i >= cues.length - EDGE_CUES);
-    const changed = left.some((l, n) => l !== lines[n]);
+    const nearEdge = i < EDGE_CUES || i >= cues.length - EDGE_CUES;
+    const left = withoutCredits(nearEdge ? withoutNotices(lines) : lines, nearEdge);
+    const changed = left.join('\n') !== lines.join('\n');
     const text = left.filter((l) => l && !/^-+$/.test(l)).join('\n');
     if (!text) removed++;
     else {

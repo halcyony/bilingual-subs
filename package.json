@@ -3,7 +3,7 @@
   "version": "0.14.0",
   "main": "index.js",
   "scripts": {
-    "test": "node test/selftest.js && node test/pipeline.mock.js && node test/robustness.js && node test/addon.js && node test/opensubtitles.js && node test/spend.js && node test/ass.js && node test/fill.js && node test/next.js && node test/names.js && node test/clean.js && node test/learn.js && node test/watch.js && node test/pages.js && node test/restart.js",
+    "test": "node test/all.js",
     "fetch": "node bin/fetch-subs.js",
     "start": "node bin/server.js"
   },

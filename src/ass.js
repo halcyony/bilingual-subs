@@ -7,8 +7,9 @@ const CHINESE_SIZE = Math.round(ENGLISH_SIZE * 1.6);
 // Arial has no Chinese, so players fetched each character from whichever font
 // had it, and simplified ones could come out thinner than the rest (seen on
 // Windows, 2026-12-23). YaHei comes with Windows and has them all. Players
-// without it choose a font themselves, as before.
-const CHINESE = `{\\fnMicrosoft YaHei\\b1}{\\fs${CHINESE_SIZE}}`;
+// without it choose a font themselves, as before. Normal weight: bold looked
+// heavier on Windows than on the owner's phone, whose look he prefers.
+const CHINESE = `{\\fnMicrosoft YaHei\\b0}{\\fs${CHINESE_SIZE}}`;
 const ENGLISH = `{\\fnArial\\b0}{\\fs${ENGLISH_SIZE}}`;
 const HAN = /\p{Script=Han}/u;
 

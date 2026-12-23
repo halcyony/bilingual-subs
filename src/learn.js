@@ -138,7 +138,7 @@ const hanWidth = (s) => [...s].reduce((w, c) => w + (c.codePointAt(0) < 0x2000 ?
 const latinWidth = (s) => [...s].length * 0.53;
 
 const styled = (font, bold, size, text) => `{\\fn${font}\\b${bold}}{\\fs${size}}${text}`;
-const chineseText = (s) => styled('Microsoft YaHei', 1, fit(CHINESE_SIZE, hanWidth(s)), s);
+const chineseText = (s) => styled('Microsoft YaHei', 0, fit(CHINESE_SIZE, hanWidth(s)), s);
 const latinText = (size, s) => styled('Arial', 0, fit(size, latinWidth(s)), s);
 
 // Pinyin or Jyutping, Chinese, English: three lines at most, then the note.

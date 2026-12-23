@@ -16,6 +16,7 @@ import { tellsVersion } from './names.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
+import { seasonPreference } from './season.js';
 import { cleanCues } from './clean.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
@@ -571,6 +572,7 @@ function describeTiming(a) {
 export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags }) {
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
+  const asked = video; // the numbers asked for (the title check may change them)
   const trouble = [];
   // Only assrt needs the title, so the IMDb-based searches start right away.
   const metaP = movieMeta(imdbId, log, isEpisode(video) ? 'series' : 'movie');
@@ -763,6 +765,13 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     }
   }
   if (!chinese.length) return lastResort();
+  // Among about equal files, the source of the season's other episodes (season.js).
+  const sameSeason = await seasonPreference(asked);
+  if (refCues) {
+    await Promise.all(sameSeason.worthAligning(chinese).map(alignOne));
+    settle();
+  }
+  chinese = sameSeason.prefer(chinese, log);
   for (const c of chinese) {
     const b = c.breakdown;
     log(`  ${String(c.score).padStart(5)}  ${c.id}`);

@@ -175,4 +175,7 @@ export const config = {
   // Told the title of each better subtitle found (src/watch.js): a plain-text
   // POST, ntfy style. Empty = off. Keep it private; it is never logged.
   notifyUrl: process.env.NOTIFY_URL || '',
+  // Among about equal Chinese files, episodes of a season keep the source used
+  // before (src/season.js). SAME_SOURCE=false turns it off.
+  sameSource: !/^(false|0|off|no)$/i.test(process.env.SAME_SOURCE || ''),
 };

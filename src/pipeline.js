@@ -12,6 +12,7 @@ import { decode } from './encoding.js';
 import { parse, toSrt } from './subtitle.js';
 import { classify, scriptOf, machineTranslationMarker, splitLangs, toSimplified } from './detect.js';
 import { releaseMatch } from './release.js';
+import { tellsVersion } from './names.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
@@ -316,6 +317,35 @@ async function fillFromOthers({ out, best, others, refCues, log }) {
     }
   }
   return out;
+}
+
+// The file name says nothing about the version, so `reference` was a guess.
+// The next likely English file with different timing (another cut, or a shift)
+// gives a second version of the output, for the second entry. The same Chinese
+// file is used when it fits, else the best one that does. Null when every
+// English file looked at has the reference's timing, or no Chinese fits.
+async function otherVersion({ reference, english, chinese, rejected, soundTags, log }) {
+  let left = english.filter((c) => c !== reference && !c.ai && !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
+  for (let i = 0; i < MAX_OTHER_REFERENCES && left.length; i++) {
+    const other = pickEnglishReference(left);
+    left = left.filter((c) => c !== other);
+    try {
+      const { timing, medianShiftMs } = await align(reference.cues, other.cues);
+      if (timing.kind !== 'drift' && Math.abs(medianShiftMs) < ALT_MIN_MS) continue;
+      for (const c of [...chinese.slice(0, ALIGN_TOP), ...rejected.slice(0, ALIGN_TOP)]) {
+        const a = await align(other.cues, c.cues);
+        // A file the reference rejected must fit with one constant correction
+        // (see otherReference).
+        if (a.timing.kind === 'drift' && (!a.timing.fixed || rejected.includes(c))) continue;
+        const cues = c.lang === 'bilingual' ? normaliseBilingual(a.cues) : mergeBilingual(a.cues, other.cues, { soundTags });
+        log(`== Second entry: the version of ${other.id} (${other.cues.length} cues) with ${c.id}`);
+        return config.toSimplified && c.script === 'traditional' ? cues.map((q) => ({ ...q, text: toSimplified(q.text) })) : cues;
+      }
+    } catch (e) {
+      log(`  no second version from ${other.id}: ${e.message}`);
+    }
+  }
+  return null;
 }
 
 const normLine = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -775,11 +805,14 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   log(`\n== Result: ${mode} from ${best.id}${mode === 'merged' && reference ? ` + ${reference.id}` : ''} (${out.length} cues)${best.ai ? ' — contains AI/MT translation' : ''}`);
 
   const alt = alternateTiming(chinese, outOffsetMs);
-  if (alt) log(`== Alternative timing: ${(alt.shiftMs / 1000).toFixed(2)}s (${alt.support} other subtitle file${alt.support > 1 ? 's' : ''} use it)`);
+  const guess = Boolean(release) && !tellsVersion(release) && Boolean(reference) && !reference.release.hashMatch;
+  if (guess) log('== The file name does not say which version this is: the timing is a guess');
+  const second = guess ? await otherVersion({ reference, english, chinese, rejected, soundTags, log }) : null;
+  if (alt && !second) log(`== Alternative timing: ${(alt.shiftMs / 1000).toFixed(2)}s (${alt.support} other subtitle file${alt.support > 1 ? 's' : ''} use it)`);
   return {
     srt: toSrt(out),
-    altSrt: alt ? toSrt(out.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
-    altShiftMs: alt?.shiftMs ?? null,
+    altSrt: second ? toSrt(second) : alt ? toSrt(out.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
+    altShiftMs: second ? null : alt?.shiftMs ?? null,
     mode,
     chosen: best,
     reference,

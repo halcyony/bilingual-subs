@@ -16,7 +16,7 @@ process.env.ZHSUB_URL = '';
 for (const k of ['OPENSUBTITLES_API_KEY', 'SUBDL_API_KEY', 'ASSRT_TOKEN', 'DEEPL_API_KEY', 'ANTHROPIC_API_KEY', 'WYZIE_API_KEY', 'SUBSOURCE_API_KEY']) process.env[k] = '';
 mkdirSync(process.env.RESULTS_DIR, { recursive: true });
 
-const { isScrambled, noteName, realNameOf } = await import('../src/names.js');
+const { isScrambled, noteName, realNameOf, tellsVersion } = await import('../src/names.js');
 const { mockSubs } = await import('./mock-subs.js');
 const jobs = await import('../src/jobs.js');
 const { buildAddon, requestContext } = await import('../src/addon.js');
@@ -100,6 +100,37 @@ await test('while its search runs, the subtitle of the real name stands in, befo
   writeFileSync(fileOf(11, 'Mock.Film.1999.WEB-DL-NEW.mkv', 'srt'), 'newer');
   writeFileSync(fileOf(11, 'Mock.Film.1999.WEB-DL-NEW.mkv', 'meta.json'), JSON.stringify({ video: imdb(11), filename: 'Mock.Film.1999.WEB-DL-NEW.mkv', at: Date.now() + 1000 }));
   assert.equal((await jobs.otherResult(video(11), SCRAMBLED)).filename, GOOD);
+});
+
+await test('labels: a name that does not say the version is marked as a guess, until the real name is known', async () => {
+  for (const n of [GOOD, REAL, 'House.S01E06.720p.WEB-DL-GRP.mkv', 'Show.S01E01.NF.mkv']) assert.equal(tellsVersion(n), true, n);
+  for (const n of [SCRAMBLED, 'The Legend 1993.mkv', 'S01E01.mkv']) assert.equal(tellsVersion(n), false, n);
+  const answer = async (n, name, size) => (await play(n, name, size)).subtitles;
+  m.titles.set(13, ['A', 'B']);
+  writeFileSync(fileOf(13, SCRAMBLED, 'srt'), 'main');
+  writeFileSync(fileOf(13, SCRAMBLED, 'alt.srt'), 'other');
+  writeFileSync(fileOf(13, SCRAMBLED, 'meta.json'), JSON.stringify({ at: Date.now(), degraded: false }));
+  const subs = await answer(13, SCRAMBLED, 1000000);
+  assert.deepEqual(subs.map((s) => s.label), [
+    'Chinese-English (large Chinese, timing is a guess)',
+    'Chinese-English (timing is a guess)',
+    'Chinese-English (out of sync? other version)',
+    'Chinese-English (wrong subtitle? try next)',
+  ]);
+  assert.ok(subs[2].url.endsWith('/Chinese-English.large.alt.zh.ass'), 'in large Chinese, like the first entry');
+  assert.deepEqual((await answer(11, SCRAMBLED, 1000000)).map((s) => s.label), ['Chinese-English (large Chinese)', 'Chinese-English', 'Chinese-English (wrong subtitle? try next)']);
+  assert.ok((await answer(11, GOOD, 1050000)).every((s) => !/guess|other version/.test(s.label)));
+});
+
+await test('the other version is served as ASS from its link', async () => {
+  const { app } = await import('../bin/server.js');
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  writeFileSync(fileOf(13, SCRAMBLED, 'alt.srt'), '1\n00:00:01,000 --> 00:00:02,000\n另一版\nOther\n');
+  const res = await fetch(`http://127.0.0.1:${srv.address().port}/sub/${imdb(13)}/${Buffer.from(SCRAMBLED).toString('base64url')}/Chinese-English.large.alt.zh.ass`);
+  const text = await res.text();
+  srv.close();
+  assert.match(text, /\[Script Info\]/);
+  assert.match(text, /另一版/);
 });
 
 m.restore();

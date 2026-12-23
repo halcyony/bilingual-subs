@@ -203,6 +203,11 @@ add-on lists a second entry: the same subtitle shifted to that timing. Nuvio
 labels both the same, so it's simply the second one listed. If the first is
 early or late, try the second.
 
+When the file name says nothing about the version (a scrambled usenet name, or
+just the title), the labels say "timing is a guess", and an entry "out of sync?
+other version" is timed to the next likely version. Once the same title has been
+opened under its real release name with nearly the same size, that name is used.
+
 **Timing in Nuvio.** Nuvio's AutoSync only uses subtitle tracks inside the
 video file. For videos without them, turn on Settings > Playback > "Sync
 subtitles to audio" (off by default, added in the Nuvio 1.1 betas).

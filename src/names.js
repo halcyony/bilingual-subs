@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
 import { videoKey } from './episode.js';
-import { features } from './release.js';
+import { features, serviceFamilies } from './release.js';
 
 // Usenet videos often have a scrambled file name, which says nothing about the
 // version, so the English file that sets the timing would be a guess. The same
@@ -25,6 +25,12 @@ const clues = (name) => {
 export function isScrambled(name) {
   const stem = String(name || '').replace(/\.[a-z0-9]{2,4}$/i, '');
   return /^[a-z0-9]{12,}$/i.test(stem);
+}
+// Whether a file name says anything about which version it is. Without that,
+// picking the file that sets the timing is a guess.
+export function tellsVersion(name) {
+  const c = clues(name);
+  return Boolean(c.source || c.group || c.editions || serviceFamilies(name).size);
 }
 // Worth lending: names where the video came from.
 const isUseful = (name) => Boolean(name) && !isScrambled(name) && Boolean(clues(name).source);

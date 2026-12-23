@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, VERSION } from './config.js';
 import { ensure, status, jobKey, refreshIfStale, prefetchNext } from './jobs.js';
+import { noteName } from './names.js';
 import { parseVideoId, isEpisode, videoKey, videoLabel } from './episode.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
 import { countAnswer, isNuvioPhone } from './stats.js';
@@ -88,6 +89,7 @@ export function buildAddon(log = console.log) {
 
     // Per app: how often the list was ready, a placeholder, or empty (src/stats.js).
     const count = (outcome) => countAnswer(userAgent(), outcome).catch(() => {});
+    await noteName(video, filename, file.videoSize); // src/names.js
     const s = await status(jobKey(video, filename));
     // An empty answer may be cached by the player only until the next retry.
     const emptyFor = (retryInMs, error) => ({

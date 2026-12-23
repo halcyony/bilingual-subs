@@ -6,6 +6,7 @@ import { run, seriesMeta } from './pipeline.js';
 import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
 import { recordJob, watchLine } from './report.js';
 import { releaseMatch } from './release.js';
+import { realNameOf } from './names.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -48,7 +49,8 @@ const nextFailPath = (key) => path.join(config.resultsDir, `${key}.next.fail.jso
 // (`degraded`: rebuild soon), its mode, the Chinese file used (`zh`, its id;
 // `zhHash`, its content), whether the saved subtitle itself
 // was built with nothing failing (`clean`), and which video and file name it
-// is for (`video`, `filename`; see otherResult).
+// is for (`video`, `filename`; see otherResult), and the real release name used
+// for a scrambled one (`matchedAs`; see names.js).
 const metaPath = (key) => path.join(config.resultsDir, `${key}.meta.json`);
 const failPath = (key) => path.join(config.resultsDir, `${key}.fail.json`);
 
@@ -114,10 +116,12 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   const noTranslate = never || heldBack(video);
+  const real = await realNameOf(video, filename, file.videoSize);
+  if (real) log(`${prefix} scrambled file name; matched as ${real} (same title, fitting size)`);
   try {
     const result = await run({
       ...video,
-      release: filename || null,
+      release: real || filename || null,
       videoHash: file.videoHash || null,
       videoSize: file.videoSize || null,
       log: (l) => {
@@ -134,7 +138,7 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
       e.untranslated = result?.mode === 'would-translate';
       throw e;
     }
-    return result;
+    return result && { ...result, matchedAs: real };
   } finally {
     translating.delete(key);
   }
@@ -146,6 +150,7 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
 export async function otherResult(video, filename) {
   try {
     const wanted = videoKey(video);
+    const named = (await realNameOf(video, filename)) || filename;
     const found = [];
     for (const name of await readdir(config.resultsDir)) {
       if (!name.endsWith('.meta.json')) continue;
@@ -156,7 +161,7 @@ export async function otherResult(video, filename) {
         // Sites number some shows differently: another episode title in the
         // file name means other dialogue (see checkEpisodeTitle, pipeline.js).
         if (isEpisode(video) && episodeTitlesMatch(episodeTitleOf(filename), episodeTitleOf(meta.filename)) === false) continue;
-        const score = meta.filename ? releaseMatch(filename, [meta.filename]).score : 0;
+        const score = meta.filename ? (meta.filename === named ? 2 : releaseMatch(named, [meta.filename]).score) : 0;
         found.push({ key: name.slice(0, -'.meta.json'.length), filename: meta.filename || null, score, at: meta.at || 0 });
       } catch {}
     }
@@ -184,7 +189,7 @@ async function save(key, result, video, filename) {
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null });
   await rm(failPath(key), { force: true });
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
@@ -468,8 +473,9 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     let degraded = false;
     let mode;
     let clean;
+    let matchedAs = null;
     try {
-      ({ at: builtAt, degraded = false, mode, clean } = JSON.parse(await readFile(metaPath(key), 'utf8')));
+      ({ at: builtAt, degraded = false, mode, clean, matchedAs = null } = JSON.parse(await readFile(metaPath(key), 'utf8')));
     } catch {
       // Saved before build details were recorded: go by the file's date.
       try {
@@ -478,7 +484,10 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
         return false;
       }
     }
-    if (Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
+    // A scrambled file name whose real one became known since: matched again now.
+    const real = await realNameOf(video, filename, file.videoSize);
+    const learned = Boolean(real) && real !== matchedAs;
+    if (!learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     // Older meta files have no `clean`: not degraded means it was.
     clean ??= !degraded;
     await slot();
@@ -490,7 +499,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
         if (result?.mode !== 'would-translate') await recordJob(video, filename, { result, seen });
         log(`${labelOf(video, filename)} keeping the saved subtitle: ${why}`);
         // Tried again soon; mode and clean still describe the saved one.
-        await writeMeta(key, { degraded: true, mode, clean });
+        await writeMeta(key, { degraded: true, mode, clean, matchedAs: real || matchedAs });
         await touch(key);
         return false;
       }
@@ -503,7 +512,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
       log(`${labelOf(video, filename)} rebuild failed, keeping the saved subtitle: ${e.message}`);
       // Note the attempt so it isn't repeated on every play.
       const again = e.code !== 'NO_SUBTITLES' || Boolean(e.transient);
-      await writeMeta(key, { degraded: again, mode, clean }).catch(() => {});
+      await writeMeta(key, { degraded: again, mode, clean, matchedAs: real || matchedAs }).catch(() => {});
       await touch(key);
       return false;
     } finally {

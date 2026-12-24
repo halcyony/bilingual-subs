@@ -12,7 +12,7 @@ globalThis.fetch = async (url) => {
   return new Response(JSON.stringify({ data: [] }), { headers: { 'content-type': 'application/json' } });
 };
 
-const { pickEpisodeFiles } = await import('../src/episode.js');
+const { episodeTitleOf, episodeTitlesMatch, nextEpisodeFilename, pickEpisodeFiles } = await import('../src/episode.js');
 const { search } = await import('../src/providers/opensubtitles.js');
 
 let passed = 0;
@@ -48,6 +48,37 @@ await test('a pack uses the running total only when it numbers past this season'
   assert.deepEqual(picked(names(['Show - 26.srt']), 2, 2, 26, 24), ['Show - 26.srt']);
   assert.deepEqual(picked(names(['One.Piece.S01E1165.srt']), 23, 10, 1165, 20), ['One.Piece.S01E1165.srt']);
   assert.deepEqual(picked(bare(13), 2, 1, 8), ['Show - 08.srt'], 'season length not given: as before');
+});
+
+// ---- 2. words that are not an episode title --------------------------------
+await test('language, release and service words are not a title', () => {
+  for (const name of [
+    'Show.S01E03.KOREAN.1080p.NF.WEB-DL.DDP5.1.H.264-GRP',
+    'Dark.S01E01.GERMAN.1080p.WEB.x264-GRP',
+    'Dark.S01E01.German.DL.1080p.WEB.x264-GRP',
+    'Show.S01E03.JPN.ENG.720p.WEB-GRP',
+    'Show.S01E03.Netflix.1080p.WEB-GRP',
+    'Show.S01E03.FRENCH',
+  ]) assert.equal(episodeTitleOf(name), null, name);
+  assert.equal(episodeTitleOf('Show.S01E03.The.German.1080p.WEB-GRP'), 'the german', 'other words with it: a title');
+  assert.equal(episodeTitleOf('Show.S01E03.French.Kiss.1080p.WEB-GRP'), 'french kiss');
+});
+
+await test('"Episode N" says nothing, on either side', () => {
+  for (const name of ['Show.S01E03.Episode.3.1080p.WEB-GRP', 'Show.S01E03.Episode.#1.3.720p', 'One.Piece.S23E10.Episode.1165.1080p']) {
+    assert.equal(episodeTitleOf(name), null, name);
+  }
+  for (const title of ['Episode 3', 'Episode #1.3', 'Show: Episode #1.3']) assert.equal(episodeTitlesMatch('the reckoning', title, ['Show']), null, title);
+  assert.equal(episodeTitlesMatch('Episode 3', 'The Reckoning'), null);
+  assert.equal(episodeTitlesMatch('the reckoning', 'The Ambush'), false);
+  assert.equal(episodeTitleOf('Show.S01E03.The.Lost.Episode.1080p'), 'the lost episode');
+});
+
+await test('next episode: guessed past language words, never past "Episode N"', () => {
+  const from = { season: 1, episode: 3 };
+  const to = { season: 1, episode: 4 };
+  assert.equal(nextEpisodeFilename('Show.S01E03.KOREAN.1080p-GRP.mkv', from, to), 'Show.S01E04.KOREAN.1080p-GRP.mkv');
+  assert.equal(nextEpisodeFilename('Show.S01E03.Episode.3.1080p-GRP.mkv', from, to), null);
 });
 
 console.log(`\n${passed} passed`);

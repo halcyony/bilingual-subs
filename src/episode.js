@@ -151,10 +151,32 @@ const RELEASE_TAG = new RegExp(
   'i',
 );
 
+// Languages (names and the codes release names use) and services. A "title"
+// made of these alone ("KOREAN", "German.DL") is not one.
+const NOT_A_TITLE = new Set(
+  ('english german french spanish italian portuguese russian japanese korean chinese mandarin cantonese hindi tamil telugu ' +
+    'thai vietnamese indonesian malay arabic hebrew turkish polish dutch swedish norwegian danish finnish nordic ' +
+    'czech hungarian greek romanian ukrainian castellano latino truefrench vostfr subfrench vff vfq ' +
+    'eng ger deu fre fra spa esp ita jpn jap kor chi zho chs cht rus pol nld swe nor dan fin hin tha vie ara heb tur por ptbr ' +
+    'audio sub subs multisub multisubs dl ml ' +
+    'netflix amazon crunchyroll funimation paramount peacock hotstar viki viu iqiyi iq wetv youku tving wavve kocowa bilibili baha abema hidive next').split(' '),
+);
+// "Episode 3", "Episode #1.3": a number, not a name.
+const isNumbered = (words) => words[0] === 'episode' && words.length >= 2 && words.length <= 3 && words.slice(1).every((w) => /^\d+$/.test(w));
+
 // The words a release name puts after its episode marker (S09E01, 1x05, E05
 // or a date) and before the first quality / source / service / codec tag,
-// lower case: "freddys steak house". null when there are none.
+// lower case: "freddys steak house". null when there are none, or they name
+// no episode (NOT_A_TITLE, "Episode 3").
 export function episodeTitleOf(name) {
+  const title = titleText(name);
+  if (title == null) return null;
+  const words = titleWords(title);
+  return isNumbered(words) || words.every((w) => NOT_A_TITLE.has(w)) ? null : title;
+}
+
+// The same words as they stand, whatever they are.
+function titleText(name) {
   const n = String(name || '').replace(/\.(mkv|mp4|avi|m4v|ts|webm|srt|ass|ssa|vtt)$/i, '');
   const markers = [
     /(?:^|[ ._\-[(])s\d{1,2}[ ._-]*e\d{1,3}(?:[ ._-]*(?:-|e|~)[ ._-]*e?\d{1,3})*(?=[ ._\-\])]|$)/i,
@@ -201,7 +223,8 @@ export function nextEpisodeOf({ imdbId, season, episode }, seasonEpisodeCounts) 
 // single SxxEyy / NxNN marker for `from`, or names its episode (an episode
 // title in the next one's name would differ, so the guess could not match).
 export function nextEpisodeFilename(name, from, to) {
-  if (!name || episodeTitleOf(name)) return null;
+  // "Episode 3" would be the wrong number in the next one's name.
+  if (!name || episodeTitleOf(name) || isNumbered(titleWords(titleText(name)))) return null;
   const e = episodeOf(name);
   if (!e || e.season !== from.season || e.episodes[0] !== from.episode || e.episodes[1] !== from.episode) return null;
   const pad = (n, like) => String(n).padStart(like.length, '0');
@@ -246,7 +269,8 @@ export function episodeTitleWords(title, showNames = []) {
       break;
     }
   }
-  return words.filter((w) => !TITLE_FILLER.has(w));
+  words = words.filter((w) => !TITLE_FILLER.has(w));
+  return isNumbered(words) ? [] : words;
 }
 
 // Common English words a title may hold that say nothing about one episode.

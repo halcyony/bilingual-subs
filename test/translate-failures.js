@@ -5,7 +5,8 @@
 // nothing touches the network and the pauses are shortened to milliseconds.
 // Run: node test/translate-failures.js
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -248,6 +249,108 @@ await test('a failed translation holds nothing against the limit', async () => {
   await assert.rejects(translate('broken', 100), { status: 401 });
   fault = null;
   await translate('after', 100);
+});
+
+// ---- Retries, restarts and the reservation (v0.18-M9) ----
+
+const partData = () => JSON.parse(readFileSync(path.join(CACHE, parts()[0]), 'utf8'));
+const estimateFor = async (start) => {
+  const limit = config.translate.monthlyLimitUsd;
+  config.translate.monthlyLimitUsd = 0.000001;
+  const e = await start().catch((err) => err);
+  config.translate.monthlyLimitUsd = limit;
+  return Number(e.message.match(/this one about US\$([\d.]+)/)[1]);
+};
+// Holds the answer to the request from line `from` until `until` returns true.
+const holding = async (from, until, run) => {
+  const stub = globalThis.fetch;
+  let held = false;
+  let failure = null; // thrown in here it would only count as a failed request
+  globalThis.fetch = async (url, opts) => {
+    const response = await stub(url, opts);
+    if (!held && opts.body.includes(`Translate:\\n[{\\"i\\":${from},`)) {
+      held = true;
+      await until().catch((e) => { failure = e; });
+    }
+    return response;
+  };
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = stub;
+  }
+  assert.ok(held, 'the request to hold was made');
+  if (failure) throw failure;
+};
+const waitFor = async (ready) => {
+  for (let k = 0; k < 200 && !(await ready()); k++) await new Promise((r) => realTimeout(r, 10));
+};
+
+await test('a retry joins missing lines less than 10 apart, and estimates what it sends', async () => {
+  fault = (items) => (has(items, 80) ? { status: 401 } : null);
+  await assert.rejects(translate('join', 100), { status: 401 });
+  // Lines 2, 11, 18 and 27 are near each other (but 2 to 27 is more than a
+  // chunk); 60 and 70 are 10 apart.
+  const missing = [2, 11, 18, 27, 60, 70];
+  const part = partData();
+  part.lines = Object.fromEntries(zh(100).map((_, k) => [k, `KEPT-${k}`]).filter(([k]) => !missing.includes(k)));
+  writeFileSync(path.join(CACHE, parts()[0]), JSON.stringify(part));
+
+  const price = config.translate.claudePrices['claude-haiku-5-5'];
+  config.translate.claudePrices['claude-haiku-5-5'] = { input: 1000, output: 1000 };
+  const sent = [[2, 17], [27, 1], [60, 1], [70, 1]];
+  const chars = sent.flatMap(([from, n]) => reference('join', 100).cues.slice(from, from + n)).reduce((n, c) => n + c.text.length, 0);
+  const estimate = await estimateFor(() => translate('join', 100));
+  config.translate.claudePrices['claude-haiku-5-5'] = price;
+  // No notes request (they are kept), four requests, 20 lines.
+  const expected = ((chars / 3.5 + 20 * 15 + 4 * 1000 + 20 * 65) * 1000) / 1e6;
+  assert.ok(Math.abs(estimate - expected) < 0.001, `estimate ${estimate}, sent about ${expected}`);
+
+  reset();
+  const t = await translate('join', 100);
+  assert.deepEqual(asked(), sent.map(([from, n]) => `${from}+${n}`));
+  assert.deepEqual(t.lines, zh(100).map((l, k) => (missing.includes(k) ? l : `KEPT-${k}`)), 'kept lines stay as they were');
+});
+
+await test('finished chunks are written while a title is still being translated', async () => {
+  let midway = 0;
+  await holding(180, async () => {
+    await waitFor(() => parts().length && Object.keys(partData().lines).length >= 100);
+    midway = parts().length ? Object.keys(partData().lines).length : 0;
+  }, async () => assert.deepEqual((await translate('restart', 200)).lines, zh(200)));
+  assert.ok(midway >= 100, `${midway} lines on disk before the last answer`);
+  assert.deepEqual(readdirSync(CACHE).filter((f) => f.startsWith('translate-')), []);
+});
+
+await test('every line is on disk before the title is saved', async () => {
+  // A folder where the title's index is written makes saving it fail.
+  const id = 'translate:zh-hans:v2:unsaved';
+  const blocker = path.join(CACHE, createHash('sha1').update(id).digest('hex').slice(0, 16), 'index.json.tmp');
+  mkdirSync(blocker, { recursive: true });
+  await assert.rejects(translate('unsaved', 40), { code: 'EISDIR' });
+  assert.equal(parts().length, 1);
+  assert.equal(Object.keys(partData().lines).length, 40);
+  rmSync(blocker, { recursive: true });
+  reset();
+  assert.deepEqual((await translate('unsaved', 40)).lines, zh(40));
+  assert.deepEqual(asked(), []);
+  assert.equal(notesRequests, 0);
+});
+
+await test('a running title is not counted twice against the limit', async () => {
+  const big = await estimateFor(() => translate('big', 200));
+  const small = await estimateFor(() => translate('small', 100));
+  const before = (await tr.monthSpend()).usd;
+  let limit;
+  await holding(180, async () => {
+    // the notes and nine chunks are paid
+    await waitFor(async () => (await tr.monthSpend()).usd >= before + 0.0109);
+    const paid = (await tr.monthSpend()).usd - before;
+    limit = before + big + small + paid / 2;
+    config.translate.monthlyLimitUsd = limit;
+    assert.deepEqual((await translate('small', 100)).lines, zh(100));
+  }, () => translate('big', 200));
+  assert.ok(limit > before);
 });
 
 console.log(`\n${passed} passed${failed ? `, ${failed} failed` : ''}`);

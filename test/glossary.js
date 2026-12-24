@@ -269,4 +269,61 @@ await test('spoken says how names are written; without it the prompts are as bef
   }
 });
 
+await test('Chinese to English: a form still in Chinese, or for one character, is not sent or saved', async () => {
+  const good = zh('NAME-好', 'FORM-1');
+  const bad = [zh('NAME-坏', 'FORM-坏'), zh('王', 'FORM-2'), zh('𠀋', 'FORM-3')]; // the last is one character, two code units
+  glossary = [good, ...bad];
+  await chinese(['NAME-好，NAME-坏，王，𠀋。'], { title: 'no show' });
+  assert.match(chunkRequest().system, /NAME-好 = FORM-1/);
+  assert.doesNotMatch(chunkRequest().system, /= FORM-坏|= FORM-2|= FORM-3/);
+
+  bodies.length = 0;
+  await chinese(['NAME-好，NAME-坏，王，𠀋！'], { show: 'huayu-bad' });
+  assert.doesNotMatch(chunkRequest().system, /= FORM-坏|= FORM-2|= FORM-3/);
+  assert.deepEqual(forms('huayu-bad', 'zh-en'), { 'NAME-好': 'FORM-1' });
+  await saveTerms('huayu-bad2', 'zh', 'en', { glossary: bad, lines: ['one'] });
+  assert.ok(!existsSync(file('huayu-bad2', 'zh-en')));
+
+  // One saved before this rule is not sent, and a good form takes its place.
+  writeFileSync(file('huayu-old', 'zh-en'), JSON.stringify({ terms: [{ zh: 'NAME-坏', en: 'FORM-坏', episodes: 3, last: 1 }], seen: [] }));
+  assert.deepEqual(await loadTerms('huayu-old', 'zh', 'en'), []);
+  bodies.length = 0;
+  glossary = [zh('NAME-坏', 'FORM-9')];
+  await chinese(['NAME-坏，又来了。'], { show: 'huayu-old' });
+  assert.doesNotMatch(notesRequest().messages[0].content, /FORM-坏/);
+  assert.deepEqual(forms('huayu-old', 'zh-en'), { 'NAME-坏': 'FORM-9' });
+
+  // English to Chinese keeps its forms as before.
+  await saveTerms('tt-en', 'en', 'zh', { glossary: [en('X', '字')], lines: ['one'] });
+  assert.deepEqual(forms('tt-en'), { X: '字' });
+});
+
+await test('two later episodes that agree on another form replace the saved one', async () => {
+  const show = 'tt-other';
+  const episode = async (form, k) => {
+    bodies.length = 0;
+    glossary = [en('NAME-1', form)];
+    return english([`NAME-1 in episode ${k}.`], { show });
+  };
+  await episode('WRONG-1', 1);
+  await episode('RIGHT-1', 2);
+  assert.match(chunkRequest().system, /NAME-1 = WRONG-1/);
+  await episode('RIGHT-1', 2); // the same episode again, from the cache
+  await saveTerms(show, 'en', 'zh', { glossary: [en('NAME-1', 'RIGHT-1')], lines: ['NAME-1 in episode 2.'] });
+  assert.deepEqual(forms(show), { 'NAME-1': 'WRONG-1' }, 'one episode is not two');
+  await episode('THIRD-1', 3);
+  await episode('WRONG-1', 4);
+  assert.deepEqual(forms(show), { 'NAME-1': 'WRONG-1' }, 'different forms do not add up');
+  const fifth = await episode('RIGHT-1', 5);
+  assert.deepEqual(fifth.notes.glossary, [en('NAME-1', 'WRONG-1')], 'this episode was still translated with the saved form');
+  assert.deepEqual(forms(show), { 'NAME-1': 'RIGHT-1' });
+  assert.equal(saved(show)[0].other, undefined);
+  await episode('RIGHT-1', 6);
+  assert.match(chunkRequest().system, /NAME-1 = RIGHT-1/);
+  await episode('WRONG-1', 1); // an old episode from the cache takes nothing back
+  await episode('WRONG-1', 4);
+  assert.deepEqual(forms(show), { 'NAME-1': 'RIGHT-1' });
+  assert.equal(saved(show)[0].other, undefined);
+});
+
 console.log(`${passed} glossary tests passed`);

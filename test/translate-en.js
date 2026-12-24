@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const DATA = mkdtempSync(path.join(tmpdir(), 'bisubs-translate-en-'));
+// The chunk tests below count in chunks of 120 lines.
+process.env.TRANSLATE_CHUNK_LINES = '120';
 process.env.DATA_DIR = DATA;
 process.env.CACHE_DIR = path.join(DATA, 'cache');
 process.env.RESULTS_DIR = path.join(DATA, 'results');

@@ -85,7 +85,7 @@ export const config = {
     anthropicKey: process.env.ANTHROPIC_API_KEY || '',
     claudeModel: process.env.TRANSLATE_MODEL || 'claude-haiku-5-5',
     // Lines per request to Claude. Smaller chunks finish sooner (more run at once).
-    chunkLines: Math.min(120, Math.max(20, int(process.env.TRANSLATE_CHUNK_LINES, 120))),
+    chunkLines: Math.min(120, Math.max(20, int(process.env.TRANSLATE_CHUNK_LINES, 40))),
     // Spending cap in US$ per calendar month (server time), kept in
     // logs/spend.json. Default 2; 0 = never translate; empty = no limit.
     // Anything that is not a number counts as 0, so a typo can't lift the cap.

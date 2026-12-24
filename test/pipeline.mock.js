@@ -10,6 +10,8 @@ import AdmZip from 'adm-zip';
 import { toSrt } from '../src/subtitle.js';
 import { qualityCase } from './subtitle-quality.js';
 
+// The chunk tests below count in chunks of 120 lines.
+process.env.TRANSLATE_CHUNK_LINES = '120';
 process.env.OPENSUBTITLES_API_KEY = 'test';
 process.env.SUBDL_API_KEY = 'test';
 process.env.ASSRT_TOKEN = 'test';

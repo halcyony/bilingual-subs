@@ -174,3 +174,6 @@ Process notes for the next lead
 - 2026-12-25 · Claude (cloud manager chat) · v0.17.2 · PR #34 merged as 6ccce5a. Translation in chunks of 40 lines, measured on the server: 28 s against 63 s. Codex: 1 finding (no test for the default), fixed
 - 2026-12-25 · Claude (cloud manager chat) · v0.18 · briefs M1 to M5 committed, five builder agents dispatched, two review agents read the whole code
 - 2026-12-25 · Claude (cloud manager chat) · Node 22 · owner yes · Dockerfile and both workflows from Node 20 (no longer supported) to 22; the suite has been running on 22 in the cloud workspace all night
+- 2026-12-25 · Claude (cloud manager chat) · v0.17.3 · PR #36 merged as 96b9cf0, live. A failed write no longer ends the server; Wyzie's key stays out of the log. Codex: no findings
+- 2026-12-25 · Claude (cloud manager chat) · Node 22 · PR #35 merged as cb4c32d, live. Codex: no findings
+- 2026-12-25 · Claude (cloud manager chat) · v0.18.0 · M1, M2, M4 to M8 merged locally, suite exit 0 (28 files). M8 stopped on a conflict in its brief; the lead chose one own place for rebuilds. v0.18-M3 (timing) and v0.19-M1 (matching) are built but change what is accepted, so they wait for the owner

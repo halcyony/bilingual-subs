@@ -124,12 +124,12 @@ const holds = new Map();
 // The job's result; null when it is still running and the usual stand-in should
 // be sent; 'ended' when this request needs nothing more.
 async function holdFor(job, req, res) {
-  const soon = await Promise.race([job, timeout(config.subWaitMs)]);
+  const gone = new Promise((r) => { res.on('close', () => r('ended')); });
+  const soon = await Promise.race([job, gone, timeout(config.subWaitMs)]);
   if (soon || !String(req.params.name || '').includes('.wait')) return soon;
   for (const [link, h] of holds) if (Date.now() - h.at > 10000) holds.delete(link);
   const key = `${req.get('x-forwarded-for') || req.ip} ${req.path}`;
   const n = (holds.get(key)?.n || 0) + 1;
-  const gone = new Promise((r) => { res.on('close', () => r('ended')); });
   res.set('Access-Control-Allow-Origin', '*');
   res.type('application/x-subrip; charset=utf-8');
   res.set('Cache-Control', 'no-store');
@@ -208,9 +208,16 @@ const serveSub = (ass) => async (req, res) => {
   if (!result) log(`  placeholder for ${imdbId}: search still running`);
   send(result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
 };
-routes.get('/sub/:videoId/:file/:name.srt', serveSub(false));
-routes.get('/sub/:videoId/:file.srt', serveSub(false));
-routes.get('/sub/:videoId/:file/:name.ass', serveSub(true));
+// Express 4 does not catch what an async handler throws: it would end the
+// whole server, and every search with it.
+const safely = (handler) => (req, res) => handler(req, res).catch((e) => {
+  log(`  request failed: ${e.message}`);
+  if (res.headersSent) res.end();
+  else res.status(500).end();
+});
+routes.get('/sub/:videoId/:file/:name.srt', safely(serveSub(false)));
+routes.get('/sub/:videoId/:file.srt', safely(serveSub(false)));
+routes.get('/sub/:videoId/:file/:name.ass', safely(serveSub(true)));
 
 // The latest weekly problem report (src/report.js), for the owner in a
 // browser and the lead by fetch. Behind the token like everything else.
@@ -221,8 +228,8 @@ const serveReport = (json) => async (req, res) => {
   if (json) return res.type('application/json; charset=utf-8').send(hideToken(rep.json));
   res.type('text/plain; charset=utf-8').send(hideToken(rep.md));
 };
-routes.get('/report.json', serveReport(true));
-routes.get('/report', serveReport(false));
+routes.get('/report.json', safely(serveReport(true)));
+routes.get('/report', safely(serveReport(false)));
 
 // Which commit runs and whether its self-check passed, for the deploy workflow.
 // Behind the token, because Pangolin asks for a login everywhere else.

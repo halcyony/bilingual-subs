@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -204,6 +204,68 @@ await test('a URL with a broken %-sequence does not take the server down', async
     assert.equal((await fetch(`${url}/manifest.json`)).status, 404, 'no access without the token');
   } finally {
     child.kill();
+  }
+});
+
+await test('keys and tokens in a link never reach a message', async () => {
+  const { HttpError, redact } = await import('../src/http.js');
+  const { message } = new HttpError(429, 'https://sub.example/search?id=tt1&key=SECRET1&format=srt', '');
+  assert.equal(message, 'HTTP 429 for https://sub.example/search?id=tt1&key=***&format=srt');
+  assert.equal(redact('https://a.example/?api_key=SECRET2&token=SECRET3&monkey=1'), 'https://a.example/?api_key=***&token=***&monkey=1');
+});
+
+await test("Wyzie's advert is removed from a GBK file without breaking it", async () => {
+  const { withoutAdvert } = await import('../src/providers/wyzie.js');
+  const cue = Buffer.concat([Buffer.from('2\r\n00:00:05,000 --> 00:00:06,000\r\n'), Buffer.from([0xc4, 0xe3, 0xba, 0xc3])]); // GBK
+  const file = Buffer.concat([Buffer.from("1\r\n00:00:00,000 --> 00:00:04,000\r\nYou're on the free plan\r\n\r\n"), cue]);
+  assert.deepEqual(withoutAdvert(file), cue);
+  assert.equal(withoutAdvert(cue), cue, 'no advert: untouched');
+});
+
+await test('a broken anime list is downloaded again, and an error page never replaces a good one', async () => {
+  const file = path.join(process.env.CACHE_DIR, 'anime-list-full.json');
+  const good = JSON.stringify([{ kitsu_id: 1, imdb_id: 'tt0000009', type: 'TV', season: { tvdb: 2 } }]);
+  const realFetch = globalThis.fetch;
+  let page = good;
+  globalThis.fetch = async () => new Response(page);
+  try {
+    writeFileSync(file, '<html>half a pa'); // cut off, with a fresh date
+    const first = await import('../src/anime.js?broken');
+    assert.deepEqual(await first.resolveAnimeId('kitsu:1:3', () => {}), { imdbId: 'tt0000009', season: 2, episode: 3 });
+    assert.equal(readFileSync(file, 'utf8'), good);
+    page = '<html>Service unavailable</html>';
+    age(file, 30);
+    const second = await import('../src/anime.js?page');
+    assert.equal((await second.resolveAnimeId('kitsu:1:3', () => {})).imdbId, 'tt0000009');
+    assert.equal(readFileSync(file, 'utf8'), good);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test('a disk that cannot be written to does not take the server down', async () => {
+  const { config } = await import('../src/config.js');
+  const { app } = await import('../bin/server.js');
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (new URL(url).hostname === '127.0.0.1' ? realFetch(url, opts) : new Response('', { status: 404 }));
+  const server = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const token = config.addonToken ? `/${config.addonToken}` : '';
+  const kept = config.resultsDir;
+  const blocked = path.join(DATA, 'a-file');
+  writeFileSync(blocked, '');
+  config.resultsDir = path.join(blocked, 'results'); // below a file: nothing can be written
+  try {
+    for (const name of ['Chinese-English.zh.srt', 'Chinese-English.wait.zh.srt', 'Chinese-English.large.zh.ass']) {
+      const r = await realFetch(`${url}${token}/sub/tt0000001/_/${name}`);
+      assert.equal(r.status, 200, name);
+      assert.match(await r.text(), /No Chinese subtitles were found/, name);
+    }
+    assert.equal((await realFetch(`${url}/health`)).status, 200);
+  } finally {
+    config.resultsDir = kept;
+    server.close();
+    globalThis.fetch = realFetch;
   }
 });
 

@@ -10,7 +10,7 @@ export class HttpError extends Error {
 
 // Keep API keys/tokens out of logs.
 export function redact(url) {
-  return String(url).replace(/((?:api_key|token)=)[^&]+/gi, '$1***');
+  return String(url).replace(/\b((?:api_?key|token|key)=)[^&\s]+/gi, '$1***');
 }
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

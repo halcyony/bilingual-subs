@@ -107,10 +107,14 @@ async function exists(p) {
 }
 
 // Write through a temp file so a reader never sees a half-written subtitle.
-async function writeAtomic(file, data) {
-  await writeFile(`${file}.tmp`, data, 'utf8');
-  await rename(`${file}.tmp`, file);
+async function writeAtomic(file, data, tmp = `${file}.tmp`) {
+  await writeFile(tmp, data, 'utf8');
+  await rename(tmp, file);
 }
+// The same for the small files beside it. A name of its own each time: two
+// writes of one of them may overlap.
+let writes = 0;
+const writeJson = (file, value) => writeAtomic(file, JSON.stringify(value), `${file}.${++writes}.tmp`);
 
 // Fields not given here are kept from the meta already there.
 async function writeMeta(key, changes) {
@@ -118,7 +122,7 @@ async function writeMeta(key, changes) {
   try {
     old = JSON.parse(await readFile(metaPath(key), 'utf8'));
   } catch {}
-  await writeFile(metaPath(key), JSON.stringify({ ...old, ...changes, at: Date.now() }));
+  await writeJson(metaPath(key), { ...old, ...changes, at: Date.now() });
 }
 
 // A saved subtitle that is still played keeps a recent date, so housekeeping
@@ -440,7 +444,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       // A disk that is full or read-only must not turn this into a crash.
       try {
         await mkdir(config.resultsDir, { recursive: true });
-        await writeFile(failPath(key), JSON.stringify({ at: Date.now(), error: e.message, ttlMs }));
+        await writeJson(failPath(key), { at: Date.now(), error: e.message, ttlMs });
       } catch (w) {
         log(`${labelOf(video, filename)}: the failure could not be saved: ${w.message}`);
       }
@@ -486,7 +490,7 @@ export function ensureNext(video, filename, log = console.log, { resumed = false
 // Remembered like other failures: hours when it is certain, minutes when not.
 async function noNext(key, transient) {
   await mkdir(config.resultsDir, { recursive: true });
-  await writeFile(nextFailPath(key), JSON.stringify({ at: Date.now(), ttlMs: transient ? RETRY_TTL_MS : FAIL_TTL_MS }));
+  await writeJson(nextFailPath(key), { at: Date.now(), ttlMs: transient ? RETRY_TTL_MS : FAIL_TTL_MS });
   return { ok: false };
 }
 

@@ -13,6 +13,7 @@ globalThis.fetch = async (url) => {
 };
 
 const { episodeOf, episodeTitleOf, episodeTitlesMatch, nextEpisodeFilename, pickEpisodeFiles } = await import('../src/episode.js');
+const { classify } = await import('../src/detect.js');
 const { search } = await import('../src/providers/opensubtitles.js');
 
 let passed = 0;
@@ -98,6 +99,24 @@ await test('a second number ends a range only when written and higher', () => {
   assert.equal(episodeTitleOf('Show.S01E05-E06.Pilot.720p'), 'pilot');
   assert.equal(episodeTitleOf('Show.S01E05E06.720p'), null);
   for (const n of ['Show.S01E05.E06.720p', 'Show.S01E05 - E06.720p']) assert.equal(episodeTitleOf(n), null, `${n}: "E06" is no title`);
+});
+
+// ---- 4. "en" means English -------------------------------------------------
+const cues = (lines, n = 60) => Array.from({ length: n }, (_, i) => ({ start: i * 3000, end: i * 3000 + 2000, text: lines[i % lines.length] }));
+const zh = ['你好，我们走吧。', '这个地方真的很安静。', '他说他会回来的。', '希望是一件好事。', '我们在监狱里过了很多年。'];
+const en = ['Where were you last night?', 'I was at the station with her.', 'We need to leave before they find us.', 'That is not what I meant.', 'Give me a minute, please.'];
+const french = ["Je ne sais pas ce que tu veux dire.", 'Il faut partir maintenant.', "C'est une bonne idée, mais pas pour moi.", 'Nous avons tout perdu hier soir.', 'Tu peux me donner un peu de temps ?'];
+const german = ['Ich weiß nicht, was du meinst.', 'Wir müssen jetzt gehen.', 'Das ist eine gute Idee, aber nicht für mich.', 'Wir haben gestern alles verloren.', 'Kannst du mir etwas Zeit geben?'];
+const vietnamese = ['Tôi không biết anh muốn nói gì.', 'Chúng ta phải đi ngay bây giờ.', 'Đó là một ý hay, nhưng không phải cho tôi.', 'Hôm qua chúng tôi đã mất tất cả.', 'Cho tôi thêm một chút thời gian.'];
+const under = (other) => zh.map((z, i) => `${z}\n${other[i]}`);
+
+await test('another language in Latin letters is not the English line', () => {
+  assert.equal(classify(cues(en)).lang, 'en');
+  assert.equal(classify(cues(under(en))).lang, 'bilingual');
+  for (const [name, lines] of Object.entries({ french, german, vietnamese })) {
+    assert.equal(classify(cues(lines)).lang, 'other', name);
+    assert.equal(classify(cues(under(lines))).lang, 'zh', `Chinese over ${name}: only its Chinese counts`);
+  }
 });
 
 console.log(`\n${passed} passed`);

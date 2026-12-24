@@ -22,6 +22,22 @@ const MIN_COMMON_SHARE = 0.15;
 // 1,090 cached Chinese files kana was at most 0.04% (a stray "の").
 const KANA = /[぀-ヿ]/g;
 const MAX_KANA_SHARE = 0.05;
+// Latin letters are not yet English. The share of words that are common
+// English ones: 0.44 to 0.53 in six real English and Chinese+English files,
+// 0.004 in a Vietnamese one, at most 0.10 in sample sentences of ten other
+// languages. Words common elsewhere too ("me", "in", "is", "no") are left out.
+const MIN_COMMON_ENGLISH = 0.25;
+const COMMON_ENGLISH = new Set(
+  ('the you to and it that this what have not for your my with know be just are don can but he she they him her them his ' +
+    'was get got here there now out all if will would how why who when about want think see look come go like right yes yeah ' +
+    'okay well one good time make say tell need let gonna then back did does didn ll re ve from been has had were our us ' +
+    'some something really going take could should their people we of').split(' '),
+);
+
+function englishShare(text) {
+  const words = text.toLowerCase().normalize('NFC').match(/\p{Script=Latin}{2,}/gu) || [];
+  return words.length ? words.filter((w) => COMMON_ENGLISH.has(w)).length / words.length : 0;
+}
 
 function commonShare(cues) {
   let cjk = 0;
@@ -71,13 +87,14 @@ export function classify(cues) {
   const all = cues.map((c) => c.text).join('\n');
   const kana = (all.match(KANA) || []).length;
   const han = (all.match(CJK) || []).length;
-  const stats = { zhCues: zh / n, enCues: en / n, bothCues: both / n, commonShare: commonShare(cues), kanaShare: kana / (kana + han || 1) };
+  const stats = { zhCues: zh / n, enCues: en / n, bothCues: both / n, commonShare: commonShare(cues), kanaShare: kana / (kana + han || 1), englishShare: englishShare(all) };
   if (stats.kanaShare > MAX_KANA_SHARE) return { lang: 'other', garbled: false, ...stats };
   const realChinese = stats.commonShare >= MIN_COMMON_SHARE;
+  const english = stats.englishShare >= MIN_COMMON_ENGLISH;
   let lang = 'other';
-  if (realChinese && stats.bothCues >= BILINGUAL_RATIO) lang = 'bilingual';
+  if (realChinese && english && stats.bothCues >= BILINGUAL_RATIO) lang = 'bilingual';
   else if (realChinese && stats.zhCues >= 0.3) lang = 'zh';
-  else if (stats.enCues >= 0.5 && stats.zhCues < 0.3) lang = 'en';
+  else if (english && stats.enCues >= 0.5 && stats.zhCues < 0.3) lang = 'en';
   return { lang, garbled: !realChinese && stats.zhCues >= 0.3, ...stats };
 }
 

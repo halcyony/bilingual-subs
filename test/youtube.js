@@ -295,7 +295,7 @@ await test("Nuvio's TV app: normal entries only, whose links wait for the transl
   youtube.setTranslator((cues) => new Promise((r) => { finish = () => r({ engine: 'fake', lines: cues.map((_, i) => `line ${i}`) }); }));
   const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
   const link = (ep, name) => `http://127.0.0.1:${srv.address().port}/tok/sub/huayu-tv_1_${ep}/_/${name}`;
-  const get = async (url) => { const r = await fetch(url); return [r.status, r.headers.get('cache-control'), await r.text()]; };
+  const get = async (url, from = '192.0.2.1') => { const r = await fetch(url, { headers: { 'x-forwarded-for': from } }); return [r.status, r.headers.get('cache-control'), await r.text()]; };
   const old = [config.subWaitMs, config.subHoldMs, config.answerWaitMobileMs];
   [config.subWaitMs, config.subHoldMs, config.answerWaitMobileMs] = [50, 250, 50];
   try {
@@ -313,6 +313,10 @@ await test("Nuvio's TV app: normal entries only, whose links wait for the transl
       const [status, cache, text] = await get(wait);
       assert.deepEqual([status, cache, text.trimStart()], [200, 'no-store', usual]);
     }
+    // Another viewer has three tries of their own.
+    for (let n = 0; n < 2; n++) await get(wait);
+    assert.match((await get(wait, '192.0.2.2'))[2], /^\n+$/);
+    assert.match((await get(wait))[2], /The English is still being made/);
     // Done during a try: that try gets the finished subtitle, behind the blank lines.
     setTimeout(() => finish(), 100);
     const [, , text] = await get(wait);
@@ -324,7 +328,7 @@ await test("Nuvio's TV app: normal entries only, whose links wait for the transl
     assert.deepEqual([cache, ready], ['max-age=3600', text.trimStart()]);
     // A try the app gave up itself does not count as one of the three.
     const other = link(2, 'Chinese-English.wait.zh.srt');
-    await assert.rejects(fetch(other, { signal: AbortSignal.timeout(120) }).then((r) => r.text()));
+    await assert.rejects(fetch(other, { signal: AbortSignal.timeout(120), headers: { 'x-forwarded-for': '192.0.2.1' } }).then((r) => r.text()));
     for (let n = 0; n < 2; n++) assert.match((await get(other))[2], /^\n+$/);
     assert.match((await get(other))[2], /The English is still being made/);
     finish();

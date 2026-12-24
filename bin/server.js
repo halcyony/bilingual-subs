@@ -116,7 +116,10 @@ async function temporary(video, filename) {
 // not done, and the third one gets what other players get at once.
 const HOLD_TRIES = 3;
 const HOLD_BEAT_MS = 5000;
-const holds = new Map(); // link -> { n: blank answers so far, at: when the last one ended }
+// Viewer's address and link -> { n: blank answers so far, at: when the last one
+// ended }. In memory for seconds, never logged. The link itself stays the same per
+// title, since Nuvio remembers it.
+const holds = new Map();
 
 // The job's result; null when it is still running and the usual stand-in should
 // be sent; 'ended' when this request needs nothing more.
@@ -124,7 +127,8 @@ async function holdFor(job, req, res) {
   const soon = await Promise.race([job, timeout(config.subWaitMs)]);
   if (soon || !String(req.params.name || '').includes('.wait')) return soon;
   for (const [link, h] of holds) if (Date.now() - h.at > 10000) holds.delete(link);
-  const n = (holds.get(req.path)?.n || 0) + 1;
+  const key = `${req.get('x-forwarded-for') || req.ip} ${req.path}`;
+  const n = (holds.get(key)?.n || 0) + 1;
   const gone = new Promise((r) => { res.on('close', () => r('ended')); });
   res.set('Access-Control-Allow-Origin', '*');
   res.type('application/x-subrip; charset=utf-8');
@@ -134,10 +138,10 @@ async function holdFor(job, req, res) {
   const done = await Promise.race([job, gone, timeout(config.subHoldMs - config.subWaitMs)]);
   clearInterval(beat);
   if (done || n >= HOLD_TRIES) {
-    holds.delete(req.path);
+    holds.delete(key);
     return done;
   }
-  holds.set(req.path, { n, at: Date.now() });
+  holds.set(key, { n, at: Date.now() });
   res.end();
   return 'ended';
 }

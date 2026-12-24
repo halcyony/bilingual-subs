@@ -534,7 +534,8 @@ function whyKeep(result, saved) {
 
 // Rebuild a saved subtitle in the background if it is old enough. The saved
 // one keeps being served meanwhile, and stays if the rebuild fails or is worse
-// (see whyKeep). A rebuild never machine-translates. Returns a promise for
+// (see whyKeep). A rebuild never machine-translates, except for a YouTube drama
+// that has no English yet. Returns a promise for
 // "was it rebuilt", or null when a rebuild is already under way.
 export function refreshIfStale(video, filename, log = console.log, file = {}) {
   const key = jobKey(video, filename);
@@ -569,8 +570,11 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     await slot();
     const seen = {};
     try {
-      const result = await runPipeline(video, filename, log, file, { translate: false }, seen);
-      const why = whyKeep(result, reported ? {} : { mode, clean });
+      // A YouTube drama saved without English: its translation failed or was over
+      // the limit when it was asked for, so this play may try it once more.
+      const noEnglish = isYouTube(video) && mode === 'chinese-only';
+      const result = await runPipeline(video, filename, log, file, noEnglish ? {} : { translate: false }, seen);
+      const why = whyKeep(result, reported || noEnglish ? {} : { mode, clean });
       if (why) {
         if (result?.mode !== 'would-translate') await recordJob(video, filename, { result, seen });
         log(`${labelOf(video, filename)} keeping the saved subtitle: ${why}`);

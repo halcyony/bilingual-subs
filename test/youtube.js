@@ -206,6 +206,26 @@ await test('over the monthly limit, a failed translation or none set up: Chinese
   youtube.setTranslator(fakeTranslator);
 });
 
+await test('Chinese only because the translation failed: a later play tries it again, once', async () => {
+  const video = parseVideoId('huayu-fails:1:1');
+  const meta = path.join(process.env.RESULTS_DIR, `${jobs.jobKey(video, null)}.meta.json`);
+  const age = () => writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, 'utf8')), at: 1 }));
+  assert.equal((await made('huayu-fails:1:1')).mode, 'chinese-only');
+  asked = [];
+  // Tried a moment ago: left alone.
+  assert.equal(await jobs.refreshIfStale(video, null, () => {}), false);
+  assert.equal(asked.length, 0);
+  age();
+  assert.equal(await jobs.refreshIfStale(video, null, () => {}), true);
+  assert.equal(asked.length, 1);
+  assert.equal((await made('huayu-fails:1:1')).mode, 'translated');
+  // It has English now: a later rebuild does not translate again.
+  age();
+  await jobs.refreshIfStale(video, null, () => {});
+  assert.equal(asked.length, 1);
+  assert.equal((await made('huayu-fails:1:1')).mode, 'translated');
+});
+
 await test('no IMDb number: no search; a first line at the start carries the note', async () => {
   importTracks({ 'huayu-named': show({ '1:1': episode([[1000, 1000, zh[0]], [4000, 1000, zh[1]]]) }, null) });
   const before = m.searches.length;

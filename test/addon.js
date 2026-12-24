@@ -52,7 +52,7 @@ const test = async (name, fn) => {
 await test('the manifest asks for subtitles of movies, series and anime ids', () => {
   assert.deepEqual(manifest.resources, ['subtitles']);
   assert.deepEqual(manifest.types, ['movie', 'series', 'anime']);
-  assert.deepEqual(manifest.idPrefixes, ['tt', 'kitsu:', 'mal:']);
+  assert.deepEqual(manifest.idPrefixes, ['tt', 'kitsu:', 'mal:', 'huayu-']);
 });
 
 await test('a saved movie subtitle is listed once, with a link ending in the readable file name', async () => {

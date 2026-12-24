@@ -51,6 +51,7 @@ cp .env.example .env    # then fill in keys
 | `LOG_MAX_BYTES` | `logs/addon.log` is rotated to `addon.log.1` at this size (default 5 MB) |
 | `MAX_DOWNLOAD_BYTES` | downloads larger than this are refused (default 30 MB) |
 | `MAX_SUBTITLE_BYTES` | files larger than this inside an archive are skipped (default 5 MB) |
+| `TRACKS_DIR` | saved Chinese tracks of the Cinema add-on's YouTube dramas (default `<DATA_DIR>/tracks`) |
 | `DEEPL_API_KEY` | optional: machine-translate the English when no Chinese subtitle exists (DeepL's free Developer plan: 1,000,000 characters once, not renewed) |
 | `ANTHROPIC_API_KEY` | optional: translate with Claude when DeepL's allowance is used up or it fails (or alone, without DeepL) |
 | `TRANSLATE_MODEL` | Claude model for translation (default `claude-haiku-5-5`) |
@@ -366,6 +367,12 @@ node bin/compare-titles.js --offline --compare lead/regress/2026-12-18.json
 * `--compare <old.json>` prints only the titles whose choice (mode, chosen file, reference, cue count, alternative timing) differs, old vs new, and exits 1 if any differ. With `--compare` the new snapshot is only written when `--out <file>` is given. `--against <new.json>` compares two saved snapshots without running anything.
 * Searches still go to the network, so a newly uploaded file can change a choice; the snapshot's `sources` show which sources answered. assrt (HTTP 509) and SubSource (429) refuse searches that come too fast, and a refused search changes the choice: the tool waits between titles (`--pause <seconds>`, default 15) and runs a title once more after 60 s when a source failed. A difference whose title still had a failed source says so in the `--compare` output: run it again rather than reading it as a change.
 * Needs the keys in `.env` and `ALASS_PATH` as for `fetch-subs.js`. `--verbose` prints the pipeline log.
+
+### YouTube dramas (Cinema add-on)
+
+Ids like `huayu-t1358:1:4` come from the owner's Cinema add-on, whose dramas play from official YouTube channels. They get the Chinese from a saved copy of the video's subtitle track, in its own timing. This add-on never contacts YouTube. English comes from a subtitle site when a human-made file fits the track, else it is machine-translated from the Chinese (marked `[Machine-translated English]`, within the monthly limit, about 3 US cents for a 45-minute episode with Claude Haiku: estimated, not yet measured). If neither works, the Chinese is shown alone and the next play after 6 hours tries again. Episodes without a saved track get no entry: most of them have Chinese in the picture.
+
+Import: `node bin/import-tracks.js tracks.json.gz --dry`, then without `--dry`. Importing again replaces episodes that have cues and keeps the rest.
 
 ## How it works
 

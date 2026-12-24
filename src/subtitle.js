@@ -40,31 +40,72 @@ function timingOf(line) {
   };
 }
 
+// Blocks in a WebVTT file that are never dialogue.
+const VTT_SKIP = /^\s*(WEBVTT|NOTE|STYLE|REGION)(\s|$)/;
+const isNumber = (line) => /^\d+$/.test(line.trim());
+
+// Removes the cue number that ends `lines`, if one does.
+function dropNumber(lines) {
+  const i = lines.findLastIndex((l) => l.trim());
+  if (i >= 0 && isNumber(lines[i])) lines.splice(i);
+}
+
 function parseSrtLike(text) {
+  const vtt = text.startsWith('WEBVTT');
   const cues = [];
-  const push = (cue) => {
-    const body = stripTags(cue.lines.join('\n'));
-    if (body) cues.push({ start: cue.start, end: cue.end, text: body });
+  let cur = null;
+  // Lines found after a blank line: still the current cue's text, but the last
+  // one may turn out to be the next cue's number.
+  let extra = [];
+  const push = () => {
+    if (!cur) return;
+    const body = stripTags(cur.lines.join('\n'));
+    if (body) cues.push({ start: cur.start, end: cur.end, text: body });
+    cur = null;
   };
   for (const block of text.split(/\n\s*\n/)) {
-    // Normally one cue per block. Some files have no blank lines between
-    // cues, so every timing line inside a block starts a new cue.
-    let cur = null;
-    for (const line of block.split('\n')) {
+    if (vtt && VTT_SKIP.test(block)) continue;
+    const lines = block.split('\n');
+    const first = lines.findIndex(timingOf);
+    if (first < 0) {
+      // A damaged timing line: what follows it belongs to no cue.
+      if (block.includes('-->')) {
+        cur?.lines.push(...extra);
+        push();
+        extra = [];
+      } else if (cur) {
+        extra.push(...lines);
+      }
+      continue;
+    }
+    // What stands above the first timing line: more text of the cue before,
+    // then this cue's number (or, in WebVTT, its name).
+    const above = lines.slice(0, first);
+    const last = above.findLastIndex((l) => l.trim());
+    if (last < 0) dropNumber(extra);
+    else if (vtt || isNumber(above[last])) above.splice(last);
+    cur?.lines.push(...extra, ...above);
+    push();
+    extra = [];
+    // Some files have no blank lines between cues, so every timing line
+    // inside a block starts a new cue.
+    for (const line of lines.slice(first)) {
       const t = timingOf(line);
       if (t) {
         if (cur) {
           // The line right above a timing line is the next cue's number.
-          if (/^\d+$/.test((cur.lines.at(-1) || '').trim())) cur.lines.pop();
-          push(cur);
+          if (isNumber(cur.lines.at(-1) || '')) cur.lines.pop();
+          push();
         }
         cur = { ...t, lines: [] };
-      } else if (cur) {
+      } else {
         cur.lines.push(line);
       }
     }
-    if (cur) push(cur);
   }
+  dropNumber(extra);
+  cur?.lines.push(...extra);
+  push();
   return cues;
 }
 
@@ -97,10 +138,12 @@ function parseAss(text) {
     const end = ts(get('end'));
     const style = (get('style') || '').toLowerCase();
     if (start == null || end == null) continue;
-    // Skip obvious non-dialogue layers (signs, karaoke, staff credits drawn with \p).
+    // Skip what is not dialogue: karaoke effect lines (one letter each) and
+    // drawings (\p1).
     const rawText = get('text') || '';
-    if (/\\p[1-9]/.test(rawText)) continue;
-    const body = stripTags(rawText.replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' '));
+    if ((get('effect') || '').toLowerCase() === 'fx' || /\\p[1-9]/.test(rawText)) continue;
+    // ASS shows nothing in braces: override tags and translator's notes.
+    const body = stripTags(rawText.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' '));
     if (body) cues.push({ start, end, text: body, style });
   }
   // Bilingual ASS often puts each language in its own Dialogue line with the
@@ -109,8 +152,10 @@ function parseAss(text) {
   const merged = [];
   for (const c of cues) {
     const prev = merged[merged.length - 1];
-    if (prev && prev.start === c.start && prev.end === c.end) prev.text += `\n${c.text}`;
-    else merged.push({ start: c.start, end: c.end, text: c.text });
+    if (prev && prev.start === c.start && prev.end === c.end) {
+      // Outline and fill layers repeat the same text.
+      if (!`\n${prev.text}\n`.includes(`\n${c.text}\n`)) prev.text += `\n${c.text}`;
+    } else merged.push({ start: c.start, end: c.end, text: c.text });
   }
   return merged;
 }

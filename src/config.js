@@ -184,4 +184,7 @@ export const config = {
   // Among about equal Chinese files, episodes of a season keep the source used
   // before (src/season.js). SAME_SOURCE=false turns it off.
   sameSource: !/^(false|0|off|no)$/i.test(process.env.SAME_SOURCE || ''),
+  // Saved Chinese tracks of the YouTube dramas, one <show id>.json.gz per show
+  // (src/youtube.js, filled by bin/import-tracks.js).
+  tracksDir: process.env.TRACKS_DIR || path.join(DATA_DIR, 'tracks'),
 };

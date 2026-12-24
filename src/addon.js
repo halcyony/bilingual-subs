@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, VERSION } from './config.js';
 import { ensure, status, jobKey, refreshIfStale, prefetchNext } from './jobs.js';
 import { noteName, realNameOf, tellsVersion } from './names.js';
-import { parseVideoId, isEpisode, videoKey, videoLabel } from './episode.js';
+import { parseVideoId, isEpisode, isYouTube, videoKey, videoLabel } from './episode.js';
+import { hasTrack } from './youtube.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
 import { countAnswer, isNuvioPhone } from './stats.js';
 import { LIMIT_REACHED } from './translate.js';
@@ -23,7 +24,8 @@ export const manifest = {
   // 'anime' for anime catalogs that use their own type name.
   types: ['movie', 'series', 'anime'],
   // Kitsu / MyAnimeList ids come from anime catalogs; see src/anime.js.
-  idPrefixes: ['tt', 'kitsu:', 'mal:'],
+  // 'huayu-': the Cinema add-on's YouTube dramas (src/youtube.js).
+  idPrefixes: ['tt', 'kitsu:', 'mal:', 'huayu-'],
   catalogs: [],
 };
 
@@ -86,13 +88,22 @@ export function buildAddon(log = console.log) {
     }
     if (type === 'movie' && isEpisode(video)) return { subtitles: [] };
     if (type === 'series' && !isEpisode(video)) return { subtitles: [] };
-    const filename = extra?.filename || null;
+    // A YouTube video's file name says nothing: one result per episode.
+    const youtube = isYouTube(video);
+    const filename = youtube ? null : extra?.filename || null;
     const file = videoFile(extra);
     const via = isAnimeId(id) ? ` (from ${id})` : '';
     log(`subtitles request ${videoLabel(video)}${via}${filename ? ` (${filename})` : ''}${file.videoHash ? ` [hash ${file.videoHash}]` : ''}`);
 
     // Per app: how often the list was ready, a placeholder, or empty (src/stats.js).
     const count = (outcome) => countAnswer(userAgent(), outcome).catch(() => {});
+    // Most YouTube shows have their Chinese in the picture: nothing to search
+    // or wait for. Kept an hour, so a later import is soon seen.
+    if (youtube && !(await hasTrack(video, log))) {
+      await count('empty');
+      log(`  no saved track for ${videoLabel(video)}`);
+      return { subtitles: [], cacheMaxAge: 3600 };
+    }
     await noteName(video, filename, file.videoSize); // src/names.js
     const s = await status(jobKey(video, filename));
     // An empty answer may be cached by the player only until the next retry.
@@ -147,9 +158,9 @@ export function buildAddon(log = console.log) {
     // asks once per playback, so while the search is still running the entry
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
-    if (hasAlt || !ready) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, guess && config.largeChinese ? LARGE_ALT_FILE_NAME : ALT_FILE_NAME), lang: config.subtitleLang, label: guess ? `${config.subtitleLabel} (out of sync? other version)` : `${config.subtitleLabel} (alt timing)` });
+    if (!youtube && (hasAlt || !ready)) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, guess && config.largeChinese ? LARGE_ALT_FILE_NAME : ALT_FILE_NAME), lang: config.subtitleLang, label: guess ? `${config.subtitleLabel} (out of sync? other version)` : `${config.subtitleLabel} (alt timing)` });
     // Then the second best subtitle, searched only when its link is asked for.
-    if (config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
+    if (!youtube && config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
     // Optional extras, made from the same subtitle when asked for (src/learn.js).
     for (const [on, kind, name, note] of [
       [config.entryTraditional, 'traditional', TRADITIONAL_FILE_NAME, 'Traditional'],

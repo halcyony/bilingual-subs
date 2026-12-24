@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
 import { run, seriesMeta } from './pipeline.js';
-import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, nextEpisodeOf, nextEpisodeFilename } from './episode.js';
+import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, isYouTube, nextEpisodeOf, nextEpisodeFilename, YOUTUBE_ID } from './episode.js';
+import { hasTrack, nextTrack, runYouTube } from './youtube.js';
 import { recordJob, watchLine } from './report.js';
 import { releaseMatch } from './release.js';
 import { askRealName, realNameOf } from './names.js';
@@ -77,7 +78,8 @@ const waiting = [];
 const RESULT_VERSION = 2;
 
 export const jobKey = (video, filename) =>
-  createHash('sha1').update(`${videoKey(video)}|${filename || ''}|v${RESULT_VERSION}`).digest('hex').slice(0, 20);
+  // A YouTube video's file name says nothing: one result per episode.
+  createHash('sha1').update(`${videoKey(video)}|${(!isYouTube(video) && filename) || ''}|v${RESULT_VERSION}`).digest('hex').slice(0, 20);
 
 const srtPath = (key) => path.join(config.resultsDir, `${key}.srt`);
 // Same subtitle in the other timing group's timing (see pipeline.js), if any.
@@ -157,6 +159,20 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
   const prefix = labelOf(video, filename);
   const key = jobKey(video, filename);
   const noTranslate = never || heldBack(video);
+  const runLog = (l) => {
+    l.split('\n').forEach((x) => watchLine(seen, x));
+    log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n'));
+  };
+  // The YouTube dramas: Chinese from the saved track (src/youtube.js).
+  if (isYouTube(video)) {
+    const result = await runYouTube({ ...video, log: runLog, soundTags: extra.soundTags, translate: !noTranslate && extra.translate !== false });
+    if (noTranslate && !result.srt) {
+      const e = new Error('no English subtitle found, and this title is never translated');
+      e.untranslated = true;
+      throw e;
+    }
+    return result;
+  }
   // Asked first: it is about exactly this file, a fitting size is not.
   const real = (await askRealName(video, filename, (l) => log(`${prefix} ${l}`))) || (await realNameOf(video, filename, file.videoSize));
   if (real) log(`${prefix} scrambled file name; matched as ${real}`);
@@ -167,10 +183,7 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
       release: real || filename || null,
       videoHash: file.videoHash || null,
       videoSize: file.videoSize || null,
-      log: (l) => {
-        l.split('\n').forEach((x) => watchLine(seen, x));
-        log(l.split('\n').map((x) => `${prefix} ${x}`).join('\n'));
-      },
+      log: runLog,
       onTranslate: () => translating.add(key),
       ...extra,
       exclude,
@@ -235,7 +248,7 @@ async function save(key, result, video, filename) {
   await writeAtomic(srtPath(key), result.srt);
   await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null });
   await rm(failPath(key), { force: true });
-  if (result.mode !== 'translated') await noteEpisode(video, result.chosen);
+  if (result.mode !== 'translated' && !isYouTube(video)) await noteEpisode(video, result.chosen);
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
 
@@ -288,7 +301,7 @@ export function resumeSearches(log = console.log) {
     }
     if (!Array.isArray(notes)) notes = [];
     const left = notes
-      .filter((n) => /^tt\d+$/.test(n?.video?.imdbId) && !n.resumed && Date.now() - n.at < RESUME_MAX_AGE_MS)
+      .filter((n) => (/^tt\d+$/.test(n?.video?.imdbId) || YOUTUBE_ID.test(n?.video?.imdbId)) && !n.resumed && Date.now() - n.at < RESUME_MAX_AGE_MS)
       .sort((a, b) => b.at - a.at)
       .slice(0, RESUME_MAX);
     for (const n of left) {
@@ -361,6 +374,8 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       return { ok: true, file: s.file, altFile: s.altFile };
     }
     if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
+    // No saved track: nothing to search, and no failure to remember.
+    if (isYouTube(video) && !(await hasTrack(video, log))) return { ok: false, error: 'no saved track', retryInMs: 3600000 };
     if (!quiet) note();
     // A background search of this very title is running (a prefetch, or one
     // for a better subtitle): its result may be enough.
@@ -407,6 +422,8 @@ const nextInFlight = new Map(); // key -> Promise<{ok, file?, again?}>
 // machine-translated, saved beside it. { ok: false } when there is none;
 // { ok: false, again: true } when the main result was replaced meanwhile.
 export function ensureNext(video, filename, log = console.log, { resumed = false } = {}) {
+  // A YouTube episode has one Chinese track: no other subtitle to offer.
+  if (isYouTube(video)) return Promise.resolve({ ok: false });
   const key = jobKey(video, filename);
   if (nextInFlight.has(key)) return nextInFlight.get(key);
   const job = searchNext(key, video, filename, log, resumed)
@@ -713,13 +730,14 @@ export function prefetchNext(video, filename, log = console.log) {
   state.job = (async () => {
     const tag = `[${videoLabel(video)}] prefetch:`;
     try {
-      const meta = await seriesMeta(video.imdbId, () => {});
-      const next = nextEpisodeOf(video, meta.seasonEpisodeCounts);
+      // A YouTube drama's next episode comes from its own saved tracks.
+      const youtube = isYouTube(video);
+      const next = youtube ? await nextTrack(video) : nextEpisodeOf(video, (await seriesMeta(video.imdbId, () => {})).seasonEpisodeCounts);
       if (!next) {
-        log(`${tag} no next episode known to Cinemeta, nothing to prefetch`);
+        log(`${tag} no next episode ${youtube ? 'among the saved tracks' : 'known to Cinemeta'}, nothing to prefetch`);
         return false;
       }
-      const name = nextEpisodeFilename(filename, video, next);
+      const name = youtube ? null : nextEpisodeFilename(filename, video, next);
       const key = jobKey(next, name);
       const taken = async () => inFlight.has(key) || (await status(key)).state !== 'none';
       if (await taken()) return false;
@@ -729,7 +747,7 @@ export function prefetchNext(video, filename, log = console.log) {
       log(`${tag} searching ${videoLabel(next)}${name ? ` (${name})` : ''} in the background`);
       const result = await runPipeline(next, name, (l) => log(l.replace(/^\[/gm, '[prefetch ')), {}, { translate: false, askNames: true });
       if (!result?.srt || result.mode === 'would-translate') {
-        log(`${tag} ${videoLabel(next)} has no Chinese subtitle, nothing saved (no translation ahead of time)`);
+        log(`${tag} ${videoLabel(next)} has no ${youtube ? 'fitting English' : 'Chinese'} subtitle, nothing saved (no translation ahead of time)`);
         return false;
       }
       await save(key, result, next, name);

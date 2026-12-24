@@ -2,6 +2,8 @@
 // text never change, and the input is not modified. Measured in
 // lead/reports/layout-2026-12-25.md.
 
+import { config } from './config.js';
+
 export const DEFAULTS = {
   minMs: 1000, // shortest time a cue should show
   maxMs: 6000, // a cue is never lengthened beyond this duration
@@ -86,4 +88,12 @@ export function layout(cues, options = {}) {
   }
 
   return { cues: kept.sort((a, b) => a.i - b.i).map((x) => x.cue), counts };
+}
+
+/** layout() as the finished subtitles get it: as they are with EASY_READING=false. */
+export function readable(cues, log = () => {}) {
+  if (!config.easyReading) return cues;
+  const { cues: out, counts } = layout(cues);
+  log(`== Easier reading: ${counts.lengthened} line(s) kept longer, ${counts.gapsClosed} small gap(s) closed`);
+  return out;
 }

@@ -171,6 +171,8 @@ export const config = {
   // repair mechanical text mistakes (src/clean.js). CLEAN_LINES=false keeps
   // the lines as they are.
   cleanLines: !/^(false|0|off|no)$/i.test(process.env.CLEAN_LINES || ''),
+  // Lines stay on screen long enough to read, and small gaps are closed (src/layout.js).
+  easyReading: !/^(false|0|off|no)$/i.test(process.env.EASY_READING || ''),
   // Extra entries (src/learn.js), all off unless "true": the subtitle in
   // Traditional Chinese, with pinyin above the Chinese, or with Jyutping.
   entryTraditional: /^(true|1|on|yes)$/i.test(process.env.ENTRY_TRADITIONAL || ''),

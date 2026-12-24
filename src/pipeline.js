@@ -19,6 +19,7 @@ import { fillGaps } from './fill.js';
 import { seasonPreference } from './season.js';
 import { addParts } from './parts.js';
 import { cleanCues } from './clean.js';
+import { readable } from './layout.js';
 import { consistentNames } from './characters.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
@@ -525,7 +526,8 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
   let t;
   try {
     onTranslate?.();
-    t = await translateCues(reference, { title: meta.title, log });
+    // A series keeps its names from one episode to the next (src/glossary.js).
+    t = await translateCues(reference, { title: meta.title, log, show: isEpisode(video) ? video.imdbId : null });
   } catch (e) {
     // Over the monthly spending cap: ends like "no Chinese found", saying why.
     if (e.code === 'TRANSLATE_LIMIT') { log(`  not translated: ${e.message}`); throw noSubtitles(trouble, LIMIT_REACHED); }
@@ -541,7 +543,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
   else if (out.length) out[0] = { ...out[0], text: `${note}${out[0].text}` };
   log(`\n== Result: translated from ${reference.id} by ${t.engine} (${out.length} cues)`);
   return {
-    srt: toSrt(out),
+    srt: toSrt(readable(out, log)),
     altSrt: null,
     altShiftMs: null,
     mode: 'translated',
@@ -834,8 +836,8 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   // One Chinese name per character (src/characters.js); `translate: false` searches never ask,
   // except for the next episode prepared ahead (`askNames`).
   const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
-  const shown = await consistentNames(tidy(out), { ...names, ask: askNames });
-  const shownSecond = second && await consistentNames(tidy(second), { ...names, ask: false });
+  const shown = readable(await consistentNames(tidy(out), { ...names, ask: askNames }), log);
+  const shownSecond = second && readable(await consistentNames(tidy(second), { ...names, ask: false }));
   return {
     srt: toSrt(shown),
     altSrt: second ? toSrt(shownSecond) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,

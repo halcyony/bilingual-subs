@@ -183,3 +183,4 @@ Process notes for the next lead
 - 2026-12-25 · builder-10 · v0.18-M9 · DONE 01c6fdf; the lead changed two things: unusable saved names are set aside, not removed, and a lone refused line is asked for twice, not three times
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.2 · PR #40 merged as 8d24ffe, live (deploy run 51671746374 green). Codex: no findings
 - 2026-12-25 · Claude (cloud manager chat) · v0.19.0 · PR #38 brought up to main (suite exit 0); waits for the owner: it changes which subtitle is picked
+- 2026-12-25 · Claude (cloud manager chat) · v0.18.3 · PR #41 merged as 74f79c4, live (deploy run 51678495146 green). Codex: no findings. A stress run of the real server (11,000 requests, 12 restarts) found no crash; three slow recoveries after a site's hiccup were fixed

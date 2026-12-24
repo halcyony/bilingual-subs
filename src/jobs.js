@@ -9,6 +9,7 @@ import { recordJob, watchLine } from './report.js';
 import { releaseMatch } from './release.js';
 import { askRealName, realNameOf } from './names.js';
 import { noteEpisode } from './season.js';
+import { LIMIT_REACHED } from './translate.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -17,6 +18,16 @@ const FAIL_TTL_MS = 6 * 60 * 60 * 1000;
 // A failure caused by something temporary (a provider down, a download quota
 // used up) is retried much sooner than "nothing exists".
 const RETRY_TTL_MS = 10 * 60 * 1000;
+// The first time it is most often a hiccup of one site: opening the title again
+// after a minute searches again. A failure within half an hour of the last one
+// gets the 10 minutes. Not when the monthly translation limit is the reason.
+const RETRY_SOON_MS = 60 * 1000;
+const SOON_AGAIN_AFTER_MS = 30 * 60 * 1000;
+async function retryTtl(key, error) {
+  if (error.message.includes(LIMIT_REACHED)) return RETRY_TTL_MS;
+  const last = await readFile(failPath(key), 'utf8').then((t) => JSON.parse(t)?.at).catch(() => null);
+  return Date.now() - last < SOON_AGAIN_AFTER_MS ? RETRY_TTL_MS : RETRY_SOON_MS;
+}
 // A saved subtitle is rebuilt in the background when it is next played after
 // this long: better subtitles may have been uploaded since. Sooner if a
 // provider failed while it was built.
@@ -281,12 +292,13 @@ async function save(key, result, video, filename) {
 }
 
 // Current state without starting anything: 'ready' | 'failed' | 'running' | 'none'.
-export async function status(key) {
+// `own`: asked by the job for this key itself, which is in inFlight by then.
+export async function status(key, { own = false } = {}) {
   try {
     await stat(srtPath(key));
     return { state: 'ready', file: srtPath(key), altFile: (await exists(altPath(key))) ? altPath(key) : null };
   } catch {}
-  if (inFlight.has(key)) return { state: 'running' };
+  if (!own && inFlight.has(key)) return { state: 'running' };
   try {
     const f = JSON.parse(await readFile(failPath(key), 'utf8'));
     const left = (f.ttlMs ?? FAIL_TTL_MS) - (Date.now() - f.at);
@@ -398,7 +410,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
   // leaves a key that is in there alone).
   let stale = false;
   const job = (async () => {
-    const s = await status(key);
+    const s = await status(key, { own: true });
     if (s.state === 'ready') {
       stale = true;
       if (goOn) prefetchNext(video, filename, log);
@@ -442,7 +454,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       await recordJob(video, filename, { error: e, seen });
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
-      const ttlMs = e.code === 'NO_SUBTITLES' && !e.transient ? FAIL_TTL_MS : RETRY_TTL_MS;
+      const ttlMs = e.code === 'NO_SUBTITLES' && !e.transient ? FAIL_TTL_MS : await retryTtl(key, e);
       // A disk that is full or read-only must not turn this into a crash.
       try {
         await mkdir(config.resultsDir, { recursive: true });

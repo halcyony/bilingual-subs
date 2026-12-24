@@ -66,12 +66,22 @@ const contentSide = (lang) => (lang === 'en' ? 'en' : lang === 'bilingual' ? 'bi
 
 // A provider whose server can't be reached twice in a row is skipped for a
 // while, so one dead site doesn't add its timeout to every request. One slow
-// answer alone doesn't count: that happens to healthy sites too.
+// answer alone doesn't count: that happens to healthy sites too. Searches that
+// ran at the same time (an episode and the next one) count as one. The first
+// pause is short; still down after it, the site is left alone for longer.
 const SEARCH_TIMEOUT_MS = 6000;
+const FIRST_PAUSE_MS = 2 * 60 * 1000;
 const DOWN_FOR_MS = 15 * 60 * 1000;
 const FAILS_BEFORE_DOWN = 2;
-const downUntil = new Map();
-const failStreak = new Map();
+const down = new Map(); // name -> { streak, failedAt, until }; gone once it answers
+function noteDown(name, startedAt) {
+  const d = down.get(name) || { streak: 0, failedAt: 0, until: 0 };
+  if (startedAt < d.failedAt) return;
+  d.streak++;
+  d.failedAt = Date.now();
+  if (d.streak >= FAILS_BEFORE_DOWN) d.until = Date.now() + (d.streak === FAILS_BEFORE_DOWN ? FIRST_PAUSE_MS : DOWN_FOR_MS);
+  down.set(name, d);
+}
 const isNetworkError = (msg) => /timed out|ECONN|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT|socket/i.test(msg);
 
 // `trouble` collects everything that went wrong on the way (failed searches,
@@ -99,26 +109,19 @@ export async function searchAll(query, log, trouble, grace = null) {
   };
   const started = Date.now();
   const searches = entries.map(([name, p]) => {
-    if (Date.now() < (downUntil.get(name) || 0)) return Promise.reject(new Error('skipped: unreachable recently, retrying later'));
+    if (Date.now() < (down.get(name)?.until || 0)) return Promise.reject(new Error('skipped: unreachable recently, retrying later'));
     return Promise.race([p.search(query, log), deadline(p.SEARCH_TIMEOUT_MS || SEARCH_TIMEOUT_MS)]);
   });
   const results = [];
   const take = (s, name, trouble) => {
     if (s.status === 'fulfilled') {
-      failStreak.delete(name);
+      down.delete(name);
       log(`[${name}] ${s.value.length} results`);
       results.push(...s.value);
     } else {
       const msg = s.reason?.message || String(s.reason);
       trouble.push(`${name} search: ${msg}`);
-      if (isNetworkError(msg) && !msg.startsWith('skipped')) {
-        const streak = (failStreak.get(name) || 0) + 1;
-        failStreak.set(name, streak);
-        if (streak >= FAILS_BEFORE_DOWN) {
-          downUntil.set(name, Date.now() + DOWN_FOR_MS);
-          failStreak.delete(name);
-        }
-      }
+      if (isNetworkError(msg) && !msg.startsWith('skipped')) noteDown(name, started);
       log(`[${name}] search failed: ${msg}`);
     }
   };
@@ -130,7 +133,7 @@ export async function searchAll(query, log, trouble, grace = null) {
     // Its answer is logged when it comes; it is not part of this search.
     grace.late.push(searches[i].then(
       (value) => {
-        failStreak.delete(name);
+        down.delete(name);
         log(`[${name}] ${value.length} results, too late for this result`);
       },
       (reason) => take({ status: 'rejected', reason }, name, []),

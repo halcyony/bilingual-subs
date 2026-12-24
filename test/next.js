@@ -120,6 +120,30 @@ await test('the weekly report lists it as a problem, once, even after a later cl
   assert.equal(rep.titles, 1);
 });
 
+await test('a title left empty by a failing site: searched again after a minute, then 10 minutes', async () => {
+  const failFile = file(60, 'fail.json');
+  const failed = () => JSON.parse(read(failFile));
+  const aged = (ms) => writeFileSync(failFile, JSON.stringify({ ...failed(), at: Date.now() - ms }));
+  m.titles.set(60, ['A']);
+  m.failing = true;
+  await jobs.ensure(video(60), null, quiet);
+  assert.equal(failed().ttlMs, 60 * 1000, 'the first time');
+  const searched = searchesOf(60);
+  await jobs.ensure(video(60), null, quiet);
+  assert.equal(searchesOf(60), searched, 'not within the minute');
+  aged(61 * 1000);
+  await jobs.ensure(video(60), null, quiet);
+  assert.ok(searchesOf(60) > searched, 'searched again');
+  assert.equal(failed().ttlMs, 10 * 60 * 1000, 'the second time');
+  aged(11 * 60 * 1000);
+  await jobs.ensure(video(60), null, quiet);
+  assert.equal(failed().ttlMs, 10 * 60 * 1000, 'the third time');
+  aged(11 * 60 * 1000);
+  m.failing = false;
+  assert.equal((await jobs.ensure(video(60), null, quiet)).ok, true, 'and found once the site works');
+  assert.throws(() => read(failFile), /ENOENT/, 'the failure is forgotten');
+});
+
 await test('with nothing else: the "none" text, remembered 6 hours; 10 minutes when a source failed', async () => {
   m.titles.set(4, ['A', 'A2']);
   await jobs.ensure(video(4), null, quiet);

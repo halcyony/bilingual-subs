@@ -170,7 +170,8 @@ await test('a slow search no longer holds the answer; the follow-up takes its be
   assert.match(result(1), /甲/);
   assert.match(l.text(), /left behind after \d+\.\d s: zhsubtitle/);
   assert.equal(meta(1).degraded, true, 'rebuilt soon if the follow-up is lost');
-  assert.equal(meta(1).clean, true);
+  // Corrected in v0.18.1: `clean` here made a failing site keep the second best for good.
+  assert.equal(meta(1).clean, false);
   // One follow-up: a play meanwhile does not start another rebuild.
   assert.equal(jobs.refreshIfStale(video(1), null, l.log), null);
   // Without a viewer waiting (compare-titles, "try next", prefetch) it waits.
@@ -254,9 +255,62 @@ await test('a late file that fails leaves the result as it is', async () => {
   await within(jobs.ensure(video(8), null, l.log));
   const served = result(8);
   slow.open();
-  await until(() => /keeping the saved subtitle: something failed/.test(l.text()));
+  // Corrected in v0.18.1: it may be saved again, as the same subtitle.
+  await until(() => /keeping the saved subtitle: something failed|saved subtitle rebuilt/.test(l.text()));
   assert.equal(result(8), served);
   assert.equal(meta(8).mode, 'merged');
+});
+
+await test('the better late file is taken although another late one fails', async () => {
+  const slow = gate();
+  titles.set(21, { os: [{ body: 'zh' }, { body: 'en' }], zhsub: [{ body: 'bilingual', hold: slow.wait }, { body: 'zh', hold: slow.wait, fail: true }] });
+  const l = logs();
+  await within(jobs.ensure(video(21), null, l.log));
+  assert.match(result(21), /甲/);
+  slow.open();
+  await until(() => /saved subtitle (rebuilt|:)|keeping the saved/.test(l.text()));
+  assert.match(result(21), /乙/, l.text());
+});
+
+await test('the follow-up leaves alone what "try next" found, and does not bring back the rejected file', async () => {
+  const slow = gate();
+  titles.set(22, { os: [{ body: 'zh' }, { body: 'en' }], zhsub: [{ body: 'bilingual', hold: slow.wait }] });
+  const l = logs();
+  await within(jobs.ensure(video(22), null, l.log));
+  const first = result(22);
+  const next = jobs.ensureNext(video(22), null, l.log); // the viewer rejects 甲
+  await sleep(50);
+  slow.open();
+  const found = await within(next);
+  assert.equal(found.ok, true, l.text());
+  await jobs.rebuildsSettled();
+  await sleep(200);
+  assert.match(readFileSync(found.file, 'utf8'), /乙/);
+  assert.equal(result(22), first, 'the main result stays as it was');
+});
+
+await test('players are told not to keep a result that is still improving', async () => {
+  const { app } = await import('../bin/server.js');
+  const { buildAddon, requestContext } = await import('../src/addon.js');
+  const slow = gate();
+  titles.set(23, { os: [{ body: 'zh' }, { body: 'en' }], zhsub: [{ body: 'bilingual', hold: slow.wait }] });
+  const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const token = config.addonToken ? `/${config.addonToken}` : '';
+  const cache = async () => (await realFetch(`http://127.0.0.1:${srv.address().port}${token}/sub/tt0000023/_/Chinese-English.zh.srt`)).headers.get('cache-control');
+  const list = () => requestContext.run({ baseUrl: 'https://s.test' }, () => buildAddon(() => {}).get('subtitles', 'movie', 'tt0000023', {}));
+  try {
+    await within(jobs.ensure(video(23), null, () => {}));
+    assert.equal(await cache(), 'no-store');
+    assert.equal((await list()).noStore, true);
+    slow.open();
+    await until(() => /乙/.test(result(23)));
+    await jobs.rebuildsSettled();
+    await sleep(100);
+    assert.equal(await cache(), 'max-age=3600');
+    assert.equal((await list()).cacheMaxAge, 6 * 3600);
+  } finally {
+    srv.close();
+  }
 });
 
 await test('when what is there turns out unusable, the late file is waited for before giving up', async () => {

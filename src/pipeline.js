@@ -683,7 +683,7 @@ function describeTiming(a) {
 // site or downloads once enough is there. The result then has `late`, a promise
 // that resolves when what was left behind is done or has failed.
 export async function run(options) {
-  let { imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags, askNames = translate, mayLeave = false } = options;
+  let { imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags, askNames = translate, mayLeave = false, easyReading = config.easyReading } = options;
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const asked = video; // the numbers asked for (the title check may change them)
@@ -961,8 +961,8 @@ export async function run(options) {
   // One Chinese name per character (src/characters.js); `translate: false` searches never ask,
   // except for the next episode prepared ahead (`askNames`).
   const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
-  const shown = readable(await consistentNames(tidy(out), { ...names, ask: askNames }), log);
-  const shownSecond = second && readable(await consistentNames(tidy(second), { ...names, ask: false }));
+  const shown = readable(await consistentNames(tidy(out), { ...names, ask: askNames }), log, easyReading);
+  const shownSecond = second && readable(await consistentNames(tidy(second), { ...names, ask: false }), undefined, easyReading);
   return {
     srt: toSrt(shown),
     altSrt: second ? toSrt(shownSecond) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,

@@ -388,9 +388,14 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     await slot();
     const seen = {};
     try {
-      const result = await runPipeline(video, filename, log, file, {}, seen, noTranslate || quiet);
+      // "Try next" (quiet) keeps waiting for everything.
+      const result = await runPipeline(video, filename, log, file, { mayLeave: !quiet }, seen, noTranslate || quiet);
       const saved = await save(key, result, video, filename);
+      // Built without the slowest: marked for an early rebuild in case the
+      // follow-up is lost (a restart).
+      if (result.late) await writeMeta(key, { degraded: true });
       await recordJob(video, filename, { result, seen });
+      if (result.late) refreshIfStale(video, filename, log, file, result.late);
       if (goOn) prefetchNext(video, filename, log);
       return saved;
     } catch (e) {
@@ -542,10 +547,14 @@ function whyKeep(result, saved) {
 // (see whyKeep). A rebuild never machine-translates, except for a YouTube drama
 // that has no English yet. Returns a promise for
 // "was it rebuilt", or null when a rebuild is already under way.
-export function refreshIfStale(video, filename, log = console.log, file = {}) {
+// `after`: the follow-up of a search that left something behind (pipeline.js):
+// rebuilt whatever its age, as soon as this promise resolves.
+export function refreshIfStale(video, filename, log = console.log, file = {}, after = null) {
   const key = jobKey(video, filename);
-  if (refreshing.has(key) || inFlight.has(key)) return null;
+  // The follow-up is asked for by the job still in flight.
+  if (refreshing.has(key) || (!after && inFlight.has(key))) return null;
   const job = (async () => {
+    await after;
     let builtAt;
     let degraded = false;
     let mode;
@@ -566,7 +575,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     // A scrambled file name whose real one became known since: matched again now.
     const real = (await askRealName(video, filename, (l) => log(`${labelOf(video, filename)} ${l}`))) || (await realNameOf(video, filename, file.videoSize));
     const learned = Boolean(real) && real !== matchedAs;
-    if (!learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
+    if (!after && !learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     // Older meta files have no `clean`: not degraded means it was.
     clean ??= !degraded;
     // The saved one uses a file reported as wrong: anything else beats it.

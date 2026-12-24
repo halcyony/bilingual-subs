@@ -698,6 +698,28 @@ out = await logsOf();
 assert.match(out, /\[assrt\] search failed: api\.assrt\.net: ECONNREFUSED/, 'one failure must not disable it');
 out = await logsOf();
 assert.match(out, /\[assrt\] search failed: skipped: unreachable recently/);
+// The first pause is 2 minutes; still down after it, 15.
+{
+  const now = Date.now;
+  let ahead = 0;
+  Date.now = () => now() + ahead * 60 * 1000;
+  try {
+    ahead = 2.1;
+    assert.match(await logsOf(), /\[assrt\] search failed: api\.assrt\.net: ECONNREFUSED/, 'asked again after 2 minutes');
+    ahead = 14;
+    assert.match(await logsOf(), /\[assrt\] search failed: skipped: unreachable recently/, 'then left alone for longer');
+    ahead = 18;
+    assrtMode = 'ok';
+    assert.match(await logsOf(), /\[assrt\] \d+ results/, 'and asked again after that');
+    // Two searches at the same time that both fail count once.
+    assrtMode = 'down';
+    await Promise.all([logsOf(), logsOf()]);
+    assert.match(await logsOf(), /\[assrt\] search failed: api\.assrt\.net: ECONNREFUSED/, 'two at once are one failure');
+    assert.match(await logsOf(), /\[assrt\] search failed: skipped: unreachable recently/);
+  } finally {
+    Date.now = now;
+  }
+}
 
 console.log('\n### Scenario 13: SubDL\'s daily limit stops further download attempts');
 subdlMode = 'quota';

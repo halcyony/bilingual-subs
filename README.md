@@ -147,8 +147,9 @@ How it behaves:
   normal path. It does use download quota like a normal search. Log lines
   say "prefetch". `PREFETCH_NEXT_EPISODE=false` turns it off.
 * "No Chinese subtitles" is remembered for 6 hours when every search and
-  download worked, and for 10 minutes when something failed on the way (a
-  provider down, a download limit reached).
+  download worked. When something failed on the way (a provider down, a
+  download limit reached) it is remembered for 1 minute the first time, and
+  for 10 minutes when it fails again within half an hour.
 * A Chinese file is dropped when its timing can't be matched to the English
   subtitle, and a bilingual file when its English lines aren't this title's.
   Searches by name bring in files for other titles; these two checks catch them.
@@ -165,7 +166,8 @@ How it behaves:
   file 1 hour; the "being prepared" placeholder and a temporary subtitle not at all. Nuvio's Android
   app keeps answers on disk for as long as this allows.
 * A site that can't be reached is given 6 s. After two failures in a row it
-  is skipped for 15 minutes.
+  is skipped for 2 minutes, and for 15 when it still fails after that.
+  Searches that ran at the same time count as one failure.
 * Once a day the log has one line per app, e.g.
   `stats 24h nuvio-android: 41 ready, 6 pending, 2 empty`: how the subtitle
   lists asked for in the last 24 hours were answered. `ready`: the finished

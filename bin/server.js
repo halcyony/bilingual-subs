@@ -10,7 +10,8 @@ import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
 import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchesSettled } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
-import { parseVideoId, videoLabel } from '../src/episode.js';
+import { isYouTube, parseVideoId, videoLabel } from '../src/episode.js';
+import { chineseCues } from '../src/youtube.js';
 import { toAss } from '../src/ass.js';
 import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
@@ -88,19 +89,61 @@ const NOTE = '临时字幕，时间可能不准，请稍后重新选择\nTempora
 const NOTE_EVERY_MS = 5 * 60 * 1000;
 const NOTE_MS = 6000;
 
+// A YouTube drama has its Chinese from the start: shown alone meanwhile.
+const NO_ENGLISH_YET = '英文字幕准备中，请稍后重新选择\nThe English is still being made. Select the subtitles again in a minute.';
+
 // That subtitle, or null for the placeholder (none saved, or anything wrong).
 async function temporary(video, filename) {
   try {
-    const other = await otherResult(video, filename);
-    const cues = other ? parse(other.srt) : [];
+    const youtube = isYouTube(video);
+    const other = youtube ? null : await otherResult(video, filename);
+    const cues = youtube ? await chineseCues(video, log) : other ? parse(other.srt) : [];
     if (!cues.length) return null;
     const notes = [];
-    for (let t = 0; t <= cues.at(-1).start; t += NOTE_EVERY_MS) notes.push({ start: t, end: t + NOTE_MS, text: NOTE });
+    for (let t = 0; t <= cues.at(-1).start; t += NOTE_EVERY_MS) notes.push({ start: t, end: t + NOTE_MS, text: youtube ? NO_ENGLISH_YET : NOTE });
     return toSrt([...notes, ...cues].sort((a, b) => a.start - b.start));
   } catch (e) {
     log(`  temporary subtitle failed: ${e.message}`);
     return null;
   }
+}
+
+// Links from Nuvio's TV app's list (".wait") are answered when the subtitle is
+// done, so selecting it once is enough. The app downloads beside the playing
+// video, gives up after 15 s without a byte or 25 s in all, and tries 3 times;
+// an answer with nothing but blank lines counts as a failed try. So a try gets a
+// blank line every 5 s (SRT readers skip them) and ends blank when the subtitle is
+// not done, and the third one gets what other players get at once.
+const HOLD_TRIES = 3;
+const HOLD_BEAT_MS = 5000;
+// Viewer's address and link -> { n: blank answers so far, at: when the last one
+// ended }. In memory for seconds, never logged. The link itself stays the same per
+// title, since Nuvio remembers it.
+const holds = new Map();
+
+// The job's result; null when it is still running and the usual stand-in should
+// be sent; 'ended' when this request needs nothing more.
+async function holdFor(job, req, res) {
+  const soon = await Promise.race([job, timeout(config.subWaitMs)]);
+  if (soon || !String(req.params.name || '').includes('.wait')) return soon;
+  for (const [link, h] of holds) if (Date.now() - h.at > 10000) holds.delete(link);
+  const key = `${req.get('x-forwarded-for') || req.ip} ${req.path}`;
+  const n = (holds.get(key)?.n || 0) + 1;
+  const gone = new Promise((r) => { res.on('close', () => r('ended')); });
+  res.set('Access-Control-Allow-Origin', '*');
+  res.type('application/x-subrip; charset=utf-8');
+  res.set('Cache-Control', 'no-store');
+  res.write('\n');
+  const beat = setInterval(() => res.write('\n'), HOLD_BEAT_MS);
+  const done = await Promise.race([job, gone, timeout(config.subHoldMs - config.subWaitMs)]);
+  clearInterval(beat);
+  if (done || n >= HOLD_TRIES) {
+    holds.delete(key);
+    return done;
+  }
+  holds.set(key, { n, at: Date.now() });
+  res.end();
+  return 'ended';
 }
 
 // The finished SRT, or a temporary one or a placeholder if the search hasn't finished within a
@@ -115,23 +158,28 @@ const serveSub = (ass) => async (req, res) => {
   const { file } = req.params;
   const imdbId = videoLabel(video);
   const filename = file === '_' ? null : Buffer.from(file, 'base64url').toString('utf8');
+  // A held request has its headers already, and part of its body.
+  const set = (name, value) => { if (!res.headersSent) res.set(name, value); };
+  const reply = (body) => (res.headersSent ? res.end(body) : res.send(body));
   // ".../Chinese-English.next.zh.srt" is the second best subtitle. It has no
   // temporary stand-in: the viewer has just rejected the usual one.
   if (String(req.params.name || '').includes('.next')) {
-    const next = await Promise.race([ensureNext(video, filename, log), timeout(config.subWaitMs)]);
-    res.set('Access-Control-Allow-Origin', '*');
-    res.type('application/x-subrip; charset=utf-8');
-    res.set('Cache-Control', next?.ok ? 'max-age=3600' : 'no-store');
-    if (next?.ok) return res.send(await readFile(next.file));
-    return res.send(!next || next.again ? PREPARING : NO_OTHER);
+    const next = await holdFor(ensureNext(video, filename, log), req, res);
+    if (next === 'ended') return undefined;
+    set('Access-Control-Allow-Origin', '*');
+    set('Content-Type', 'application/x-subrip; charset=utf-8');
+    set('Cache-Control', next?.ok ? 'max-age=3600' : 'no-store');
+    if (next?.ok) return reply(await readFile(next.file));
+    return reply(!next || next.again ? PREPARING : NO_OTHER);
   }
-  const result = await Promise.race([ensure(video, filename, log), timeout(config.subWaitMs)]);
-  res.set('Access-Control-Allow-Origin', '*');
-  res.type(ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
+  const result = await holdFor(ensure(video, filename, log), req, res);
+  if (result === 'ended') return undefined;
+  set('Access-Control-Allow-Origin', '*');
+  set('Content-Type', ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
   // ".../Chinese-English.pinyin.zh.ass" and the like are the extra entries.
   const extra = ass && String(req.params.name || '').match(/\.(traditional|pinyin|jyutping)(\.|$)/)?.[1];
   const send = async (srt) => {
-    if (!extra) return res.send(ass ? toAss(String(srt)) : srt);
+    if (!extra) return reply(ass ? toAss(String(srt)) : srt);
     try {
       const { learnAss } = await import('../src/learn.js');
       return res.send(await learnAss(String(srt), extra, log));
@@ -147,14 +195,14 @@ const serveSub = (ass) => async (req, res) => {
   // A finished file may be kept for an hour; it can still be rebuilt later.
   if (result?.ok) {
     const srt = await readFile(wantsAlt && result.altFile ? result.altFile : result.file);
-    res.set('Cache-Control', 'max-age=3600');
+    set('Cache-Control', 'max-age=3600');
     return send(srt);
   }
-  res.set('Cache-Control', 'no-store');
+  set('Cache-Control', 'no-store');
   // Not for "not found": only while the search is still running.
   const other = result ? null : await temporary(video, filename);
   if (other) {
-    log(`  temporary subtitle for ${imdbId} from another copy: search still running`);
+    log(`  temporary subtitle for ${imdbId}${isYouTube(video) ? ', Chinese only' : ' from another copy'}: search still running`);
     return send(other);
   }
   if (!result) log(`  placeholder for ${imdbId}: search still running`);

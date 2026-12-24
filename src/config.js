@@ -84,6 +84,8 @@ export const config = {
     deeplKey: process.env.DEEPL_API_KEY || '',
     anthropicKey: process.env.ANTHROPIC_API_KEY || '',
     claudeModel: process.env.TRANSLATE_MODEL || 'claude-haiku-5-5',
+    // Lines per request to Claude. Smaller chunks finish sooner (more run at once).
+    chunkLines: Math.min(120, Math.max(20, int(process.env.TRANSLATE_CHUNK_LINES, 120))),
     // Spending cap in US$ per calendar month (server time), kept in
     // logs/spend.json. Default 2; 0 = never translate; empty = no limit.
     // Anything that is not a number counts as 0, so a typo can't lift the cap.
@@ -147,6 +149,10 @@ export const config = {
   // returning the "being prepared" placeholder. Players can freeze while
   // waiting, so keep this short.
   subWaitMs: int(process.env.SUB_WAIT_MS, 3000),
+  // The links in Nuvio's TV app's list wait longer: it loads a subtitle beside
+  // the playing video, gives a download 25 s and tries 3 times (read in its
+  // source, 1.1.1). This is one try; see holdFor in bin/server.js.
+  subHoldMs: int(process.env.SUB_HOLD_MS, 22000),
   // When an episode's subtitle is done (or played from a saved one), search
   // the next episode in the background so it is ready when it starts. Never
   // machine-translates. PREFETCH_NEXT_EPISODE=false turns it off.

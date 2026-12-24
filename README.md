@@ -31,6 +31,7 @@ cp .env.example .env    # then fill in keys
 | `ZHSUB_DOWNLOAD_TIMEOUT_MS` | how long one of its files may take (default 90000; an uncached Zimuku file took 45 s) |
 | `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
+| `SUB_HOLD_MS` | how long one try of a link in Nuvio's TV app waits for the subtitle (default 22000; the app gives up at 25 s and tries 3 times) |
 | `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
 | `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree). Where the chosen file misses a whole stretch (CD1/CD2, a half file, a skipped scene), another human file fills it when its timing fits the English and there is further evidence that it is the same film |
 | `CLEAN_LINES` | `false` keeps adverts, translator credits and text mistakes as they are in the files (default: removed or repaired) |
@@ -56,6 +57,7 @@ cp .env.example .env    # then fill in keys
 | `ANTHROPIC_API_KEY` | optional: translate with Claude when DeepL's allowance is used up or it fails (or alone, without DeepL) |
 | `TRANSLATE_MODEL` | Claude model for translation (default `claude-haiku-5-5`) |
 | `TRANSLATE_MONTHLY_LIMIT_USD` | spending cap on translation per calendar month, in US$ (default `2`; `0` = never translate; empty = no limit). The month's spend is kept in `logs/spend.json` |
+| `TRANSLATE_CHUNK_LINES` | lines per request to Claude, 20 to 120 (default 120). Smaller ones finish sooner, as more run at once |
 
 Any provider without a key is skipped and logged as skipped.
 
@@ -107,6 +109,11 @@ How it behaves:
   exists for another file name (the closest release name, then the newest),
   that one is served instead of the placeholder, with a note every 5 minutes
   that it is temporary and its timing may be off.
+* Nuvio's TV app (user agent `Nuvio/` or `NuvioTV/`) loads a subtitle beside the
+  playing video, so its links wait until the subtitle is done, translation
+  included, for about 70 s in all: select it once and it appears by itself.
+  Only after that does it get the temporary subtitle or the placeholder. A
+  YouTube drama then shows its Chinese alone, on every player.
 * `Chinese-English (wrong subtitle? try next)` is the second best subtitle:
   when it is first selected, the search runs again without the Chinese file
   the main one used (never with machine translation) and the result is saved
@@ -116,7 +123,8 @@ How it behaves:
   them, and those still unfinished (noted in `logs/searching.json`) are
   started again on the next start, once, if less than 30 minutes old.
 * The first entry, `Chinese-English (large Chinese)`, is the same subtitle as an
-  ASS file with a larger Chinese line, for players that honour ASS sizes.
+  ASS file with a larger Chinese line, for players that honour ASS sizes. It is
+  not listed on Nuvio's TV app, which turns its own subtitle options off for ASS.
 * Results are saved in `results/` per movie and release filename, so the
   second time is instant. A saved subtitle played again after 7 days is
   rebuilt in the background (after 6 hours if a provider failed while it was

@@ -196,7 +196,7 @@ async function deepl(lines, dir) {
 
 // ---- Claude ---------------------------------------------------------------
 
-const CHUNK = 120; // lines per request
+const CHUNK = config.translate.chunkLines; // lines per request
 const CONTEXT = 6; // earlier lines shown for context, not translated again
 const linesSchema = (start, dst) => ({
   type: 'object',
@@ -351,7 +351,8 @@ async function claudeChunk(lines, from, title, notes, log, dir) {
 // Haiku 5.5 thinks on its own even at effort low, and a 120-line chunk it
 // thinks about needs 7,700 to 10,500 output tokens (v0.9-M14), so 8,000 was
 // too few. Without thinking a chunk needs 4,300 to 5,500.
-const MAX_TOKENS = 16000;
+// Kept in proportion for smaller chunks.
+const MAX_TOKENS = Math.max(4000, Math.round((16000 * CHUNK) / 120));
 
 async function askClaude(lines, from, count, title, notes, dir) {
   const before = lines.slice(Math.max(0, from - CONTEXT), from).map((l) => `(context) ${l}`);
@@ -481,7 +482,8 @@ const ZH_EN = {
 // output-token rate limit (80K a minute on a new account): 5 x 16,000 stays
 // under it. At 8 x 16,000, 8 requests came back refused and needed the SDK's
 // retries (18 Again S01E03, v0.9-M14).
-const PARALLEL = 5;
+// Smaller chunks reserve less each, so more of them run at once.
+const PARALLEL = Math.max(1, Math.floor(80000 / MAX_TOKENS));
 
 async function claude(lines, title, log, dir) {
   let notes = null;

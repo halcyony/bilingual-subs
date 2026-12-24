@@ -287,6 +287,58 @@ await test('the file link serves it, the status page names what was translated, 
   }
 });
 
+await test("Nuvio's TV app: normal entries only, whose links wait for the translation over 3 tries", async () => {
+  const { isNuvioTv } = await import('../src/stats.js');
+  for (const [ua, want] of [['Nuvio/1.1.1', true], ['NuvioTV/1.2.0', true], ['NuvioMobile/1.1.0', false], ['Nuvio/1 CFNetwork/1568 Darwin/24', false], ['okhttp/4.12.0', false], ['', false]]) assert.equal(isNuvioTv(ua), want, ua);
+  importTracks({ 'huayu-tv': show({ '1:1': episode(fitting), '1:2': episode(fitting), '1:3': episode(fitting) }, null) });
+  let finish;
+  youtube.setTranslator((cues) => new Promise((r) => { finish = () => r({ engine: 'fake', lines: cues.map((_, i) => `line ${i}`) }); }));
+  const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const link = (ep, name) => `http://127.0.0.1:${srv.address().port}/tok/sub/huayu-tv_1_${ep}/_/${name}`;
+  const get = async (url, from = '192.0.2.1') => { const r = await fetch(url, { headers: { 'x-forwarded-for': from } }); return [r.status, r.headers.get('cache-control'), await r.text()]; };
+  const old = [config.subWaitMs, config.subHoldMs, config.answerWaitMobileMs];
+  [config.subWaitMs, config.subHoldMs, config.answerWaitMobileMs] = [50, 250, 50];
+  try {
+    const list = await requestContext.run({ baseUrl: 'https://s.test', userAgent: 'Nuvio/1.1.1' }, () => addon.get('subtitles', 'series', 'huayu-tv:1:1', {}));
+    assert.deepEqual(list.subtitles.map((s) => s.url), ['https://s.test/sub/huayu-tv_1_1/_/Chinese-English.wait.zh.srt']);
+    const wait = link(1, 'Chinese-English.wait.zh.srt');
+    // Any other player: at once, the Chinese alone with a note.
+    const [, usualCache, usual] = await get(link(1, 'Chinese-English.zh.srt'));
+    assert.equal(usualCache, 'no-store');
+    assert.match(usual, /The English is still being made/);
+    assert.ok(parse(usual).some((c) => c.text === zh[0]));
+    // Two blank tries, which the app takes for failed ones, then the same as above.
+    for (let round = 0; round < 2; round++) {
+      for (let n = 0; n < 2; n++) assert.match((await get(wait))[2], /^\n+$/, `round ${round}, try ${n + 1}`);
+      const [status, cache, text] = await get(wait);
+      assert.deepEqual([status, cache, text.trimStart()], [200, 'no-store', usual]);
+    }
+    // Another viewer has three tries of their own.
+    for (let n = 0; n < 2; n++) await get(wait);
+    assert.match((await get(wait, '192.0.2.2'))[2], /^\n+$/);
+    assert.match((await get(wait))[2], /The English is still being made/);
+    // Done during a try: that try gets the finished subtitle, behind the blank lines.
+    setTimeout(() => finish(), 100);
+    const [, , text] = await get(wait);
+    assert.match(text, /^\n+1\n/);
+    assert.equal(text.trimStart(), (await made('huayu-tv:1:1')).srt);
+    assert.equal(parse(text)[1].text, `${zh[0]}\nline 0`);
+    // Done before it was asked for: at once, and it may be kept.
+    const [, cache, ready] = await get(wait);
+    assert.deepEqual([cache, ready], ['max-age=3600', text.trimStart()]);
+    // A try the app gave up itself does not count as one of the three.
+    const other = link(2, 'Chinese-English.wait.zh.srt');
+    await assert.rejects(fetch(other, { signal: AbortSignal.timeout(120), headers: { 'x-forwarded-for': '192.0.2.1' } }).then((r) => r.text()));
+    for (let n = 0; n < 2; n++) assert.match((await get(other))[2], /^\n+$/);
+    assert.match((await get(other))[2], /The English is still being made/);
+    finish();
+  } finally {
+    [config.subWaitMs, config.subHoldMs, config.answerWaitMobileMs] = old;
+    youtube.setTranslator(fakeTranslator);
+    srv.close();
+  }
+});
+
 await test('English is paired onto the Chinese times; a sign with no Chinese gets its own cue', () => {
   const { cues, share } = youtube.pairEnglish(
     [{ start: 0, end: 2000, text: 'a' }, { start: 2000, end: 4000, text: 'b' }, { start: 9000, end: 10000, text: 'c' }],

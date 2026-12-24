@@ -246,7 +246,7 @@ async function findEnglish({ show, video, zh, soundTags, trouble, log }) {
   const { picked, deferred } = selectForDownload(english);
   const byDownloads = (list) => [...list].sort((a, b) => b.downloads - a.downloads);
   const queue = [...byDownloads(picked), ...byDownloads(deferred)];
-  const ctx = { release: null, video: { imdbId, season, episode }, log, trouble, absolute: runningTotal((await meta).seasonEpisodeCounts, season, episode) };
+  const ctx = { release: null, video: { imdbId, season, episode }, log, trouble, absolute: runningTotal((await meta).seasonEpisodeCounts, season, episode), seasonCount: (await meta).seasonEpisodeCounts?.[season] };
   let downloads = 0;
   let tried = 0;
   for (const r of queue) {

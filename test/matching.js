@@ -2,7 +2,7 @@
 // No network or keys; every line of dialogue is made up. Run: node test/matching.js
 import assert from 'node:assert/strict';
 
-Object.assign(process.env, { OPENSUBTITLES_API_KEY: 'test', OPENSUBTITLES_USERNAME: '', OPENSUBTITLES_PASSWORD: '' });
+Object.assign(process.env, { OPENSUBTITLES_API_KEY: 'test', OPENSUBTITLES_USERNAME: '', OPENSUBTITLES_PASSWORD: '', CACHE_DIR: '' });
 
 const asked = []; // "season:episode" of every OpenSubtitles search
 globalThis.fetch = async (url) => {
@@ -149,6 +149,24 @@ await test('Chinese with Japanese under it: the Japanese is left out', () => {
   const overEnglish = cues(ja.map((j, i) => `${j}\n${en[i]}`));
   assert.equal(classify(overEnglish).lang, 'other');
   assert.ok(overEnglish[0].text.includes(ja[0]));
+});
+
+// ---- 1, through the download step ------------------------------------------
+await test('a season pack gives the episode asked for, not the one at the running total', async () => {
+  const { downloadAndAnalyse } = await import('../src/pipeline.js');
+  const srt = (n) => Array.from({ length: 40 }, (_, i) => `${i + 1}\n00:${String(i).padStart(2, '0')}:01,000 --> 00:${String(i).padStart(2, '0')}:03,000\nThis is what they said in the number ${n} one, line ${i}.\n`).join('\n');
+  const pack = (count) => ({
+    id: `mock:pack-${count}`, provider: 'mock', labelLang: 'en', side: 'en', flags: {}, releases: [], downloads: 0,
+    download: async () => Array.from({ length: count }, (_, i) => ({ name: `EP${String(i + 1).padStart(2, '0')}.srt`, data: Buffer.from(srt(i + 1)) })),
+  });
+  const pick = async (count, ctx) => (await downloadAndAnalyse(pack(count), { release: null, trouble: [], log: () => {}, ...ctx })).map((c) => c.fileName);
+  const s02e01 = { video: { imdbId: 'tt0903747', season: 2, episode: 1 }, absolute: 8 };
+  // Season 1 has 7 episodes and season 2 has 13: a pack of 13 is numbered within its season.
+  assert.deepEqual(await pick(13, { ...s02e01, seasonCount: 13 }), ['EP01.srt']);
+  // A pack of the whole show, numbered on, goes past the season's own count.
+  assert.deepEqual(await pick(20, { ...s02e01, seasonCount: 13 }), ['EP08.srt']);
+  // Season length not known: as before.
+  assert.deepEqual(await pick(13, s02e01), ['EP08.srt']);
 });
 
 // ---- 6. "not machine-translated" -------------------------------------------

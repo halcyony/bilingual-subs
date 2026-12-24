@@ -430,7 +430,9 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       const saved = await save(key, result, video, filename);
       // Built without the slowest: marked for an early rebuild in case the
       // follow-up is lost (a restart).
-      if (result.late) await writeMeta(key, { degraded: true });
+      // Not `clean` either: the follow-up may replace it even if another site
+      // fails meanwhile.
+      if (result.late) await writeMeta(key, { degraded: true, clean: false });
       await recordJob(video, filename, { result, seen });
       if (result.late) refreshIfStale(video, filename, log, file, result.late);
       if (goOn) prefetchNext(video, filename, log);
@@ -534,8 +536,10 @@ async function searchNext(key, video, filename, log, resumed) {
       const old = await readFile(srtPath(key), 'utf8');
       const replay = (extra) => runPipeline(video, filename, log, {}, { ...quiet, cacheOnly: true, ...extra });
       let again = await replay({});
-      // Results that old were also made without sound tags.
-      if (again?.srt !== old && config.soundTags) again = await replay({ soundTags: false });
+      // Results that old were made before lines were kept on screen longer, and
+      // some without sound tags.
+      if (again?.srt !== old && config.easyReading) again = await replay({ easyReading: false });
+      if (again?.srt !== old && config.soundTags) again = await replay({ soundTags: false, easyReading: false });
       if (!again?.srt || again.srt !== old) {
         log(`${labelOf(video, filename)} no other subtitle: which file the saved one used is not known`);
         return await noNext(key, Boolean(again?.trouble?.length));
@@ -587,14 +591,24 @@ function whyKeep(result, saved) {
 // (see whyKeep). A rebuild never machine-translates, except for a YouTube drama
 // that has no English yet. Returns a promise for
 // "was it rebuilt", or null when a rebuild is already under way.
+// Keys whose follow-up is still to come: what they serve now may change within a
+// minute, so players are told not to keep it.
+const followUps = new Set();
+export const stillImproving = (video, filename) => followUps.has(jobKey(video, filename));
+
 // `after`: the follow-up of a search that left something behind (pipeline.js):
 // rebuilt whatever its age, as soon as this promise resolves.
 export function refreshIfStale(video, filename, log = console.log, file = {}, after = null) {
   const key = jobKey(video, filename);
   // The follow-up is asked for by the job still in flight.
   if (refreshing.has(key) || (!after && inFlight.has(key))) return null;
+  // The viewer rejected the result and asked for another one: a follow-up would
+  // take that one away, and could bring the rejected file back.
+  const rejected = async () => Boolean(after) && (nextInFlight.has(key) || exists(nextPath(key)));
+  if (after) followUps.add(key);
   const job = (async () => {
     await after;
+    if (await rejected()) return false;
     let builtAt;
     let degraded = false;
     let mode;
@@ -637,6 +651,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
         await touch(key);
         return false;
       }
+      if (await rejected()) return false;
       await save(key, result, video, filename);
       await recordJob(video, filename, { result, seen });
       log(`${labelOf(video, filename)} saved subtitle rebuilt`);
@@ -652,7 +667,10 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
     } finally {
       endRebuild(key);
     }
-  })().finally(() => refreshing.delete(key));
+  })().finally(() => {
+    refreshing.delete(key);
+    if (after) followUps.delete(key);
+  });
   refreshing.set(key, job);
   return job;
 }

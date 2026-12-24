@@ -105,5 +105,5 @@ export function decode(buf) {
       }
     }
   }
-  return { text: text.replace(/^﻿/, '').replace(/\r\n?/g, '\n'), encoding };
+  return { text: text.replace(/^﻿/, '').replace(/\r+\n/g, '\n').replace(/\r/g, '\n'), encoding };
 }

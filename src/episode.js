@@ -1,7 +1,18 @@
 // TV episodes: Stremio ids look like "tt0412142:1:6" (IMDb id, season, episode).
 
+// The Cinema add-on's YouTube dramas: "huayu-t1358:1:4" (show, season, episode;
+// the show part may be a name). The show id is kept as `imdbId`, so keys, saved
+// results and logs work as they are; src/youtube.js makes their subtitles.
+export const YOUTUBE_ID = /^huayu-[a-z0-9-]+$/;
+export const isYouTube = (v) => YOUTUBE_ID.test(v.imdbId);
+
 export function parseVideoId(id) {
   const [imdbId, s, e] = String(id).split(':');
+  if (YOUTUBE_ID.test(imdbId)) {
+    // Episodes only; the ids become file and link names, so nothing else passes.
+    if (String(id).split(':').length !== 3 || !/^\d+$/.test(s) || !/^\d+$/.test(e)) return null;
+    return { imdbId, season: Number(s), episode: Number(e) };
+  }
   if (!/^tt\d+$/.test(imdbId)) return null;
   if (s === undefined) return { imdbId, season: null, episode: null };
   const season = Number.parseInt(s, 10);

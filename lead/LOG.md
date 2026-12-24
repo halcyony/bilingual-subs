@@ -181,3 +181,5 @@ Process notes for the next lead
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.1 · fixes findings 1, 2, 4 and 5 of that review; 3, 6 and 7 are v0.18-M9. Two expectations in test/slow-sites.js, written the same night, were corrected
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.1 · PR #39 merged as 4fd5958, live (deploy run 51669481988 green). Codex: no findings
 - 2026-12-25 · builder-10 · v0.18-M9 · DONE 01c6fdf; the lead changed two things: unusable saved names are set aside, not removed, and a lone refused line is asked for twice, not three times
+- 2026-12-25 · Claude (cloud manager chat) · v0.18.2 · PR #40 merged as 8d24ffe, live (deploy run 51671746374 green). Codex: no findings
+- 2026-12-25 · Claude (cloud manager chat) · v0.19.0 · PR #38 brought up to main (suite exit 0); waits for the owner: it changes which subtitle is picked

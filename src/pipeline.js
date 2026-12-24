@@ -76,7 +76,7 @@ const isNetworkError = (msg) => /timed out|ECONN|ENOTFOUND|EAI_AGAIN|UND_ERR_CON
 // `trouble` collects everything that went wrong on the way (failed searches,
 // failed downloads). It decides how long a "nothing found" is remembered and
 // whether a result should be rebuilt soon.
-async function searchAll(query, log, trouble) {
+export async function searchAll(query, log, trouble) {
   const entries = Object.entries(PROVIDERS);
   // The clock starts once the title lookup has answered, so a slow Cinemeta
   // doesn't count against the providers waiting for it.
@@ -131,7 +131,7 @@ function releaseOf(r, release, names) {
 const hashFirst = (a, b) => Boolean(b.release?.hashMatch) - Boolean(a.release?.hashMatch);
 
 // Tag AI/MT results, drop the ones not allowed for this film.
-function prefilter(results, release, orig, log) {
+export function prefilter(results, release, orig, log) {
   const kept = [];
   for (const r of results) {
     const marker = r.flags.aiTranslated
@@ -160,7 +160,7 @@ const downloadPriority = (r) => (r.side === 'bilingual' || BILINGUAL_HINT.test(r
 // Pick which results to download: per provider and per label bucket
 // (en / zh): likely-bilingual first, then best release match, then popularity.
 // `deferred` are fallbacks, fetched only if the first round leaves a gap.
-function selectForDownload(results) {
+export function selectForDownload(results) {
   const groups = new Map();
   for (const r of results) {
     const key = `${r.provider}/${r.side === 'en' ? 'en' : 'zh'}`;
@@ -190,7 +190,7 @@ function selectForDownload(results) {
 }
 
 // `ctx`: { release, video, absolute (running-total episode number), trouble, log }.
-async function downloadAndAnalyse(r, ctx) {
+export async function downloadAndAnalyse(r, ctx) {
   const { release, video, log } = ctx;
   let files;
   try {
@@ -497,7 +497,7 @@ async function searchByAbsolute({ imdbId, season, episode, release, meta, metaP,
   return { absolute, found };
 }
 
-function noSubtitles(trouble, why = '') {
+export function noSubtitles(trouble, why = '') {
   const e = new Error(`no usable Chinese or bilingual subtitles found${why ? `; ${why}` : ''}`);
   e.code = 'NO_SUBTITLES';
   // "Nothing exists" is only certain when every search and download worked.

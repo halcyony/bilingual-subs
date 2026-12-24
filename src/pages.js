@@ -3,7 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import { testLink } from './aiostreams.js';
 import { config } from './config.js';
-import { parseVideoId, videoKey, videoLabel } from './episode.js';
+import { parseVideoId, videoKey, videoLabel, isYouTube } from './episode.js';
 import { isRebuilding, readVerdicts, reportBad, savedResult, undoReport } from './jobs.js';
 import { realNameOf, tellsVersion } from './names.js';
 import { emptyChinese, readRecords } from './report.js';
@@ -145,7 +145,11 @@ async function row(r, verdicts, aiFiles) {
   const lines = [];
   if (r.outcome) lines.push(`<p>${esc(outcomeText(r.outcome))}</p>`);
   if (r.playedAt) lines.push(`<p>Played from the saved subtitle: ${esc(time(r.playedAt))}</p>`);
-  if (translated) lines.push(`<p>Chinese: machine translation${r.engine ? ` by ${esc(r.engine)}` : ''}</p>`);
+  // A YouTube drama's Chinese is its saved track; what is translated is the English.
+  if (isYouTube(video)) {
+    lines.push('<p>Chinese: the saved YouTube track</p>');
+    if (translated) lines.push(`<p>English: machine translation${r.engine ? ` by ${esc(r.engine)}` : ''}</p>`);
+  } else if (translated) lines.push(`<p>Chinese: machine translation${r.engine ? ` by ${esc(r.engine)}` : ''}</p>`);
   else if (aiFiles.has(zh || r.zh)) lines.push('<p>Chinese: machine translated by someone else</p>');
   else if (zh || r.zh) lines.push('<p>Chinese: an existing subtitle file, not translated by this add-on</p>');
   const used = [zh && `Chinese from ${sourceOf(zh)} (${zh})`, r.en && `English from ${sourceOf(r.en)} (${r.en})`].filter(Boolean);

@@ -1,19 +1,29 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
+import * as OpenCC from 'opencc-js';
 import { config } from './config.js';
 import { getJson } from './http.js';
 import { cached } from './cache.js';
 
 // Machine translation of an English subtitle into Simplified Chinese, for
-// titles with no Chinese subtitle anywhere. DeepL is tried first; when its
-// allowance is used up, or it fails, Claude Haiku takes over.
-// Each translation is cached by the English file's content, so a title is
-// only translated once.
+// titles with no Chinese subtitle anywhere, and of a Chinese subtitle into
+// English (v0.17), for dramas with no fitting English. DeepL is tried first;
+// when its allowance is used up, or it fails, Claude Haiku takes over.
+// Each translation is cached by the source file's content, so a title is
+// only translated once. The two directions share the batching, the checks,
+// the retries and the monthly limit; what differs is in EN_ZH and ZH_EN.
 
 const oneLine = (t) => String(t).split('\n').map((s) => s.trim()).filter(Boolean).join(' ');
 // Sound tags like "[door slams]" or "(laughs)" are left out of what is sent.
 const speech = (t) => oneLine(t).replace(/[[(][^\])]*[\])]/g, ' ').replace(/\s+/g, ' ').trim();
+// The same for a Chinese line, which also has full-width brackets. A line with
+// no letter or digit left (only a music note or dots) is nothing to translate.
+const chineseSpeech = (t) => {
+  const line = speech(t).replace(/（[^（）]*）/g, ' ').replace(/\s+/g, ' ').trim();
+  return /[\p{L}\p{N}]/u.test(line) ? line : '';
+};
 
 // A monthly limit of 0 means no translation at all, like having no key.
 export const translationConfigured = () =>
@@ -101,31 +111,33 @@ const deeplCost = (chars) => (deeplFree() ? 0 : (chars * config.translate.deeplU
 
 // Rough cost of translating these lines, to check before starting. Claude:
 // the show notes request (the whole English, about 3.5 characters a token,
-// and about 6,000 tokens of answer with Haiku's thinking), then the chunks:
-// the English again plus the numbering of each line, the system prompt and
+// and about 6,000 tokens of answer with Haiku's thinking; for Chinese input,
+// about 1.2 tokens a character, on the high side and not measured), then the
+// chunks: the English again plus the numbering of each line, the system prompt and
 // notes per 120-line request, and about 65 tokens of answer a line (Haiku 5.5
 // thinks on most chunks: 18 Again S01E03, 925 cues, came back as 62,070
-// output tokens with notes, v0.9-M14). The dearer engine counts, as DeepL
-// can hand over to Claude.
-function estimateCost(lines) {
+// output tokens with notes, v0.9-M14). Chinese to English uses the same
+// figure for the answer: as many lines, and no longer ones. The dearer engine
+// counts, as DeepL can hand over to Claude.
+function estimateCost(lines, dir) {
   const chars = lines.reduce((n, l) => n + l.length, 0);
   const costs = [];
   if (config.translate.deeplKey) costs.push(deeplCost(chars));
   if (config.translate.anthropicKey) {
     const p = claudePrice();
-    const notesIn = chars / 3.5 + lines.length + 300;
+    const notesIn = dir.tokens(chars) + lines.length + 300;
     const notesOut = 6000;
-    const chunksIn = chars / 3.5 + lines.length * 15 + Math.ceil(lines.length / CHUNK) * 1000;
+    const chunksIn = dir.tokens(chars) + lines.length * 15 + Math.ceil(lines.length / CHUNK) * 1000;
     costs.push(((notesIn + chunksIn) * p.input + (notesOut + lines.length * 65) * p.output) / 1e6);
   }
   return Math.max(0, ...costs);
 }
 
-async function checkLimit(lines) {
+async function checkLimit(lines, dir) {
   const limit = config.translate.monthlyLimitUsd;
   if (limit == null) return;
   const spent = (await monthSpend()).usd;
-  const next = estimateCost(lines);
+  const next = estimateCost(lines, dir);
   if (limit > 0 && spent + next <= limit) return;
   const e = new Error(`${LIMIT_REACHED}: US$${spent.toFixed(4)} of US$${limit} spent this month, this one about US$${next.toFixed(4)}`);
   e.code = 'TRANSLATE_LIMIT';
@@ -151,7 +163,7 @@ function untag(text, n) {
   return xmlUnescape(String(text).replace(TAG, '')).trim();
 }
 
-async function deepl(lines) {
+async function deepl(lines, dir) {
   // Check the allowance first, so a translation isn't left half done.
   const need = lines.reduce((n, l) => n + l.length, 0);
   const usage = await getJson(`${deeplBase()}/v2/usage`, { headers: deeplHeaders() });
@@ -165,7 +177,7 @@ async function deepl(lines) {
       res = await getJson(`${deeplBase()}/v2/translate`, {
         method: 'POST',
         headers: deeplHeaders(),
-        body: JSON.stringify({ text: batch.map((l, k) => tagged(l, i + k)), source_lang: 'EN', target_lang: 'ZH-HANS', tag_handling: 'xml' }),
+        body: JSON.stringify({ text: batch.map((l, k) => tagged(l, i + k)), source_lang: dir.deeplSource, target_lang: dir.deeplTarget, tag_handling: 'xml' }),
       });
     } catch (e) {
       if (e.status === 456) throw new QuotaError('DeepL allowance used up');
@@ -174,34 +186,34 @@ async function deepl(lines) {
     await addSpend(deeplCost(batch.reduce((n, l) => n + l.length, 0)));
     const got = (res.translations || []).map((t) => t.text);
     if (got.length !== batch.length) throw new Error(`DeepL returned ${got.length} lines for ${batch.length}`);
-    const zh = got.map((t, k) => untag(t, i + k));
-    const bad = zh.findIndex((t) => t === null);
+    const done = got.map((t, k) => untag(t, i + k));
+    const bad = done.findIndex((t) => t === null);
     if (bad >= 0) throw new Error(`DeepL answer out of order at line ${i + bad + 1}`);
-    out.push(...zh.map((t, k) => (batch[k] ? t : '')));
+    out.push(...done.map((t, k) => (batch[k] ? t : '')));
   }
-  return out;
+  return dir.checkDeepl ? dir.checkDeepl(lines, out) : out;
 }
 
 // ---- Claude ---------------------------------------------------------------
 
 const CHUNK = 120; // lines per request
 const CONTEXT = 6; // earlier lines shown for context, not translated again
-const SCHEMA = {
+const linesSchema = (start, dst) => ({
   type: 'object',
   properties: {
     lines: {
       type: 'array',
       items: {
         type: 'object',
-        properties: { i: { type: 'integer' }, en_start: { type: 'string' }, zh: { type: 'string' } },
-        required: ['i', 'en_start', 'zh'],
+        properties: { i: { type: 'integer' }, [start]: { type: 'string' }, [dst]: { type: 'string' } },
+        required: ['i', start, dst],
         additionalProperties: false,
       },
     },
   },
   required: ['lines'],
   additionalProperties: false,
-};
+});
 
 let client = null;
 export const anthropic = () =>
@@ -224,6 +236,20 @@ const system = (title, notes) =>
     ...(notes ? ['', 'Notes on the whole episode, written before translating it:', notes] : []),
   ].join('\n');
 
+const englishSystem = (title, notes) =>
+  [
+    `You translate Chinese film and TV subtitles into English${title ? ` for "${title}"` : ''}.`,
+    'The input is written Chinese, Simplified or Traditional, for Cantonese or Mandarin dialogue.',
+    'Write natural, short, spoken English as a professional subtitler would, matching each speaker\'s tone.',
+    'Translate every numbered line on its own, one English line per Chinese line, keeping the same numbers. Never merge, split or skip lines.',
+    'A sentence often runs over two or more lines. Then translate only the words on each line, even if that leaves a fragment; never move words to the line before or after.',
+    'With each line return zh_start: the first four characters of that Chinese line, copied exactly.',
+    'Write names in Latin letters (pinyin or Cantonese romanization), the same way every time. Render titles and kinship terms so an English-speaking viewer understands them.',
+    'Leave no Chinese characters in the English. No notes, no explanations.',
+    'Lines marked as context are only there for meaning; do not return them.',
+    ...(notes ? ['', 'Notes on the whole episode, written before translating it:', notes] : []),
+  ].join('\n');
+
 // Lower-case words, so en_start can be compared with the line it names.
 const words = (t) => String(t ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 // en_start must be the start of the English line (at least its first word).
@@ -235,19 +261,41 @@ function startsLine(enStart, en) {
   return a.every((w, k) => w === b[k]);
 }
 
+// Chinese has no words to split on: its letters and digits are compared, in
+// Simplified, as the model may copy a Traditional start in Simplified.
+const simplified = OpenCC.Converter({ from: 'tw', to: 'cn' });
+const characters = (t) => simplified(String(t ?? '')).toLowerCase().match(/[\p{L}\p{N}]/gu) ?? [];
+// zh_start must be the start of the Chinese line (at least two characters).
+function startsChineseLine(zhStart, zh) {
+  const a = characters(zhStart);
+  const b = characters(zh);
+  if (!b.length) return true;
+  if (a.length < Math.min(2, b.length) || a.length > b.length) return false;
+  return a.every((c, k) => c === b[k]);
+}
+
+// An English line still in Chinese: any Han character in a line with no Latin
+// letter, or more than a short name or sound (3 characters) in one with.
+function leftInChinese(en) {
+  const han = String(en).match(/\p{Script=Han}/gu)?.length ?? 0;
+  return han > 0 && (han > 3 || !/\p{Script=Latin}/u.test(en));
+}
+
 /**
  * Check an answer against the lines asked for. Returns { out, bad }: out holds
- * the Chinese per line and bad says why the answer can't be trusted (null when
- * it can). An answer is misnumbered when a number is out of range or out of
- * order, an en_start doesn't start its line, or any line is left out. Left-out
- * lines matter even at the end: when the model merges sentences that run over
- * several cues and splits them again, its Chinese drifts ahead of the numbers
- * and the last numbers of the chunk come back empty (Hell's Kitchen S21E01).
- * Such drift can start anywhere before the gap, so a misnumbered answer is
- * not used at all: every line of it is null.
+ * the translation per line and bad says why the answer can't be trusted (null
+ * when it can). An answer is misnumbered when a number is out of range or out
+ * of order, an en_start (zh_start) doesn't start its line, or any line is left
+ * out. Left-out lines matter even at the end: when the model merges sentences
+ * that run over several cues and splits them again, its translation drifts
+ * ahead of the numbers and the last numbers of the chunk come back empty
+ * (Hell's Kitchen S21E01). Such drift can start anywhere before the gap, so a
+ * misnumbered answer is not used at all: every line of it is null. Lines that
+ * are numbered right but not translated (dir.refused) alone are null.
  */
-export function checkAnswer(items, answer) {
-  const blank = () => items.map((it) => (it.en ? null : ''));
+function checkLines(items, answer, dir) {
+  const { src, dst, startKey } = dir;
+  const blank = () => items.map((it) => (it[src] ? null : ''));
   const out = blank();
   const from = items[0]?.i ?? 0;
   const fail = (bad) => ({ out: blank(), bad });
@@ -255,29 +303,37 @@ export function checkAnswer(items, answer) {
   for (const a of Array.isArray(answer) ? answer : []) {
     const p = Number.isInteger(a?.i) ? a.i - from : -1;
     if (p < 0 || p >= items.length || p <= last) return fail(`line ${a?.i} out of order`);
-    if (items[p].en) {
-      if (!startsLine(a.en_start, items[p].en)) return fail(`line ${a.i + 1} answered for "${a.en_start}"`);
-      if (typeof a.zh === 'string') out[p] = a.zh;
+    if (items[p][src]) {
+      if (!dir.startsLine(a[startKey], items[p][src])) return fail(`line ${a.i + 1} answered for "${a[startKey]}"`);
+      if (typeof a[dst] === 'string') out[p] = dir.tidy(a[dst]);
     }
     last = p;
   }
   const left = items.filter((it, p) => out[p] === null);
   if (left.length) return fail(`${left.length} line(s) left out, from line ${left[0].i + 1}`);
+  const refused = items.filter((it, p) => it[src] && dir.refused?.(out[p]));
+  if (refused.length) {
+    for (const it of refused) out[it.i - from] = null;
+    return { out, bad: `${refused.length} line(s) not translated, from line ${refused[0].i + 1}` };
+  }
   return { out, bad: null };
 }
+
+/** checkLines for an English to Chinese answer. */
+export const checkAnswer = (items, answer) => checkLines(items, answer, EN_ZH);
 
 // One chunk: asked again once if the answer looks misnumbered, then in two
 // halves. An answer that stopped at MAX_TOKENS goes straight to the halves
 // (the same request would run out of room again). A half that still fails is
 // left without Chinese.
-async function claudeChunk(lines, from, title, notes, log) {
+async function claudeChunk(lines, from, title, notes, log, dir) {
   const count = Math.min(CHUNK, lines.length - from);
   const span = (f, n) => `lines ${f + 1}-${f + n}`;
-  let r = await askClaude(lines, from, count, title, notes);
+  let r = await askClaude(lines, from, count, title, notes, dir);
   if (!r.bad) return r.out;
   if (!r.capped) {
     log(`  translation ${span(from, count)}: ${r.bad}; asking again`);
-    r = await askClaude(lines, from, count, title, notes);
+    r = await askClaude(lines, from, count, title, notes, dir);
     if (!r.bad) return r.out;
   }
   log(`  translation ${span(from, count)}: ${r.bad}${r.capped ? '' : ' again'}; asking in halves`);
@@ -285,8 +341,8 @@ async function claudeChunk(lines, from, title, notes, log) {
   const out = [];
   for (const [f, n] of [[from, half], [from + half, count - half]]) {
     if (n <= 0) continue;
-    const h = await askClaude(lines, f, n, title, notes);
-    if (h.bad) log(`  translation ${span(f, n)}: ${h.bad}; its ${h.out.filter((l) => l === null).length} line(s) left without Chinese`);
+    const h = await askClaude(lines, f, n, title, notes, dir);
+    if (h.bad) log(`  translation ${span(f, n)}: ${h.bad}; its ${h.out.filter((l) => l === null).length} line(s) left without ${dir.language}`);
     out.push(...h.out);
   }
   return out;
@@ -297,23 +353,23 @@ async function claudeChunk(lines, from, title, notes, log) {
 // too few. Without thinking a chunk needs 4,300 to 5,500.
 const MAX_TOKENS = 16000;
 
-async function askClaude(lines, from, count, title, notes) {
+async function askClaude(lines, from, count, title, notes, dir) {
   const before = lines.slice(Math.max(0, from - CONTEXT), from).map((l) => `(context) ${l}`);
-  const items = lines.slice(from, from + count).map((l, k) => ({ i: from + k, en: l }));
+  const items = lines.slice(from, from + count).map((l, k) => ({ i: from + k, [dir.src]: l }));
   const res = await anthropic().messages.create({
     model: config.translate.claudeModel,
     max_tokens: MAX_TOKENS,
-    system: system(title, notes),
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
+    system: dir.system(title, notes),
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: dir.schema } },
     messages: [{ role: 'user', content: `${before.length ? `${before.join('\n')}\n\n` : ''}Translate:\n${JSON.stringify(items)}` }],
   });
   await addSpend(claudeCost(res.usage));
   if (res.stop_reason === 'max_tokens') {
-    return { out: items.map((it) => (it.en ? null : '')), bad: `stopped at max_tokens (${MAX_TOKENS})`, capped: true };
+    return { out: items.map((it) => (it[dir.src] ? null : '')), bad: `stopped at max_tokens (${MAX_TOKENS})`, capped: true };
   }
   if (res.stop_reason !== 'end_turn') throw new Error(`Claude stopped early (${res.stop_reason})`);
   const text = res.content.find((b) => b.type === 'text')?.text;
-  return checkAnswer(items, JSON.parse(text).lines);
+  return checkLines(items, JSON.parse(text).lines, dir);
 }
 
 // ---- Show notes -----------------------------------------------------------
@@ -323,7 +379,7 @@ async function askClaude(lines, from, count, title, notes) {
 // (18 Again S01E03: Da Jung came out in 4 forms without notes, 1 with them,
 // v0.9-M14). If the request fails, the chunks go without notes.
 
-const NOTES_SCHEMA = {
+const notesSchema = (from, to) => ({
   type: 'object',
   properties: {
     summary: { type: 'string' },
@@ -332,40 +388,34 @@ const NOTES_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { en: { type: 'string' }, zh: { type: 'string' } },
-        required: ['en', 'zh'],
+        properties: { [from]: { type: 'string' }, [to]: { type: 'string' } },
+        required: [from, to],
         additionalProperties: false,
       },
     },
   },
   required: ['summary', 'register', 'glossary'],
   additionalProperties: false,
-};
+});
 
-/** The notes as the chunks get them, in their system prompt. */
-export const notesText = (notes) =>
+const glossaryText = (notes, from, to, language) =>
   [
     `About this episode: ${notes.summary}`,
     `How people speak: ${notes.register}`,
-    'Use these Chinese forms every time:',
-    ...notes.glossary.map((g) => `${g.en} = ${g.zh}`),
+    `Use these ${language} forms every time:`,
+    ...notes.glossary.map((g) => `${g[from]} = ${g[to]}`),
   ].join('\n');
 
-async function showNotes(lines, title) {
+/** The notes as the English to Chinese chunks get them, in their system prompt. */
+export const notesText = (notes) => glossaryText(notes, 'en', 'zh', 'Chinese');
+
+async function showNotes(lines, title, dir) {
   const res = await anthropic().messages.create({
     model: config.translate.claudeModel,
     max_tokens: MAX_TOKENS,
-    system: 'You prepare notes for a subtitle translator who will translate an English TV episode or film into Simplified Chinese in separate chunks.',
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: NOTES_SCHEMA } },
-    messages: [
-      {
-        role: 'user',
-        content:
-          `${title ? `Title: "${title}". ` : ''}The full English subtitle follows, one cue per line.\n\n${lines.filter(Boolean).join('\n')}\n\n` +
-          'Write: summary (3 sentences: setting, who is who); register (one sentence: how people speak, e.g. formal, slang, honorifics); ' +
-          'glossary: every recurring personal name, place, team, dish or technical term, with the one Chinese form to use (names as usually rendered in Chinese media, or a standard transliteration). At most 40 entries.',
-      },
-    ],
+    system: dir.notesSystem,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: dir.notesSchema } },
+    messages: [{ role: 'user', content: dir.notesPrompt(title, lines.filter(Boolean).join('\n')) }],
   });
   await addSpend(claudeCost(res.usage));
   if (res.stop_reason !== 'end_turn') throw new Error(`stopped early (${res.stop_reason})`);
@@ -374,21 +424,74 @@ async function showNotes(lines, title) {
   return notes;
 }
 
+// ---- The two directions ----------------------------------------------------
+
+const EN_ZH = {
+  language: 'Chinese',
+  src: 'en',
+  dst: 'zh',
+  startKey: 'en_start',
+  startsLine,
+  tidy: (t) => t,
+  tokens: (chars) => chars / 3.5,
+  deeplSource: 'EN',
+  deeplTarget: 'ZH-HANS',
+  system,
+  schema: linesSchema('en_start', 'zh'),
+  notesSystem: 'You prepare notes for a subtitle translator who will translate an English TV episode or film into Simplified Chinese in separate chunks.',
+  notesSchema: notesSchema('en', 'zh'),
+  notesPrompt: (title, text) =>
+    `${title ? `Title: "${title}". ` : ''}The full English subtitle follows, one cue per line.\n\n${text}\n\n` +
+    'Write: summary (3 sentences: setting, who is who); register (one sentence: how people speak, e.g. formal, slang, honorifics); ' +
+    'glossary: every recurring personal name, place, team, dish or technical term, with the one Chinese form to use (names as usually rendered in Chinese media, or a standard transliteration). At most 40 entries.',
+  notesText,
+};
+
+const ZH_EN = {
+  language: 'English',
+  src: 'zh',
+  dst: 'en',
+  startKey: 'zh_start',
+  startsLine: startsChineseLine,
+  // An empty answer for a line that has words counts as left out.
+  tidy: (t) => oneLine(t) || null,
+  refused: leftInChinese,
+  // More than 5% of DeepL's lines empty or still Chinese: it counts as failed.
+  checkDeepl: (source, out) => {
+    const done = out.map((t, k) => (!source[k] || (t && !leftInChinese(t)) ? t : null));
+    const missing = done.filter((t) => t === null).length;
+    if (missing > source.length * 0.05) throw new Error(`DeepL left ${missing} of ${source.length} lines untranslated`);
+    return done.map((t) => t ?? '');
+  },
+  tokens: (chars) => chars * 1.2,
+  deeplSource: 'ZH',
+  deeplTarget: 'EN-US',
+  system: englishSystem,
+  schema: linesSchema('zh_start', 'en'),
+  notesSystem: 'You prepare notes for a subtitle translator who will translate the Chinese subtitle of a TV episode or film into English in separate chunks.',
+  notesSchema: notesSchema('zh', 'en'),
+  notesPrompt: (title, text) =>
+    `${title ? `Title: "${title}". ` : ''}The full Chinese subtitle follows, one cue per line. It is written Chinese for Cantonese or Mandarin dialogue.\n\n${text}\n\n` +
+    'Write, in English: summary (3 sentences: setting, who is who); register (one sentence: how people speak, e.g. formal, slang, forms of address); ' +
+    'glossary: every recurring personal name, nickname, form of address, place or special term, with the one English form to use (names in pinyin or Cantonese romanization). At most 40 entries.',
+  notesText: (notes) => glossaryText(notes, 'zh', 'en', 'English'),
+};
+
 // Chunks translated at once. Each request reserves MAX_TOKENS against the
 // output-token rate limit (80K a minute on a new account): 5 x 16,000 stays
 // under it. At 8 x 16,000, 8 requests came back refused and needed the SDK's
 // retries (18 Again S01E03, v0.9-M14).
 const PARALLEL = 5;
 
-async function claude(lines, title, log) {
+async function claude(lines, title, log, dir) {
   let notes = null;
   try {
-    notes = await showNotes(lines, title);
+    notes = await showNotes(lines, title, dir);
     log(`  translation notes: ${notes.glossary.length} names (${config.translate.claudeModel})`);
   } catch (e) {
     log(`  translation notes failed: ${e.message}; translating without notes`);
   }
-  const text = notes ? notesText(notes) : null;
+  const text = notes ? dir.notesText(notes) : null;
   const starts = [];
   for (let from = 0; from < lines.length; from += CHUNK) starts.push(from);
   const parts = new Array(starts.length);
@@ -400,7 +503,7 @@ async function claude(lines, title, log) {
       while (next < starts.length) {
         const k = next++;
         try {
-          parts[k] = await claudeChunk(lines, starts[k], title, text, log);
+          parts[k] = await claudeChunk(lines, starts[k], title, text, log, dir);
         } catch (e) {
           if (e.status !== 429) throw e;
           rateLimited.push(k);
@@ -409,7 +512,7 @@ async function claude(lines, title, log) {
     }),
   );
   // Told to slow down: the chunks that were refused go one at a time.
-  for (const k of rateLimited.sort((a, b) => a - b)) parts[k] = await claudeChunk(lines, starts[k], title, text, log);
+  for (const k of rateLimited.sort((a, b) => a - b)) parts[k] = await claudeChunk(lines, starts[k], title, text, log, dir);
   const out = parts.flat();
   const missing = out.filter((l) => l === null).length;
   if (missing > lines.length * 0.05) throw new Error(`Claude left ${missing} of ${lines.length} lines untranslated`);
@@ -418,18 +521,33 @@ async function claude(lines, title, log) {
 
 // ---- Both -----------------------------------------------------------------
 
-async function translateLines(lines, title, log) {
+async function translateLines(lines, title, log, dir) {
   if (config.translate.deeplKey) {
     try {
-      return { engine: 'DeepL', lines: await deepl(lines) };
+      return { engine: 'DeepL', lines: await deepl(lines, dir) };
     } catch (e) {
       if (!config.translate.anthropicKey) throw e;
       log(`  DeepL ${e instanceof QuotaError ? 'allowance' : 'failed'}: ${e.message}; using ${config.translate.claudeModel}`);
     }
   }
   // The notes are kept with the translation, so a cached one never pays for them again.
-  const { lines: zh, notes } = await claude(lines, title, log);
-  return { engine: config.translate.claudeModel, lines: zh, notes };
+  const { lines: done, notes } = await claude(lines, title, log, dir);
+  return { engine: config.translate.claudeModel, lines: done, notes };
+}
+
+// From the disk cache, or translated (within the limit) and cached.
+async function translateCached(key, file, lines, title, log, dir) {
+  const { files, hit } = await cached(key, async () => {
+    // A cached translation costs nothing, so the limit is only checked here.
+    await checkLimit(lines, dir);
+    const t = await translateLines(lines, title, log, dir);
+    const s = await changeSpend((sp) => { sp.translations++; }).catch(() => null);
+    if (s) log(`  translation spend this month: US$${s.usd.toFixed(4)} (${s.translations} translation(s))`);
+    return [{ name: file, data: Buffer.from(JSON.stringify(t)) }];
+  });
+  const t = JSON.parse(files[0].data.toString('utf8'));
+  if (hit) log(`  cached translation (${t.engine})`);
+  return t;
 }
 
 /**
@@ -440,15 +558,20 @@ async function translateLines(lines, title, log) {
  */
 export async function translateCues(reference, { title = null, log = console.log } = {}) {
   const lines = reference.cues.map((c) => speech(c.text));
-  const { files, hit } = await cached(`translate:zh-hans:v2:${reference.hash}`, async () => {
-    // A cached translation costs nothing, so the limit is only checked here.
-    await checkLimit(lines);
-    const t = await translateLines(lines, title, log);
-    const s = await changeSpend((sp) => { sp.translations++; }).catch(() => null);
-    if (s) log(`  translation spend this month: US$${s.usd.toFixed(4)} (${s.translations} translation(s))`);
-    return [{ name: 'zh.json', data: Buffer.from(JSON.stringify(t)) }];
-  });
-  const t = JSON.parse(files[0].data.toString('utf8'));
-  if (hit) log(`  cached translation (${t.engine})`);
-  return t;
+  return translateCached(`translate:zh-hans:v2:${reference.hash}`, 'zh.json', lines, title, log, EN_ZH);
+}
+
+/**
+ * Translate Chinese cues ([{ start, end, text }]) into English. Returns
+ * { lines, engine } with one English line per cue ('' where there was nothing
+ * to translate, or a line could not be translated). Throws code
+ * TRANSLATE_LIMIT over the monthly limit, which both directions share. With
+ * nothing to translate at all, nothing is asked and engine is null.
+ */
+export async function translateChineseCues(cues, { title = null, log = console.log } = {}) {
+  const lines = cues.map((c) => chineseSpeech(c.text));
+  if (!lines.some(Boolean)) return { lines, engine: null };
+  const hash = createHash('sha1').update(JSON.stringify(lines)).digest('hex');
+  const t = await translateCached(`translate:en:v1:${hash}`, 'en.json', lines, title, log, ZH_EN);
+  return { lines: t.lines, engine: t.engine };
 }

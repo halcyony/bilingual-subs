@@ -301,5 +301,12 @@ await test('English is paired onto the Chinese times; a sign with no Chinese get
   assert.equal(share, 2 / 3);
 });
 
+await test('an English line over three Chinese cues shows under all three', () => {
+  const zh6 = [0, 1, 2, 3, 4, 5].map((i) => ({ start: i * 1000, end: (i + 1) * 1000, text: `z${i}` }));
+  const { cues, share } = youtube.pairEnglish(zh6, [{ start: 0, end: 3000, text: 'first' }, { start: 3000, end: 6000, text: 'second' }]);
+  assert.deepEqual(cues.map((c) => c.text), ['z0\nfirst', 'z1\nfirst', 'z2\nfirst', 'z3\nsecond', 'z4\nsecond', 'z5\nsecond']);
+  assert.equal(share, 1);
+});
+
 console.log(`\n${passed} passed`);
 process.exit(0);

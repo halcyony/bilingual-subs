@@ -125,13 +125,13 @@ export function pairEnglish(zh, en, { soundTags = true } = {}) {
     if (best && overlap(best, e) >= 0.3 * Math.min(e.end - e.start, best.end - best.start)) best.en.push(e);
     else loose.push(e);
   }
-  // One English line over two Chinese cues shows under both (merge.js's rule
-  // for joining: it covers at least half of the other).
-  const extra = slots.map((z, i) => (z.en.length ? [] : [slots[i - 1], slots[i + 1]]
-    .flatMap((n) => n?.en || [])
-    .filter((e) => overlap(z, e) >= 0.5 * (z.end - z.start))
-    .slice(0, 1)));
-  slots.forEach((z, i) => z.en.push(...extra[i]));
+  // One English line over several Chinese cues shows under each of them
+  // (merge.js's rule for joining: it covers at least half of the other).
+  const placed = slots.flatMap((z) => z.en);
+  for (const z of slots.filter((s) => !s.en.length)) {
+    const over = placed.filter((e) => overlap(z, e) >= 0.5 * (z.end - z.start));
+    if (over.length) z.en.push(over.reduce((a, b) => (overlap(z, b) > overlap(z, a) ? b : a)));
+  }
   // English with no Chinese of its own (a sign, a song): in the free time.
   const alone = [];
   for (const e of loose) {

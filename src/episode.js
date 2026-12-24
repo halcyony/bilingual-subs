@@ -109,12 +109,16 @@ export function runningTotal(seasonEpisodeCounts, season, episode) {
 // running-total number (see above), used by packs that number a whole show
 // 01, 02 … 48 without seasons, or file it all as season 1 ("S01E1165" for
 // season 23's episode 10). A lone file with no episode marker is kept.
-export function pickEpisodeFiles(files, season, episode, absolute = null) {
+// `seasonCount` is how many episodes this season has: the absolute number is
+// then used only when the pack numbers past it (in a pack of this season
+// alone, "08" is episode 8, not season 2's first).
+export function pickEpisodeFiles(files, season, episode, absolute = null, seasonCount = null) {
   const info = files.map((f) => episodeOf(f.name));
   const inRange = (ep, n) => n >= ep.episodes[0] && n <= ep.episodes[1];
   const matches = files.filter((f) => nameMatchesEpisode(f.name, season, episode) === true);
-  if (absolute != null) {
-    const absoluteSeason = (s) => s == null || (s === 1 && season > 1);
+  const absoluteSeason = (s) => s == null || (s === 1 && season > 1);
+  const highest = () => Math.max(0, ...info.filter((e) => e && absoluteSeason(e.season)).map((e) => e.episodes[1]));
+  if (absolute != null && (seasonCount == null || highest() > seasonCount)) {
     const byAbsolute = files.filter((_, i) => info[i] && absoluteSeason(info[i].season) && inRange(info[i], absolute));
     if (byAbsolute.length) {
       // In such a pack a bare "02" is season 1's episode 2, not this one.

@@ -29,10 +29,13 @@ async function ensureLogin(log) {
 
 // Some shows (often anime) are filed with later seasons numbered by running
 // total: season 2 episode 2 of a show with a 24-episode season 1 is "S2E26".
-// For season 2+, the running-total number is searched too.
+// For season 2+, the running-total number is searched too, unless the season
+// itself has an episode of that number (it would be another episode).
 async function runningTotalEpisode(meta, season, episode) {
   if (season == null || season < 2 || !meta) return null;
-  return runningTotal((await meta).seasonEpisodeCounts, season, episode);
+  const counts = (await meta).seasonEpisodeCounts;
+  const total = runningTotal(counts, season, episode);
+  return total > (counts?.[season] ?? 0) ? total : null;
 }
 
 // `videoHash`: the player's OpenSubtitles hash of the video file, if it sent one.

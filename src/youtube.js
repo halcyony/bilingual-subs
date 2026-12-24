@@ -6,16 +6,18 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { gunzip } from 'node:zlib';
+import * as OpenCC from 'opencc-js';
 import { promisify } from 'node:util';
 import { config } from './config.js';
 import { align } from './align.js';
-import { cleanCues } from './clean.js';
-import { scriptOf, toSimplified } from './detect.js';
+import { cleanCues, repairLine } from './clean.js';
+import { scriptOf } from './detect.js';
 import { runningTotal, videoLabel, YOUTUBE_ID } from './episode.js';
 import { cleanEnglish } from './merge.js';
 import { downloadAndAnalyse, noSubtitles, prefilter, searchAll, selectForDownload, seriesMeta } from './pipeline.js';
 import { toSrt } from './subtitle.js';
 import { translationConfigured } from './translate.js';
+import { SHOW_IMDB } from './youtube-shows.js';
 
 const unzip = promisify(gunzip);
 
@@ -74,18 +76,72 @@ export function trackCues(raw) {
   return out.map(({ start, end, parts }) => ({ start, end, text: parts.join(' ') }));
 }
 
+// Punctuation of the small-form block, as some tracks have it.
+const SMALL_FORMS = { '﹐': '，', '﹑': '、', '﹔': '；', '﹕': '：', '﹖': '？', '﹗': '！', '︰': '：' };
+const WIDE = { ',': '，', '?': '？', '!': '！', ':': '：', ';': '；' };
+// Half-width punctuation next to Chinese: after a Chinese character or closing
+// mark, or before a Chinese character or opening mark. English inside a
+// Chinese line ("YES, SIR") and numbers ("1,000") keep theirs.
+const AFTER_CHINESE = /(?<=[\p{Script=Han}…”」』》）＞]) ?([,?!:;])(?!\d) ?/gu;
+const BEFORE_CHINESE = /([,?!:;]) ?(?=[\p{Script=Han}“「『《（＜])/gu;
+// Only box and shape glyphs: nothing to read.
+const SHAPES_ONLY = /^[\s\u2580-\u25ff]+$/;
+const TOO_SHORT_MS = 300;
+const SHORT_SHOWN_MS = 500;
+
+function tidyText(text) {
+  const line = repairLine(text)
+    .replace(/[﹐﹑﹔﹕﹖﹗︰]/g, (c) => SMALL_FORMS[c])
+    // Full-width Latin letters and digits.
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    // Runs of wide spaces (between two speakers' lines) become one.
+    .replace(/[ \t]*\u3000[ \t\u3000]*/g, '\u3000')
+    .replace(/\t/g, ' ');
+  return /\p{Script=Han}/u.test(line)
+    ? line.replace(AFTER_CHINESE, (_, c) => WIDE[c]).replace(BEFORE_CHINESE, (_, c) => WIDE[c])
+    : line;
+}
+
+/**
+ * The repairs made when a track is read (the saved file stays as imported):
+ * punctuation and spacing, cues of shapes only dropped, and a cue too short to
+ * read held a little longer where there is room. No words are removed and
+ * start times are never changed. clean.js's cleanCues is not used here: on the
+ * imported tracks the only cue it removed was dialogue with a web address.
+ */
+export function tidyTrack(cues) {
+  const kept = cues.map((c) => ({ ...c, text: tidyText(c.text) })).filter((c) => c.text && !SHAPES_ONLY.test(c.text));
+  return kept.map((c, i) => (c.end - c.start < TOO_SHORT_MS
+    ? { ...c, end: Math.max(c.end, Math.min(c.start + SHORT_SHOWN_MS, kept[i + 1]?.start ?? Infinity)) }
+    : c));
+}
+
 const episodeKey = (v) => `${v.season}:${v.episode}`;
 
 async function savedTrack(video, log) {
   const show = await loadShow(video.imdbId, log);
   const track = show && Object.hasOwn(show.episodes, episodeKey(video)) ? show.episodes[episodeKey(video)] : null;
-  const cues = trackCues(track?.cues);
+  const cues = tidyTrack(trackCues(track?.cues));
   return cues.length ? { show, cues } : null;
 }
 
-const simplified = (cues) => (config.toSimplified && scriptOf(cues.map((c) => c.text).join('\n')).script === 'traditional'
-  ? cues.map((c) => ({ ...c, text: toSimplified(c.text) }))
-  : cues);
+// OpenCC with the Taiwan variants, which also turns 著 into 着 where it is that
+// word (著名 stays). detect.js's converter leaves it.
+const toMainland = OpenCC.Converter({ from: 'tw', to: 'cn' });
+
+// Returns the same array when nothing was changed.
+function simplified(cues) {
+  if (!config.toSimplified) return cues;
+  const traditional = scriptOf(cues.map((c) => c.text).join('\n')).script === 'traditional';
+  let changed = false;
+  const out = cues.map((c) => {
+    // 甚么 is what the converter makes of 甚麼; Simplified Chinese writes 什么.
+    const text = (traditional ? toMainland(c.text) : c.text).replaceAll('甚么', '什么');
+    changed ||= text !== c.text;
+    return { ...c, text };
+  });
+  return changed ? out : cues;
+}
 
 /** The episode's Chinese alone, shown while its English is being made ([] without a saved track). */
 export async function chineseCues(video, log = console.log) {
@@ -272,7 +328,7 @@ export async function runYouTube({ imdbId, season, episode, log = console.log, t
   const { show } = track;
   const zh = simplified(track.cues);
   log(`Episode: ${show.name || imdbId} (${show.year || '?'})  ${videoLabel(video)}  [saved YouTube track, ${zh.length} lines]`);
-  if (zh !== track.cues) log('  converted from Traditional to Simplified Chinese');
+  if (zh !== track.cues) log('  converted to Simplified Chinese');
   const trouble = [];
   const done = (cues, mode, more = {}) => ({
     srt: cues && toSrt(cues),
@@ -286,10 +342,11 @@ export async function runYouTube({ imdbId, season, episode, log = console.log, t
     trouble,
     ...more,
   });
-  if (/^tt\d+$/.test(show.imdb || '')) {
+  const imdb = [show.imdb, SHOW_IMDB[imdbId]].find((n) => /^tt\d+$/.test(n || ''));
+  if (imdb) {
     let english = null;
     try {
-      english = await findEnglish({ show, video, zh, soundTags, trouble, log });
+      english = await findEnglish({ show: { ...show, imdb }, video, zh, soundTags, trouble, log });
     } catch (e) {
       trouble.push(`English search: ${e.message}`);
       log(`  English search failed: ${e.message}`);

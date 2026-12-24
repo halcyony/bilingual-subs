@@ -5,7 +5,7 @@ import { noteName, realNameOf, tellsVersion } from './names.js';
 import { parseVideoId, isEpisode, isYouTube, videoKey, videoLabel } from './episode.js';
 import { hasTrack } from './youtube.js';
 import { isAnimeId, resolveAnimeId } from './anime.js';
-import { countAnswer, isNuvioPhone } from './stats.js';
+import { countAnswer, isNuvioPhone, isNuvioTv } from './stats.js';
 import { LIMIT_REACHED } from './translate.js';
 
 // The subtitle URL handed to Stremio must be absolute and reachable from the
@@ -45,8 +45,12 @@ export const TRADITIONAL_FILE_NAME = 'Chinese-English.traditional.zh.ass';
 export const PINYIN_FILE_NAME = 'Chinese-English.pinyin.zh.ass';
 export const JYUTPING_FILE_NAME = 'Chinese-English.jyutping.zh.ass';
 
+// In Nuvio's TV app's list the SRT links carry ".wait": they are answered when
+// the subtitle is done (holdFor in bin/server.js). The app sends another user
+// agent when it downloads a subtitle, so the link itself has to say it.
 function subtitleUrl(video, filename, name = SUB_FILE_NAME) {
   const base = requestContext.getStore()?.baseUrl || `http://127.0.0.1:${config.port}`;
+  if (isNuvioTv(userAgent()) && name.endsWith('.srt')) name = name.replace('.', '.wait.');
   return `${base}/sub/${videoKey(video).replace(/:/g, '_')}/${filename ? b64url(filename) : '_'}/${name}`;
 }
 
@@ -152,13 +156,16 @@ export function buildAddon(log = console.log) {
     const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: label() }];
     // First, as the owner prefers it (2026-12-23): the same subtitle as ASS with
     // a larger Chinese line. The plain one follows, for players that ignore ASS sizes.
-    if (config.largeChinese) entries.unshift({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: label('large Chinese') });
+    // Not on Nuvio's TV app: it greys out its subtitle options for an ASS file, and
+    // reloads the video to show one (owner, 2026-12-25).
+    const large = config.largeChinese && !isNuvioTv(userAgent());
+    if (large) entries.unshift({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: label('large Chinese') });
     // Next entry: the same subtitle in the other timing group's timing,
     // labelled "... (alt timing)" where the player shows labels. Nuvio only
     // asks once per playback, so while the search is still running the entry
     // is listed anyway; if no second timing turns up, its link serves the main
     // file (see bin/server.js).
-    if (!youtube && (hasAlt || !ready)) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, guess && config.largeChinese ? LARGE_ALT_FILE_NAME : ALT_FILE_NAME), lang: config.subtitleLang, label: guess ? `${config.subtitleLabel} (out of sync? other version)` : `${config.subtitleLabel} (alt timing)` });
+    if (!youtube && (hasAlt || !ready)) entries.push({ id: `bilingual-alt-${videoKey(video)}`, url: subtitleUrl(video, filename, guess && large ? LARGE_ALT_FILE_NAME : ALT_FILE_NAME), lang: config.subtitleLang, label: guess ? `${config.subtitleLabel} (out of sync? other version)` : `${config.subtitleLabel} (alt timing)` });
     // Then the second best subtitle, searched only when its link is asked for.
     if (!youtube && config.nextEntry) entries.push({ id: `bilingual-next-${videoKey(video)}`, url: subtitleUrl(video, filename, NEXT_FILE_NAME), lang: config.subtitleLang, label: `${config.subtitleLabel} (wrong subtitle? try next)` });
     // Optional extras, made from the same subtitle when asked for (src/learn.js).

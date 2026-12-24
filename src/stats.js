@@ -17,7 +17,11 @@ export const OUTCOMES = ['ready', 'pending', 'empty'];
 // server log, v0.8-M3), and from Nuvio commit e290eab (22 Dec 2026) Android and
 // iOS both send "NuvioMobile/<version>". Counted as nuvio-android, the name the
 // stats already use.
-export const isNuvioPhone = (ua = '') => /^(Nuvio|NuvioMobile|okhttp)\//.test(ua);
+export const isNuvioPhone = (ua = '') => /^(Nuvio|NuvioTV|NuvioMobile|okhttp)\//.test(ua);
+
+// Nuvio's Android TV app, which also counts as a phone above: "Nuvio/1.1.1", and
+// "NuvioTV/..." from 1.2 (read in its source). Apple devices add "CFNetwork".
+export const isNuvioTv = (ua = '') => /^Nuvio(TV)?\//.test(ua) && !/CFNetwork/i.test(ua);
 
 // User agents seen in the server log (v0.8-M3): "Nuvio/1.1.1", "okhttp/4.12.0"
 // (Android), "ktor-client" (older iOS or desktop), "Mozilla/5.0 (Windows NT

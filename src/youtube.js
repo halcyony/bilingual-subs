@@ -83,6 +83,16 @@ async function savedTrack(video, log) {
   return cues.length ? { show, cues } : null;
 }
 
+const simplified = (cues) => (config.toSimplified && scriptOf(cues.map((c) => c.text).join('\n')).script === 'traditional'
+  ? cues.map((c) => ({ ...c, text: toSimplified(c.text) }))
+  : cues);
+
+/** The episode's Chinese alone, shown while its English is being made ([] without a saved track). */
+export async function chineseCues(video, log = console.log) {
+  const track = await savedTrack(video, log);
+  return track ? simplified(track.cues) : [];
+}
+
 export const hasTrack = async (video, log = console.log) => Boolean(await savedTrack(video, log));
 
 // The episode to prepare ahead: the next number of the season, or after the
@@ -260,12 +270,9 @@ export async function runYouTube({ imdbId, season, episode, log = console.log, t
   const track = await savedTrack(video, log);
   if (!track) throw noSubtitles([], 'no saved track');
   const { show } = track;
-  let zh = track.cues;
+  const zh = simplified(track.cues);
   log(`Episode: ${show.name || imdbId} (${show.year || '?'})  ${videoLabel(video)}  [saved YouTube track, ${zh.length} lines]`);
-  if (config.toSimplified && scriptOf(zh.map((c) => c.text).join('\n')).script === 'traditional') {
-    zh = zh.map((c) => ({ ...c, text: toSimplified(c.text) }));
-    log('  converted from Traditional to Simplified Chinese');
-  }
+  if (zh !== track.cues) log('  converted from Traditional to Simplified Chinese');
   const trouble = [];
   const done = (cues, mode, more = {}) => ({
     srt: cues && toSrt(cues),

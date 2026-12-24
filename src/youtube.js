@@ -15,9 +15,10 @@ import { scriptOf } from './detect.js';
 import { runningTotal, videoLabel, YOUTUBE_ID } from './episode.js';
 import { cleanEnglish } from './merge.js';
 import { downloadAndAnalyse, noSubtitles, prefilter, searchAll, selectForDownload, seriesMeta } from './pipeline.js';
+import { readable } from './layout.js';
 import { toSrt } from './subtitle.js';
 import { translationConfigured } from './translate.js';
-import { SHOW_IMDB } from './youtube-shows.js';
+import { showImdb, spokenIn } from './youtube-shows.js';
 
 const unzip = promisify(gunzip);
 
@@ -290,7 +291,7 @@ export const setTranslator = (fn) => {
 const NOTE = '[Machine-translated English]';
 
 // The track with machine-translated English, or null (the reason is logged).
-async function translated({ zh, title, trouble, log }) {
+async function translated({ zh, showId, title, trouble, log }) {
   if (!translationConfigured()) {
     log('  not translated: translation is off or not set up');
     return null;
@@ -298,7 +299,7 @@ async function translated({ zh, title, trouble, log }) {
   try {
     const translate = translator ?? (await import('./translate.js')).translateChineseCues;
     if (typeof translate !== 'function') throw new Error('Chinese to English translation is not available');
-    const t = await translate(zh, { title, log });
+    const t = await translate(zh, { title, log, show: showId, spoken: spokenIn(showId) });
     if (t?.lines?.length !== zh.length || !t.lines.some((l) => String(l || '').trim())) throw new Error('the translation does not match the track');
     const cues = zh.map((c, i) => ({ ...c, text: [c.text, String(t.lines[i] || '').replace(/\s+/g, ' ').trim()].filter(Boolean).join('\n') }));
     // Say once, at the start, that the English is machine-made.
@@ -331,7 +332,7 @@ export async function runYouTube({ imdbId, season, episode, log = console.log, t
   if (zh !== track.cues) log('  converted to Simplified Chinese');
   const trouble = [];
   const done = (cues, mode, more = {}) => ({
-    srt: cues && toSrt(cues),
+    srt: cues && toSrt(readable(cues, log)),
     altSrt: null,
     altShiftMs: null,
     mode,
@@ -342,7 +343,7 @@ export async function runYouTube({ imdbId, season, episode, log = console.log, t
     trouble,
     ...more,
   });
-  const imdb = [show.imdb, SHOW_IMDB[imdbId]].find((n) => /^tt\d+$/.test(n || ''));
+  const imdb = showImdb(imdbId, show);
   if (imdb) {
     let english = null;
     try {
@@ -362,7 +363,7 @@ export async function runYouTube({ imdbId, season, episode, log = console.log, t
     log('== Result: would machine-translate the track (translation turned off)');
     return done(null, 'would-translate', { degraded: true });
   }
-  const t = await translated({ zh, title: show.name || null, trouble, log });
+  const t = await translated({ zh, showId: imdbId, title: show.name || null, trouble, log });
   if (t) {
     log(`== Result: English translated by ${t.engine} (${t.cues.length} cues)`);
     return done(t.cues, 'translated', { chosen: { id: `track (${t.engine})`, ai: `machine-translated by ${t.engine}` }, degraded: true });

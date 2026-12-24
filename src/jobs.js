@@ -143,10 +143,9 @@ function release() {
   wake();
 }
 
-// Background work goes after viewers. A rebuild of a saved subtitle takes none
-// of the viewers' places: it starts only when no viewer's search is running or
-// waiting, one rebuild at a time. A viewer arriving meanwhile gets a place at
-// once.
+// A rebuild of a saved subtitle takes none of the viewers' places: rebuilds
+// have one of their own, so a viewer never waits for them. Other background
+// work (prefetch, the daily search) starts when nothing else runs.
 let asking = 0; // viewers' searches waiting for a background search of their title
 let rebuildRunning = false;
 const started = new Set(); // keys whose rebuild has started

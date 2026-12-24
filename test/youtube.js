@@ -339,6 +339,19 @@ await test("Nuvio's TV app: normal entries only, whose links wait for the transl
   }
 });
 
+await test('the translation is told the show and the language spoken', async () => {
+  importTracks({ 'huayu-spoken': show({ '1:1': episode(fitting) }, null), 'huayu-t9140': show({ '1:1': episode(fitting) }, null) });
+  const told = [];
+  youtube.setTranslator(async (cues, { show: id, spoken }) => { told.push([id, spoken]); return { engine: 'fake', lines: cues.map((_, i) => `line ${i}`) }; });
+  try {
+    await ask('huayu-spoken:1:1');
+    await ask('huayu-t9140:1:1');
+  } finally {
+    youtube.setTranslator(fakeTranslator);
+  }
+  assert.deepEqual(told, [['huayu-spoken', 'cantonese'], ['huayu-t9140', 'mandarin']]);
+});
+
 await test('English is paired onto the Chinese times; a sign with no Chinese gets its own cue', () => {
   const { cues, share } = youtube.pairEnglish(
     [{ start: 0, end: 2000, text: 'a' }, { start: 2000, end: 4000, text: 'b' }, { start: 9000, end: 10000, text: 'c' }],

@@ -5,6 +5,7 @@ import { isYouTube } from './episode.js';
 import { jobKey, onPlay, savedMode, searchAgain } from './jobs.js';
 import { readRecords, recordUpgrade } from './report.js';
 import { loadShow } from './youtube.js';
+import { showImdb } from './youtube-shows.js';
 
 // Better subtitle found (v0.14-M4). A title that only got a machine
 // translation, or no Chinese at all, is searched again for a human subtitle
@@ -101,7 +102,7 @@ export async function candidates(now = Date.now()) {
     if (!from) continue;
     if (isYouTube(item.video)) {
       const id = item.video.imdbId;
-      if (!searchable.has(id)) searchable.set(id, /^tt\d+$/.test((await loadShow(id, () => {}))?.imdb || ''));
+      if (!searchable.has(id)) searchable.set(id, Boolean(showImdb(id, await loadShow(id, () => {}))));
       if (!searchable.get(id)) continue;
     }
     out.push({ ...item, key, from });

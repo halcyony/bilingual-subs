@@ -23,3 +23,12 @@ export const SHOW_IMDB = {
   'huayu-t41464': 'tt12833836', // 隔世追凶 (2004)
   'huayu-t80935': 'tt10662838', // 射雕英雄传 (1994)
 };
+
+/** The show's IMDb number: the imported file's own, else the map's, else null. */
+export const showImdb = (id, show) => [show?.imdb, SHOW_IMDB[id]].find((n) => /^tt\d+$/.test(n || '')) || null;
+
+// Every imported show is a TVB drama. These three play with a Mandarin
+// soundtrack on YouTube, the rest in Cantonese (the Cinema add-on's own list,
+// data/youtube.json): it decides how names are spelled in English.
+const MANDARIN = new Set(['huayu-t7828', 'huayu-t108222', 'huayu-t9140']);
+export const spokenIn = (id) => (MANDARIN.has(id) ? 'mandarin' : 'cantonese');

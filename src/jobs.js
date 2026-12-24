@@ -157,7 +157,7 @@ async function idle() {
   while (running || waiting.length || asking || rebuildRunning) await new Promise((r) => idleWaiters.push(r));
 }
 async function rebuildTurn(key) {
-  await idle();
+  while (rebuildRunning) await new Promise((r) => idleWaiters.push(r));
   rebuildRunning = true;
   started.add(key);
 }

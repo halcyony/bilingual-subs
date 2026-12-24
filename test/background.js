@@ -92,21 +92,6 @@ await test('a viewer gets a place at once while rebuilds run, and only one rebui
   assert.deepEqual(await within(Promise.all(rebuilds), 'the rebuilds'), [true, true]);
 });
 
-await test('a rebuild waits while a viewer\'s search runs, the follow-up of a search too', async () => {
-  await saved(11, 12);
-  const open = hold(13);
-  m.titles.set(13, ['A']);
-  const viewer = jobs.ensure(video(13), null, quiet);
-  await until(() => searchesOf(13) === 1, 'the viewer');
-  const rebuild = jobs.refreshIfStale(video(11), null, quiet);
-  const followUp = jobs.refreshIfStale(video(12), null, quiet, {}, Promise.resolve());
-  await sleep(300);
-  assert.equal(searchesOf(11) + searchesOf(12), 0);
-  open();
-  await within(viewer, 'the viewer');
-  assert.deepEqual(await within(Promise.all([rebuild, followUp]), 'the rebuilds'), [true, true]);
-});
-
 await test('the rebuild after a report takes none of the viewers\' places', async () => {
   await saved(21);
   const zh = JSON.parse(readFileSync(file(21, 'meta.json'), 'utf8')).zh;

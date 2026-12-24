@@ -42,8 +42,10 @@ const notYear = (d) => d.length < 4 || !/^(19|20)/.test(d);
 // Up to four digits: long-running anime are numbered past 999 (One Piece 1165).
 export function episodeOf(name) {
   const n = String(name || '').replace(/\.(srt|ass|ssa|vtt|zip|rar|7z)$/i, '');
-  let m = n.match(/s(\d{1,2})[ ._-]*e(\d{1,4})(?:[ ._-]*(?:-|e|~)[ ._-]*e?(\d{1,4}))?/i);
-  if (m) return { season: +m[1], episodes: [+m[2], m[3] ? +m[3] : +m[2]] };
+  // A range is written E05-E06, E05E06 or E05-06 and goes up; "E03 - 720p"
+  // and "E12 - 7 Days" are one episode.
+  let m = n.match(/s(\d{1,2})[ ._-]*e(\d{1,4})(?:(?:-?e|-)(\d{1,4})(?![\dpi]))?/i);
+  if (m) return { season: +m[1], episodes: [+m[2], m[3] && notYear(m[3]) && +m[3] > +m[2] ? +m[3] : +m[2]] };
   m = n.match(/(?:^|[^\d])(\d{1,2})x(\d{1,3})(?:[^\d]|$)/i);
   if (m) return { season: +m[1], episodes: [+m[2], +m[2]] };
   m = n.match(/第\s*([\d一二三四五六七八九十]+)\s*季.*?第\s*([\d一二三四五六七八九十]+)\s*集/);
@@ -179,7 +181,7 @@ export function episodeTitleOf(name) {
 function titleText(name) {
   const n = String(name || '').replace(/\.(mkv|mp4|avi|m4v|ts|webm|srt|ass|ssa|vtt)$/i, '');
   const markers = [
-    /(?:^|[ ._\-[(])s\d{1,2}[ ._-]*e\d{1,3}(?:[ ._-]*(?:-|e|~)[ ._-]*e?\d{1,3})*(?=[ ._\-\])]|$)/i,
+    /(?:^|[ ._\-[(])s\d{1,2}[ ._-]*e\d{1,3}(?:(?:-?e|-)\d{1,3}(?![\dpi])|[ ._-]*[-~]?[ ._-]*e\d{1,3})*(?=[ ._\-\])]|$)/i,
     /(?:^|[ ._\-[(])\d{1,2}x\d{1,3}(?=[ ._\-\])]|$)/i,
     /(?:^|[ ._\-[(])(?:19|20)\d{2}[ ._-]\d{2}[ ._-]\d{2}(?=[ ._\-\])]|$)/,
     /(?:^|[ ._\-[(])e(?:p)?\d{1,3}(?=[ ._\-\])]|$)/i,

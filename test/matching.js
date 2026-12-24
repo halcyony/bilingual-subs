@@ -12,7 +12,7 @@ globalThis.fetch = async (url) => {
   return new Response(JSON.stringify({ data: [] }), { headers: { 'content-type': 'application/json' } });
 };
 
-const { episodeTitleOf, episodeTitlesMatch, nextEpisodeFilename, pickEpisodeFiles } = await import('../src/episode.js');
+const { episodeOf, episodeTitleOf, episodeTitlesMatch, nextEpisodeFilename, pickEpisodeFiles } = await import('../src/episode.js');
 const { search } = await import('../src/providers/opensubtitles.js');
 
 let passed = 0;
@@ -79,6 +79,25 @@ await test('next episode: guessed past language words, never past "Episode N"', 
   const to = { season: 1, episode: 4 };
   assert.equal(nextEpisodeFilename('Show.S01E03.KOREAN.1080p-GRP.mkv', from, to), 'Show.S01E04.KOREAN.1080p-GRP.mkv');
   assert.equal(nextEpisodeFilename('Show.S01E03.Episode.3.1080p-GRP.mkv', from, to), null);
+});
+
+// ---- 3. ranges ------------------------------------------------------------
+await test('a second number ends a range only when written and higher', () => {
+  const eps = (n) => episodeOf(n)?.episodes;
+  assert.deepEqual(eps('Show.S01E03 - 720p.srt'), [3, 3]);
+  assert.deepEqual(eps('Show.S01E03-1080i.srt'), [3, 3]);
+  assert.deepEqual(eps('Show.S01E03.720p.srt'), [3, 3]);
+  assert.deepEqual(eps('Show.S01E12 - 7 Days.srt'), [12, 12]);
+  assert.deepEqual(eps('Show - S01E03 - 12 Monkeys.srt'), [3, 3]);
+  assert.deepEqual(eps('Show.S01E12-07.srt'), [12, 12], 'lower: not a range');
+  assert.deepEqual(eps('Show.S01E03-2019.srt'), [3, 3], 'a year');
+  for (const n of ['Show.S01E05-E06.srt', 'Show.S01E05E06.srt', 'Show.S01E05-06.srt', 'Show.S01E05-06.ita.srt']) assert.deepEqual(eps(n), [5, 6], n);
+  assert.deepEqual(eps('House.S01E01-22.DVDRip.eng'), [1, 22]);
+  assert.equal(episodeTitleOf('Show.S01E12 - 7 Days.1080p'), '7 days');
+  assert.equal(episodeTitleOf('Show.S01E03 - 12 Monkeys.720p'), '12 monkeys');
+  assert.equal(episodeTitleOf('Show.S01E05-E06.Pilot.720p'), 'pilot');
+  assert.equal(episodeTitleOf('Show.S01E05E06.720p'), null);
+  for (const n of ['Show.S01E05.E06.720p', 'Show.S01E05 - E06.720p']) assert.equal(episodeTitleOf(n), null, `${n}: "E06" is no title`);
 });
 
 console.log(`\n${passed} passed`);

@@ -4,7 +4,7 @@
 // Fribb/anime-lists. Kitsu/MAL give every season its own entry; the list
 // says which IMDb show and which (TVDB-numbered) season that entry is.
 
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
 import { getBuffer } from './http.js';
@@ -34,32 +34,41 @@ function index(list) {
   return { kitsu, mal };
 }
 
+function parseList(text) {
+  const list = JSON.parse(text);
+  if (!Array.isArray(list)) throw new Error('not a list');
+  return list;
+}
+
 async function load(log) {
   const file = listFile();
-  let text = null;
+  let list = null;
   try {
     const s = await stat(file);
-    if (Date.now() - s.mtimeMs < MAX_AGE_MS) text = await readFile(file, 'utf8');
+    if (Date.now() - s.mtimeMs < MAX_AGE_MS) list = parseList(await readFile(file, 'utf8'));
   } catch {
-    // not downloaded yet
+    // not downloaded yet, or not readable: downloaded (again) below
   }
-  if (!text) {
+  if (!list) {
     try {
-      text = (await getBuffer(LIST_URL)).toString('utf8');
+      const text = (await getBuffer(LIST_URL)).toString('utf8');
+      // An error page must not replace a good copy, nor half a file.
+      list = parseList(text);
       await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, text);
+      await writeFile(`${file}.tmp`, text);
+      await rename(`${file}.tmp`, file);
       log(`[anime] downloaded the Kitsu/MAL → IMDb mapping list`);
     } catch (e) {
       // Fall back to an old copy rather than failing every anime request.
       try {
-        text = await readFile(file, 'utf8');
+        list ??= parseList(await readFile(file, 'utf8'));
         log(`[anime] mapping list refresh failed (${e.message}); using the saved copy`);
       } catch {
         throw new Error(`anime mapping list unavailable: ${e.message}`);
       }
     }
   }
-  return index(JSON.parse(text));
+  return index(list);
 }
 
 async function getMaps(log) {

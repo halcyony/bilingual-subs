@@ -18,10 +18,11 @@ export const SEARCH_TIMEOUT_MS = 12000;
 // plan. Unlock every source, AI translation & ad-free subs → sub.wyzie.io").
 // It is removed: it would also make the file look machine-translated.
 export function withoutAdvert(buf) {
-  const text = buf.toString('utf8');
+  // Read byte for byte, so a GBK or Big5 file survives it.
+  const text = buf.toString('latin1');
   const blocks = text.split(/\r?\n\r?\n/);
   const kept = blocks.filter((b) => !/sub\.wyzie\.(io|ru)|free plan/i.test(b));
-  return kept.length === blocks.length ? buf : Buffer.from(kept.join('\n\n'), 'utf8');
+  return kept.length === blocks.length ? buf : Buffer.from(kept.join('\n\n'), 'latin1');
 }
 
 const LANG = (code) => {

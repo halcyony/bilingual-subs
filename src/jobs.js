@@ -399,8 +399,13 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       log(`${labelOf(video, filename)} failed: ${e.message}`);
       // Only a clean "no subtitles exist" is worth remembering for hours.
       const ttlMs = e.code === 'NO_SUBTITLES' && !e.transient ? FAIL_TTL_MS : RETRY_TTL_MS;
-      await mkdir(config.resultsDir, { recursive: true });
-      await writeFile(failPath(key), JSON.stringify({ at: Date.now(), error: e.message, ttlMs }));
+      // A disk that is full or read-only must not turn this into a crash.
+      try {
+        await mkdir(config.resultsDir, { recursive: true });
+        await writeFile(failPath(key), JSON.stringify({ at: Date.now(), error: e.message, ttlMs }));
+      } catch (w) {
+        log(`${labelOf(video, filename)}: the failure could not be saved: ${w.message}`);
+      }
       return { ok: false, error: e.message, retryInMs: ttlMs };
     } finally {
       release();

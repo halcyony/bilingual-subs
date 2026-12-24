@@ -25,7 +25,7 @@ RUN set -eux; \
     if [ -x /out/alass-cli ]; then /out/alass-cli --version; fi
 
 # ---- add-on ---------------------------------------------------------------
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production \
     DATA_DIR=/data \

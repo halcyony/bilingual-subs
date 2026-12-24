@@ -312,6 +312,16 @@ await test('a retry joins missing lines less than 10 apart, and estimates what i
   assert.deepEqual(t.lines, zh(100).map((l, k) => (missing.includes(k) ? l : `KEPT-${k}`)), 'kept lines stay as they were');
 });
 
+await test('a line refused on its own is asked for twice, not again as its own half', async () => {
+  // 21 lines are a chunk of 20 and one of a single line.
+  fault = (items) => (has(items, 20) ? 'refusal' : null);
+  const t = await translate('lone', 21);
+  assert.deepEqual(asked().filter((a) => a.startsWith('20+')), ['20+1', '20+1']);
+  assert.deepEqual(t.lines.slice(0, 20), zh(20));
+  assert.equal(t.lines[20], '', 'left without Chinese');
+  assert.ok(logs.some((l) => /line.* 21-21: .* again; left without/.test(l)), logs.join('\n'));
+});
+
 await test('finished chunks are written while a title is still being translated', async () => {
   let midway = 0;
   await holding(180, async () => {

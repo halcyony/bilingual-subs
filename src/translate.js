@@ -473,6 +473,11 @@ async function claudeChunk(lines, from, count, title, notes, log, dir, run) {
     if (!r.bad) return run.keep(from, r.out);
   }
   if (run.stopped) return run.keep(from, r.out);
+  if (count === 1 && !r.capped) {
+    // Its half would be the same request a third time.
+    log(`  translation ${span(from, 1)}: ${r.bad} again; left without ${dir.language}`);
+    return run.keep(from, r.out, true);
+  }
   log(`  translation ${span(from, count)}: ${r.bad}${r.capped ? '' : ' again'}; asking in halves`);
   const half = Math.ceil(count / 2);
   for (const [f, n] of [[from, half], [from + half, count - half]]) {

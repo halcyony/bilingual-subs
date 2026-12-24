@@ -292,6 +292,11 @@ await test('Chinese to English: a form still in Chinese, or for one character, i
   await chinese(['NAME-坏，又来了。'], { show: 'huayu-old' });
   assert.doesNotMatch(notesRequest().messages[0].content, /FORM-坏/);
   assert.deepEqual(forms('huayu-old', 'zh-en'), { 'NAME-坏': 'FORM-9' });
+  // The old entry is set aside in the file, once, not thrown away.
+  const aside = () => JSON.parse(readFileSync(file('huayu-old', 'zh-en'), 'utf8')).setAside;
+  assert.deepEqual(aside(), [{ zh: 'NAME-坏', en: 'FORM-坏', episodes: 3, last: 1 }]);
+  await saveTerms('huayu-old', 'zh', 'en', { glossary: [good], lines: ['another episode'] });
+  assert.equal(aside().length, 1);
 
   // English to Chinese keeps its forms as before.
   await saveTerms('tt-en', 'en', 'zh', { glossary: [en('X', '字')], lines: ['one'] });

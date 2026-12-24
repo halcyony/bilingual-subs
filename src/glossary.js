@@ -5,6 +5,7 @@
 // logs/glossary/<show>.<from>-<to>.json:
 //   terms: [{ "<from>": "...", "<to>": "...", episodes, last, other? }]
 //   seen:  [hash of an episode's lines], so a cached episode is not counted twice
+//   setAside: saved entries that are no longer used (see usableTerm), kept as they were
 //
 // The first form saved for a term stays, until two later episodes' notes agree
 // on the same other form; `other` holds the forms one of them has given.
@@ -53,8 +54,10 @@ async function read(file, from, to) {
   } catch (e) {
     if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
   }
-  const terms = (Array.isArray(data?.terms) ? data.terms : [])
-    .filter((t) => form(t?.[from]) && form(t?.[to]) && usableTerm(t, from, to))
+  const all = (Array.isArray(data?.terms) ? data.terms : []).filter((t) => form(t?.[from]) && form(t?.[to]));
+  const setAside = [...(Array.isArray(data?.setAside) ? data.setAside : []), ...all.filter((t) => !usableTerm(t, from, to))];
+  const terms = all
+    .filter((t) => usableTerm(t, from, to))
     .map((t) => {
       const other = (Array.isArray(t.other) ? t.other : []).map(form).filter(Boolean);
       return {
@@ -65,7 +68,7 @@ async function read(file, from, to) {
         ...(other.length ? { other } : {}),
       };
     });
-  return { terms, seen: Array.isArray(data?.seen) ? data.seen.filter((h) => typeof h === 'string') : [] };
+  return { terms, setAside, seen: Array.isArray(data?.seen) ? data.seen.filter((h) => typeof h === 'string') : [] };
 }
 
 // Whether a term is said in these lines. English terms must stand as words of
@@ -148,7 +151,7 @@ async function add(file, { glossary, other, lines, from, to }) {
   const terms = [...byTerm.values()].sort(mostUsed).slice(0, MAX_TERMS);
   const seen = [...data.seen.filter((h) => h !== episode), episode].slice(-MAX_SEEN);
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(`${file}.tmp`, JSON.stringify({ terms, seen }, null, 2));
+  await writeFile(`${file}.tmp`, JSON.stringify({ terms, seen, ...(data.setAside.length ? { setAside: data.setAside } : {}) }, null, 2));
   await rename(`${file}.tmp`, file);
 }
 

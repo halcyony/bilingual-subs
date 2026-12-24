@@ -32,6 +32,8 @@ cp .env.example .env    # then fill in keys
 | `NEXT_ENTRY` | `false` leaves out the "(wrong subtitle? try next)" entry, which serves the second best subtitle (default on) |
 | `LARGE_CHINESE` | `false` leaves out the "(large Chinese)" entry, the same subtitle as ASS with the Chinese line 1.6 times the English one (default on) |
 | `SUB_HOLD_MS` | how long one try of a link in Nuvio's TV app waits for the subtitle (default 22000; the app gives up at 25 s and tries 3 times) |
+| `SEARCH_GRACE_MS`, `DOWNLOAD_GRACE_MS` | how much longer a viewer's search waits for its slowest site, and its slowest downloads, once enough is there (default 6000 each) |
+| `EASY_READING` | `false` keeps the exact times of the source files; on by default, lines too short to read stay on screen into the free time after them and tiny gaps are closed |
 | `SOUND_TAGS` | `false` removes hearing-impaired text (`[door slams]`, `(laughs)`, `JOHN:`) from the English line of merged subtitles (default: kept; a cue with only a sound description shows without Chinese) |
 | `FILL_GAPS` | `false` leaves English lines the Chinese file skips without Chinese (default: filled from another human Chinese file of the same video, when both files agree). Where the chosen file misses a whole stretch (CD1/CD2, a half file, a skipped scene), another human file fills it when its timing fits the English and there is further evidence that it is the same film |
 | `CLEAN_LINES` | `false` keeps adverts, translator credits and text mistakes as they are in the files (default: removed or repaired) |
@@ -125,6 +127,9 @@ How it behaves:
 * The first entry, `Chinese-English (large Chinese)`, is the same subtitle as an
   ASS file with a larger Chinese line, for players that honour ASS sizes. It is
   not listed on Nuvio's TV app, which turns its own subtitle options off for ASS.
+* A search does not wait for the slowest site once a Chinese and an English file
+  are there. What was left behind still loads, and the subtitle is built once
+  more in the background with everything; the better one is kept.
 * Results are saved in `results/` per movie and release filename, so the
   second time is instant. A saved subtitle played again after 7 days is
   rebuilt in the background (after 6 hours if a provider failed while it was

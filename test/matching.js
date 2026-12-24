@@ -119,4 +119,36 @@ await test('another language in Latin letters is not the English line', () => {
   }
 });
 
+// ---- 5. anime files --------------------------------------------------------
+await test('[NN], 第NN话 and a bare NN at the end are the episode', () => {
+  const eps = (n) => episodeOf(n)?.episodes;
+  for (const n of ['[Group][Show][07][1080p].ass', '[Group] Show [07v2].ass', '[Group] Show [720][07].ass', 'Show 第07话.ass', 'Show 第07話.srt', 'Show 第7回.srt', 'Show 第七集.srt', 'Show 07.ass', 'Show.07.srt', '07.ass', 'pack/07.ass', 'Show S2 07.ass']) {
+    assert.deepEqual(eps(n), [7, 7], n);
+  }
+  assert.deepEqual(episodeOf('Show 第2季 第07话.ass'), { season: 2, episodes: [7, 7] });
+  for (const n of ['Show [1080].srt', 'Show [720].srt', 'Show [2019].srt', 'Show.1080p.DDP5.1.srt', 'Show Season 02.zip', 'Show 01-12.zip', 'Show 01~12.zip', 'Show.2024.03.15.srt', '1234567.srt', 'Show.H.264.srt']) {
+    assert.equal(episodeOf(n), null, n);
+  }
+  assert.deepEqual(picked(names(['[G][Show][06].ass', '[G][Show][07].ass']), 1, 7), ['[G][Show][07].ass']);
+});
+
+// Japanese under the Chinese (made-up lines).
+const ja = ['こんにちは、行きましょう。', 'ここは本当に静かですね。', '彼は帰ると言いました。', '希望はいいものです。', '長い年月を過ごしました。'];
+
+await test('Chinese with Japanese under it: the Japanese is left out', () => {
+  const two = cues(under(ja));
+  assert.equal(classify(two).lang, 'zh');
+  assert.equal(two.length, 60);
+  assert.deepEqual(two.slice(0, 5).map((c) => c.text), zh);
+  const withKanaCue = [...cues(under(ja)), { start: 200000, end: 201000, text: ja[0] }];
+  assert.equal(classify(withKanaCue).lang, 'zh');
+  assert.equal(withKanaCue.length, 60, 'a cue of Japanese only is removed');
+  const japanese = cues(ja);
+  assert.equal(classify(japanese).lang, 'other');
+  assert.deepEqual(japanese.map((c) => c.text), cues(ja).map((c) => c.text), 'a Japanese file is left as it is');
+  const overEnglish = cues(ja.map((j, i) => `${j}\n${en[i]}`));
+  assert.equal(classify(overEnglish).lang, 'other');
+  assert.ok(overEnglish[0].text.includes(ja[0]));
+});
+
 console.log(`\n${passed} passed`);

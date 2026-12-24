@@ -37,6 +37,8 @@ function zhNumber(s) {
 // A four-digit number that looks like a year (19xx, 20xx) is not an episode.
 const notYear = (d) => d.length < 4 || !/^(19|20)/.test(d);
 
+const RESOLUTIONS = new Set([360, 480, 540, 576, 720, 1080, 2160]);
+
 // What episode(s) a subtitle file name refers to:
 //   { season, episodes: [from, to] } or null when the name carries no marker.
 // Up to four digits: long-running anime are numbered past 999 (One Piece 1165).
@@ -48,15 +50,23 @@ export function episodeOf(name) {
   if (m) return { season: +m[1], episodes: [+m[2], m[3] && notYear(m[3]) && +m[3] > +m[2] ? +m[3] : +m[2]] };
   m = n.match(/(?:^|[^\d])(\d{1,2})x(\d{1,3})(?:[^\d]|$)/i);
   if (m) return { season: +m[1], episodes: [+m[2], +m[2]] };
-  m = n.match(/第\s*([\d一二三四五六七八九十]+)\s*季.*?第\s*([\d一二三四五六七八九十]+)\s*集/);
+  m = n.match(/第\s*([\d一二三四五六七八九十]+)\s*季.*?第\s*([\d一二三四五六七八九十]+)\s*[集话話回]/);
   if (m) return { season: zhNumber(m[1]), episodes: [zhNumber(m[2]), zhNumber(m[2])] };
-  m = n.match(/第\s*([\d一二三四五六七八九十]+)\s*集/);
+  m = n.match(/第\s*([\d一二三四五六七八九十]+)\s*[集话話回]/);
   if (m) return { season: null, episodes: [zhNumber(m[1]), zhNumber(m[1])] };
   m = n.match(/(?:^|[^a-z])(?:ep?|episode)[ ._-]*(\d{1,4})(?:[^\d]|$)/i);
   if (m && notYear(m[1])) return { season: null, episodes: [+m[1], +m[1]] };
   // Anime fansub style: "[Group] Title - 02 (1080p)", "Title - 26v2 [ABCD]".
   m = n.match(/\s-\s*(\d{1,4})(?:v\d+)?(?=\s|$|[[(])/);
   if (m && notYear(m[1])) return { season: null, episodes: [+m[1], +m[1]] };
+  // "[Group][Title][07][1080p]"; a bracketed resolution is not an episode.
+  for (const b of n.matchAll(/\[(\d{2,4})(?:v\d+)?\]/g)) {
+    if (notYear(b[1]) && !RESOLUTIONS.has(+b[1])) return { season: null, episodes: [+b[1], +b[1]] };
+  }
+  // A bare two-digit number at the end: "Title 07", "07.ass". Not the end of
+  // a range, date or "5.10" ("01-12"), and not "Season 02" or "Part 02".
+  m = n.match(/(?<=^|[ ._\-/])(?<!(?:^|[ ._\-[(/])\d+[.\-~])(?<!(?:season|part|disc|vol)[ ._-]*)(\d{2})$/i);
+  if (m) return { season: null, episodes: [+m[1], +m[1]] };
   return null;
 }
 

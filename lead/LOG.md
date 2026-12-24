@@ -173,3 +173,4 @@ Process notes for the next lead
 - 2026-12-25 · owner · asleep; wants a night of work on this add-on without questions. Routine fixes and speed-ups may merge; matching rules, new costs, saved data and server settings wait for him. Yes to Node 22
 - 2026-12-25 · Claude (cloud manager chat) · v0.17.2 · PR #34 merged as 6ccce5a. Translation in chunks of 40 lines, measured on the server: 28 s against 63 s. Codex: 1 finding (no test for the default), fixed
 - 2026-12-25 · Claude (cloud manager chat) · v0.18 · briefs M1 to M5 committed, five builder agents dispatched, two review agents read the whole code
+- 2026-12-25 · Claude (cloud manager chat) · Node 22 · owner yes · Dockerfile and both workflows from Node 20 (no longer supported) to 22; the suite has been running on 22 in the cloud workspace all night

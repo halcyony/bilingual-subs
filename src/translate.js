@@ -6,7 +6,7 @@ import * as OpenCC from 'opencc-js';
 import { config } from './config.js';
 import { getJson } from './http.js';
 import { cached } from './cache.js';
-import { safeShow, loadTerms, saveTerms, withSaved } from './glossary.js';
+import { safeShow, loadTerms, saveTerms, withSaved, usableTerm } from './glossary.js';
 
 // Machine translation of an English subtitle into Simplified Chinese, for
 // titles with no Chinese subtitle anywhere, and of a Chinese subtitle into
@@ -61,7 +61,8 @@ async function readSpend({ strict = false } = {}) {
 
 // Changes are written one after another, through a temp file.
 let spendQueue = Promise.resolve();
-function changeSpend(fn) {
+// `written` runs once the change is in the file, before anything else reads it.
+function changeSpend(fn, written) {
   const done = spendQueue.then(async () => {
     const s = await readSpend();
     fn(s);
@@ -69,6 +70,7 @@ function changeSpend(fn) {
     const tmp = `${spendFile()}.tmp`;
     await writeFile(tmp, JSON.stringify(s));
     await rename(tmp, spendFile());
+    written?.();
     return s;
   });
   spendQueue = done.catch(() => {});
@@ -99,7 +101,7 @@ export function formatSpend({ month, usd, limitUsd, translations }) {
   return `${prefix}US$${usd.toFixed(2)}${limit}, ${translations} translations`;
 }
 
-export const addSpend = (usd) => (usd > 0 ? changeSpend((s) => { s.usd += usd; }) : Promise.resolve());
+export const addSpend = (usd, written) => (usd > 0 ? changeSpend((s) => { s.usd += usd; }, written) : Promise.resolve());
 
 const claudePrice = () => config.translate.claudePrices[config.translate.claudeModel] ?? config.translate.claudePrices.other;
 export const claudeCost = (usage = {}) => {
@@ -118,43 +120,61 @@ const deeplCost = (chars) => (deeplFree() ? 0 : (chars * config.translate.deeplU
 // notes per 120-line request, and about 65 tokens of answer a line (Haiku 5.5
 // thinks on most chunks: 18 Again S01E03, 925 cues, came back as 62,070
 // output tokens with notes, v0.9-M14). Chinese to English uses the same
-// figure for the answer: as many lines, and no longer ones. The dearer engine
-// counts, as DeepL can hand over to Claude.
-function estimateCost(lines, dir) {
-  const chars = lines.reduce((n, l) => n + l.length, 0);
+// figure for the answer: as many lines, and no longer ones. Claude is counted
+// for what it would really send: `jobs` ([from, count] per request), and the
+// notes unless they are kept from an earlier try (`withNotes`). DeepL takes
+// the whole title. The dearer engine counts, as DeepL can hand over to Claude.
+function estimateCost(lines, dir, jobs, withNotes) {
+  const length = (some) => some.reduce((n, l) => n + l.length, 0);
+  const chars = length(lines);
+  const sent = jobs.flatMap(([from, count]) => lines.slice(from, from + count));
+  let claude = 0;
   const costs = [];
   if (config.translate.deeplKey) costs.push(deeplCost(chars));
   if (config.translate.anthropicKey) {
     const p = claudePrice();
-    const notesIn = dir.tokens(chars) + lines.length + 300;
-    const notesOut = 6000;
-    const chunksIn = dir.tokens(chars) + lines.length * 15 + Math.ceil(lines.length / CHUNK) * 1000;
-    costs.push(((notesIn + chunksIn) * p.input + (notesOut + lines.length * 65) * p.output) / 1e6);
+    const notesIn = withNotes ? dir.tokens(chars) + lines.length + 300 : 0;
+    const notesOut = withNotes ? 6000 : 0;
+    const chunksIn = dir.tokens(length(sent)) + sent.length * 15 + jobs.length * 1000;
+    claude = ((notesIn + chunksIn) * p.input + (notesOut + sent.length * 65) * p.output) / 1e6;
+    costs.push(claude);
   }
-  return Math.max(0, ...costs);
+  return { claude, total: Math.max(0, ...costs) };
 }
 
 // The estimates of the translations running now: their cost is not all in the
-// spend file yet, so two titles at once can't pass the limit together. (What a
-// running one has already spent counts twice until it ends.)
+// spend file yet, so two titles at once can't pass the limit together. Each is
+// lowered as its requests are paid, so what is spent is not counted twice.
 const running = new Set();
 
-// Throws over the limit. Otherwise the estimate is held until the returned
-// function is called.
-async function checkLimit(lines, dir) {
+// Throws over the limit. Otherwise the estimate is held until release() is
+// called; paid(usd) takes off what is now in the spend file, and toClaude()
+// holds Claude's whole estimate again after DeepL gave up part way.
+async function checkLimit(lines, dir, jobs, withNotes) {
   const limit = config.translate.monthlyLimitUsd;
-  const spent = limit == null ? 0 : (await monthSpend()).usd;
-  // No await from here to the add, so two checks can't both miss each other.
-  const next = { usd: estimateCost(lines, dir) };
-  const others = [...running].reduce((n, r) => n + r.usd, 0);
-  if (limit == null || (limit > 0 && spent + others + next.usd <= limit)) {
-    running.add(next);
-    return () => running.delete(next);
-  }
-  const busy = others > 0 ? `, running translations about US$${others.toFixed(4)}` : '';
-  const e = new Error(`${LIMIT_REACHED}: US$${spent.toFixed(4)} of US$${limit} spent this month${busy}, this one about US$${next.usd.toFixed(4)}`);
-  e.code = 'TRANSLATE_LIMIT';
-  throw e;
+  const estimate = estimateCost(lines, dir, jobs, withNotes);
+  const next = { usd: estimate.total };
+  const hold = (spent) => {
+    const others = [...running].reduce((n, r) => n + r.usd, 0);
+    if (limit == null || (limit > 0 && spent + others + next.usd <= limit)) {
+      running.add(next);
+      return {
+        paid: (usd) => { next.usd = Math.max(0, next.usd - usd); },
+        toClaude: () => { next.usd = estimate.claude; },
+        release: () => running.delete(next),
+      };
+    }
+    const busy = others > 0 ? `, running translations about US$${others.toFixed(4)}` : '';
+    const e = new Error(`${LIMIT_REACHED}: US$${spent.toFixed(4)} of US$${limit} spent this month${busy}, this one about US$${next.usd.toFixed(4)}`);
+    e.code = 'TRANSLATE_LIMIT';
+    throw e;
+  };
+  if (limit == null) return hold(0);
+  // In the spend queue, so two checks can't miss each other, and no request is
+  // written down and taken off its estimate between the read and the sum.
+  const check = spendQueue.then(async () => hold((await readSpend()).usd));
+  spendQueue = check.catch(() => {});
+  return check;
 }
 
 // ---- DeepL ----------------------------------------------------------------
@@ -196,7 +216,8 @@ async function deepl(lines, dir) {
       if (e.status === 456) throw new QuotaError('DeepL allowance used up');
       throw e;
     }
-    await addSpend(deeplCost(batch.reduce((n, l) => n + l.length, 0)));
+    const cost = deeplCost(batch.reduce((n, l) => n + l.length, 0));
+    await addSpend(cost, () => dir.paid(cost));
     const got = (res.translations || []).map((t) => t.text);
     if (got.length !== batch.length) throw new Error(`DeepL returned ${got.length} lines for ${batch.length}`);
     const done = got.map((t, k) => untag(t, i + k));
@@ -386,9 +407,11 @@ function newRun(lines, saved) {
     error: null, // an error that ends the title
     lastError: null, // the last failed request
     // Takes over an answer for the lines from `from`; `final` when its missing
-    // lines are not asked for again.
+    // lines are not asked for again. A line kept from an earlier try stays, also
+    // when it was sent again between two missing ones.
     keep(from, answer, final = false) {
       answer.forEach((t, k) => {
+        if (lines[from + k] && saved[from + k] !== undefined) return;
         if (t !== null) {
           run.out[from + k] = t;
           run.lost.delete(from + k);
@@ -400,26 +423,31 @@ function newRun(lines, saved) {
   return run;
 }
 
-// The stretches of a chunk still to be asked for: all of it, unless an earlier
-// try already translated some of its lines.
+// Missing lines fewer than this many lines apart are asked for in one request.
+const JOIN_UNDER = 10;
+
+// What to ask for of the `count` lines from `from`, as [from, count] stretches:
+// all of them, unless some are already translated. Then only the missing lines,
+// with near ones joined (never more than a chunk in one request).
 function toAsk(lines, out, from, count) {
-  const done = (i) => Boolean(lines[i]) && out[i] !== null;
-  const all = Array.from({ length: Math.min(count, lines.length - from) }, (_, k) => from + k);
-  if (!all.some(done)) return [[from, all.length]];
+  const end = Math.min(from + count, lines.length);
+  const whole = end - from <= CHUNK && !lines.slice(from, end).some((l, k) => l && out[from + k] !== null);
+  if (whole) return [[from, end - from]];
   const stretches = [];
-  let first = null;
-  let last = null;
-  for (const i of all) {
-    if (done(i)) {
-      if (first !== null) stretches.push([first, last - first + 1]);
-      first = null;
-    } else if (lines[i]) {
-      first ??= i;
-      last = i;
-    }
+  for (let i = from; i < end; i++) {
+    if (!lines[i] || out[i] !== null) continue;
+    const s = stretches.at(-1);
+    if (s && i - (s[0] + s[1] - 1) < JOIN_UNDER && i - s[0] < CHUNK) s[1] = i - s[0] + 1;
+    else stretches.push([i, 1]);
   }
-  if (first !== null) stretches.push([first, last - first + 1]);
   return stretches;
+}
+
+// The requests of one try: every chunk, or, with lines kept from an earlier
+// try (`saved`), the stretches of the whole title that are missing.
+function jobsFor(lines, saved) {
+  if (Object.keys(saved).length) return toAsk(lines, newRun(lines, saved).out, 0, lines.length);
+  return Array.from({ length: Math.ceil(lines.length / CHUNK) }, (_, k) => [k * CHUNK, Math.min(CHUNK, lines.length - k * CHUNK)]);
 }
 
 // One chunk: asked again once if the answer looks misnumbered or the request
@@ -445,6 +473,11 @@ async function claudeChunk(lines, from, count, title, notes, log, dir, run) {
     if (!r.bad) return run.keep(from, r.out);
   }
   if (run.stopped) return run.keep(from, r.out);
+  if (count === 1 && !r.capped) {
+    // Its half would be the same request a third time.
+    log(`  translation ${span(from, 1)}: ${r.bad} again; left without ${dir.language}`);
+    return run.keep(from, r.out, true);
+  }
   log(`  translation ${span(from, count)}: ${r.bad}${r.capped ? '' : ' again'}; asking in halves`);
   const half = Math.ceil(count / 2);
   for (const [f, n] of [[from, half], [from + half, count - half]]) {
@@ -472,7 +505,8 @@ async function askClaude(lines, from, count, title, notes, dir) {
     messages: [{ role: 'user', content: `${before.length ? `${before.join('\n')}\n\n` : ''}Translate:\n${JSON.stringify(items)}` }],
   });
   try {
-    await addSpend(claudeCost(res.usage));
+    const cost = claudeCost(res.usage);
+    await addSpend(cost, () => dir.paid(cost));
   } catch (e) {
     e.spendNotSaved = true; // asking again would spend money nobody counts
     throw e;
@@ -534,7 +568,8 @@ async function showNotes(lines, title, dir, saved) {
     output_config: { effort: 'low', format: { type: 'json_schema', schema: dir.notesSchema } },
     messages: [{ role: 'user', content: dir.notesPrompt(title, lines.filter(Boolean).join('\n')) + earlier }],
   });
-  await addSpend(claudeCost(res.usage));
+  const cost = claudeCost(res.usage);
+  await addSpend(cost, () => dir.paid(cost));
   if (res.stop_reason !== 'end_turn') throw new Error(`stopped early (${res.stop_reason})`);
   const notes = JSON.parse(res.content.find((b) => b.type === 'text')?.text);
   if (typeof notes?.summary !== 'string' || !Array.isArray(notes.glossary)) throw new Error('notes not in the asked form');
@@ -542,9 +577,12 @@ async function showNotes(lines, title, dir, saved) {
 }
 
 // ---- A title that failed --------------------------------------------------
-// The lines a failed try did translate are kept for the next one, with its show
+// The lines a try has translated are kept for the next one, with its show
 // notes: translate-<hash>.part.json in the cache folder, one per title, chunk
-// size and model. Dropped once the title is saved, and after 7 days.
+// size and model. Written every SAVE_EVERY requests (so a restart pays for
+// little twice), after the last one and when the title fails. Dropped once the
+// title is saved, and after 7 days.
+const SAVE_EVERY = 5;
 
 const PART_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PART_FILE = /^translate-[0-9a-f]{40}\.part\.json(\.tmp)?$/;
@@ -577,7 +615,7 @@ async function loadPart(key, lines) {
   }
 }
 
-async function savePart(key, lines, out, notes, log) {
+async function savePart(key, lines, out, notes, log, say = true) {
   if (!config.cacheDir) return;
   const done = Object.fromEntries(out.map((t, i) => [i, t]).filter(([i, t]) => lines[i] && t !== null));
   const count = Object.keys(done).length;
@@ -587,7 +625,7 @@ async function savePart(key, lines, out, notes, log) {
     const file = partFile(key);
     await writeFile(`${file}.tmp`, JSON.stringify({ source: sha1(JSON.stringify(lines)), lines: done, notes }));
     await rename(`${file}.tmp`, file);
-    log(`  translation: ${count} finished line(s) kept for the next try`);
+    if (say) log(`  translation: ${count} finished line(s) kept for the next try`);
   } catch (e) {
     log(`  translation: finished lines not kept: ${e.message}`);
   }
@@ -683,27 +721,31 @@ async function claude(key, lines, title, log, dir, show, part) {
       log(`  translation notes failed: ${e.message}; translating without notes`);
     }
   }
-  const asWritten = notes; // kept if this try fails
+  if (notes) notes = { ...notes, glossary: notes.glossary.filter((g) => usableTerm(g, dir.src, dir.dst)) };
+  const asWritten = notes; // kept with the finished lines
   let text = notes ? dir.notesText(notes) : null;
   // Read again: another episode may have saved terms while the notes were written.
   const saved = await terms();
   if (saved.length) {
-    const { fixed, sent } = withSaved(notes?.glossary ?? [], saved, lines, dir.src, dir.dst);
+    const { fixed, other, sent } = withSaved(notes?.glossary ?? [], saved, lines, dir.src, dir.dst);
     if (notes) {
       text = dir.notesText({ ...notes, glossary: sent });
-      notes = { ...notes, glossary: fixed }; // kept with the translation
+      // Kept with the translation; `other` for saveTerms.
+      notes = { ...notes, glossary: fixed, ...(other.length ? { other } : {}) };
     } else if (sent.length) {
       text = formsText(sent, dir.src, dir.dst, dir.language);
     }
   }
-  const starts = [];
-  for (let from = 0; from < lines.length; from += CHUNK) starts.push(from);
+  const jobs = jobsFor(lines, part.lines);
   const run = newRun(lines, part.lines);
-  const chunk = async (from) => {
-    for (const [f, n] of toAsk(lines, run.out, from, CHUNK)) {
-      // Nothing left to ask for in this chunk.
-      if (n > 0) await claudeChunk(lines, f, n, title, text, log, dir, run);
-    }
+  // Writes go one after another, as they share the temporary file.
+  let saving = Promise.resolve();
+  const save = (say) => (saving = saving.then(() => savePart(key, lines, run.out, asWritten, log, say)));
+  let finished = 0;
+  const chunk = async ([from, count]) => {
+    for (const [f, n] of toAsk(lines, run.out, from, count)) await claudeChunk(lines, f, n, title, text, log, dir, run);
+    finished++;
+    if (finished % SAVE_EVERY === 0 || finished === jobs.length) save(false);
   };
   const fail = (e) => {
     run.error ??= e;
@@ -713,26 +755,27 @@ async function claude(key, lines, title, log, dir, show, part) {
   // Several chunks at a time: they only share the source lines, not each other's output.
   let next = 0;
   await Promise.all(
-    Array.from({ length: Math.min(PARALLEL, starts.length) }, async () => {
-      while (next < starts.length && !run.stopped) {
-        const from = starts[next++];
+    Array.from({ length: Math.min(PARALLEL, jobs.length) }, async () => {
+      while (next < jobs.length && !run.stopped) {
+        const job = jobs[next++];
         try {
-          await chunk(from);
+          await chunk(job);
         } catch (e) {
-          if (e.status === 429) rateLimited.push(from);
+          if (e.status === 429) rateLimited.push(job);
           else fail(e);
         }
       }
     }),
   );
   // Told to slow down: the chunks that were refused go one at a time.
-  for (const from of rateLimited.sort((x, y) => x - y)) {
+  for (const job of rateLimited.sort((x, y) => x[0] - y[0])) {
     if (run.stopped) break;
-    await chunk(from).catch(fail);
+    await chunk(job).catch(fail);
   }
+  await saving; // nothing is written after the title is saved and the file dropped
   const missing = run.out.filter((l) => l === null).length;
   if (run.error || missing > lines.length * 0.05) {
-    await savePart(key, lines, run.out, asWritten, log);
+    await save(true);
     const why = run.lastError ? `; last error: ${run.lastError.message}` : '';
     throw run.error ?? new Error(`Claude left ${missing} of ${lines.length} lines untranslated${why}`);
   }
@@ -741,13 +784,14 @@ async function claude(key, lines, title, log, dir, show, part) {
 
 // ---- Both -----------------------------------------------------------------
 
-async function translateLines(key, lines, title, log, dir, show, part) {
+async function translateLines(key, lines, title, log, dir, show, part, hold) {
   if (config.translate.deeplKey) {
     try {
       return { engine: 'DeepL', lines: await deepl(lines, dir) };
     } catch (e) {
       if (!config.translate.anthropicKey) throw e;
       log(`  DeepL ${e instanceof QuotaError ? 'allowance' : 'failed'}: ${e.message}; using ${config.translate.claudeModel}`);
+      hold.toClaude();
     }
   }
   // The notes are kept with the translation, so a cached one never pays for them again.
@@ -761,21 +805,21 @@ async function translateCached(key, file, lines, title, log, dir, show) {
     const part = await loadPart(key, lines);
     // A cached translation costs nothing, so the limit is only checked here.
     // DeepL translates the whole title again; Claude only what is missing.
-    const release = await checkLimit(config.translate.deeplKey ? lines : lines.filter((_, i) => part.lines[i] === undefined), dir);
+    const hold = await checkLimit(lines, dir, jobsFor(lines, part.lines), !part.notes);
     try {
-      const t = await translateLines(key, lines, title, log, dir, show, part);
+      const t = await translateLines(key, lines, title, log, { ...dir, paid: hold.paid }, show, part, hold);
       const s = await changeSpend((sp) => { sp.translations++; }).catch(() => null);
       if (s) log(`  translation spend this month: US$${s.usd.toFixed(4)} (${s.translations} translation(s))`);
       return [{ name: file, data: Buffer.from(JSON.stringify(t)) }];
     } finally {
-      release();
+      hold.release();
     }
   });
   await dropPart(key); // the title is saved
   const t = JSON.parse(files[0].data.toString('utf8'));
   if (hit) log(`  cached translation (${t.engine})`);
   // The show keeps this episode's terms, from a cached translation too.
-  if (show && Array.isArray(t.notes?.glossary)) await saveTerms(show, dir.src, dir.dst, { glossary: t.notes.glossary, lines, log });
+  if (show && Array.isArray(t.notes?.glossary)) await saveTerms(show, dir.src, dir.dst, { glossary: t.notes.glossary, other: t.notes.other, lines, log });
   return t;
 }
 

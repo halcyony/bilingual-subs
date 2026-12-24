@@ -91,8 +91,8 @@ export function layout(cues, options = {}) {
 }
 
 /** layout() as the finished subtitles get it: as they are with EASY_READING=false. */
-export function readable(cues, log = () => {}) {
-  if (!config.easyReading) return cues;
+export function readable(cues, log = () => {}, on = config.easyReading) {
+  if (!on) return cues;
   const { cues: out, counts } = layout(cues);
   log(`== Easier reading: ${counts.lengthened} line(s) kept longer, ${counts.gapsClosed} small gap(s) closed`);
   return out;

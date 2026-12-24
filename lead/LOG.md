@@ -177,3 +177,7 @@ Process notes for the next lead
 - 2026-12-25 · Claude (cloud manager chat) · v0.17.3 · PR #36 merged as 96b9cf0, live. A failed write no longer ends the server; Wyzie's key stays out of the log. Codex: no findings
 - 2026-12-25 · Claude (cloud manager chat) · Node 22 · PR #35 merged as cb4c32d, live. Codex: no findings
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.0 · M1, M2, M4 to M8 merged locally, suite exit 0 (28 files). M8 stopped on a conflict in its brief; the lead chose one own place for rebuilds. v0.18-M3 (timing) and v0.19-M1 (matching) are built but change what is accepted, so they wait for the owner
+- 2026-12-25 · Claude (cloud manager chat) · v0.18.0 · PR #37 merged as 26a00a3, live. Codex: no findings; a fresh Claude review of the merged whole found 7, one high (the second-best subtitle could stick after a slow search)
+- 2026-12-25 · Claude (cloud manager chat) · v0.18.1 · fixes findings 1, 2, 4 and 5 of that review; 3, 6 and 7 are v0.18-M9. Two expectations in test/slow-sites.js, written the same night, were corrected
+- 2026-12-25 · Claude (cloud manager chat) · v0.18.1 · PR #39 merged as 4fd5958, live (deploy run 51669481988 green). Codex: no findings
+- 2026-12-25 · builder-10 · v0.18-M9 · DONE 01c6fdf; the lead changed two things: unusable saved names are set aside, not removed, and a lone refused line is asked for twice, not three times

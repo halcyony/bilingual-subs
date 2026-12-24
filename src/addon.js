@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, VERSION } from './config.js';
-import { ensure, status, jobKey, refreshIfStale, prefetchNext } from './jobs.js';
+import { ensure, status, jobKey, refreshIfStale, prefetchNext, stillImproving } from './jobs.js';
 import { noteName, realNameOf, tellsVersion } from './names.js';
 import { parseVideoId, isEpisode, isYouTube, videoKey, videoLabel } from './episode.js';
 import { hasTrack } from './youtube.js';
@@ -182,7 +182,7 @@ export function buildAddon(log = console.log) {
     // Android app cache answers on disk). While the search runs the list must
     // not be kept at all, so the next request can show the alternative-timing
     // entry or drop it.
-    return ready ? { subtitles: entries, cacheMaxAge: 6 * 3600 } : { subtitles: entries, noStore: true };
+    return ready && !stillImproving(video, filename) ? { subtitles: entries, cacheMaxAge: 6 * 3600 } : { subtitles: entries, noStore: true };
   };
   return {
     manifest,

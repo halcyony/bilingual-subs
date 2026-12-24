@@ -8,7 +8,7 @@ import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
-import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchesSettled } from '../src/jobs.js';
+import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchesSettled, stillImproving } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { isYouTube, parseVideoId, videoLabel } from '../src/episode.js';
 import { chineseCues } from '../src/youtube.js';
@@ -195,7 +195,8 @@ const serveSub = (ass) => async (req, res) => {
   // A finished file may be kept for an hour; it can still be rebuilt later.
   if (result?.ok) {
     const srt = await readFile(wantsAlt && result.altFile ? result.altFile : result.file);
-    set('Cache-Control', 'max-age=3600');
+    // Not while a better one may follow within the minute.
+    set('Cache-Control', stillImproving(video, filename) ? 'no-store' : 'max-age=3600');
     return send(srt);
   }
   set('Cache-Control', 'no-store');

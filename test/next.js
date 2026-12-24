@@ -356,6 +356,26 @@ await test('an older result made without sound tags is still recognised, from th
   m.tagged = false;
 });
 
+await test('an older result made before lines were kept on screen longer is still recognised', async () => {
+  const { DEFAULTS } = await import('../src/layout.js');
+  DEFAULTS.minMs = 2000; // the mock's cues last 1.5 s
+  try {
+    m.titles.set(20, ['A', 'B']);
+    config.easyReading = false;
+    await jobs.ensure(video(20), null, quiet);
+    config.easyReading = true;
+    const old = read(file(20, 'srt'));
+    writeFileSync(file(20, 'meta.json'), JSON.stringify({ at: Date.now(), mode: 'bilingual' }));
+    const other = await jobs.ensureNext(video(20), null, quiet);
+    assert.equal(other.ok, true);
+    assert.equal(read(file(20, 'srt')), old);
+    assert.match(read(other.file), old.includes('甲') ? /乙/ : /甲/);
+  } finally {
+    DEFAULTS.minMs = 1000;
+    config.easyReading = true;
+  }
+});
+
 srv.close();
 m.restore();
 console.log(`\n${passed} passed`);

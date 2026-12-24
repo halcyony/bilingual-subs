@@ -339,6 +339,19 @@ await test("Nuvio's TV app: normal entries only, whose links wait for the transl
   }
 });
 
+await test('the translation is told the show and the language spoken', async () => {
+  importTracks({ 'huayu-spoken': show({ '1:1': episode(fitting) }, null), 'huayu-t9140': show({ '1:1': episode(fitting) }, null) });
+  const told = [];
+  youtube.setTranslator(async (cues, { show: id, spoken }) => { told.push([id, spoken]); return { engine: 'fake', lines: cues.map((_, i) => `line ${i}`) }; });
+  try {
+    await ask('huayu-spoken:1:1');
+    await ask('huayu-t9140:1:1');
+  } finally {
+    youtube.setTranslator(fakeTranslator);
+  }
+  assert.deepEqual(told, [['huayu-spoken', 'cantonese'], ['huayu-t9140', 'mandarin']]);
+});
+
 await test('English is paired onto the Chinese times; a sign with no Chinese gets its own cue', () => {
   const { cues, share } = youtube.pairEnglish(
     [{ start: 0, end: 2000, text: 'a' }, { start: 2000, end: 4000, text: 'b' }, { start: 9000, end: 10000, text: 'c' }],
@@ -358,6 +371,61 @@ await test('an English line over three Chinese cues shows under all three', () =
   const { cues, share } = youtube.pairEnglish(zh6, [{ start: 0, end: 3000, text: 'first' }, { start: 3000, end: 6000, text: 'second' }]);
   assert.deepEqual(cues.map((c) => c.text), ['z0\nfirst', 'z1\nfirst', 'z2\nfirst', 'z3\nsecond', 'z4\nsecond', 'z5\nsecond']);
   assert.equal(share, 1);
+});
+
+const { SHOW_IMDB } = await import('../src/youtube-shows.js');
+const tidied = (...texts) => youtube.tidyTrack(texts.map((text, i) => ({ start: i * 1000, end: i * 1000 + 900, text }))).map((c) => c.text);
+
+await test('tidy: half-width punctuation next to Chinese becomes full-width', () => {
+  assert.deepEqual(tidied('你好, 我们走', '真的?', '阿明, Tina来了', 'Tina, 你好', '他说…, 好'), ['你好，我们走', '真的？', '阿明，Tina来了', 'Tina，你好', '他说…，好']);
+});
+
+await test('tidy: English inside a Chinese line, numbers and English lines keep their punctuation', () => {
+  assert.deepEqual(tidied('YES, SIR 长官', '有1,000元', 'What, me?'), ['YES, SIR 长官', '有1,000元', 'What, me?']);
+});
+
+await test('tidy: small forms, full-width letters, runs of wide spaces and tabs', () => {
+  assert.deepEqual(tidied('好﹐走﹑来︰看﹗', '看Ａ座ｂ９', '再见\u3000\u3000\u3000再见', '指挥,\t派驻'), ['好，走、来：看！', '看A座b9', '再见\u3000再见', '指挥，派驻']);
+});
+
+await test('tidy: only a cue of shapes goes; one character, lyrics and a web address stay', () => {
+  const texts = ['好', '？', '（你好）', 'John.com上市'];
+  assert.deepEqual(tidied('▂', ...texts), texts);
+});
+
+await test('tidy: a cue under 0.3 s is held to 0.5 s, never past the next start; starts stay', () => {
+  const at = (cues) => youtube.tidyTrack(cues.map(([start, end]) => ({ start, end, text: '好' }))).map((c) => [c.start, c.end]);
+  assert.deepEqual(at([[0, 100], [2000, 2100], [2400, 2450], [2450, 3000], [5000, 5300]]), [[0, 500], [2000, 2400], [2400, 2450], [2450, 3000], [5000, 5300]]);
+});
+
+await test('a read track is tidied and written the Mainland way; the saved file stays', async () => {
+  const lines = ['你看著甚麼, 這裡很著名', '▂'];
+  importTracks({ 'huayu-tidy': show({ '1:1': episode([[1000, 900, lines[0]], [3000, 900, lines[1]], [5000, 900, '我們走了'], [7000, 900, '這個地方真的很安靜，他說他會回來的。']]) }) });
+  const cues = await youtube.chineseCues(parseVideoId('huayu-tidy:1:1'), () => {});
+  assert.deepEqual(cues.map((c) => c.text), ['你看着什么，这里很著名', '我们走了', '这个地方真的很安静，他说他会回来的。']);
+  assert.equal(stored('huayu-tidy').episodes['1:1'].cues[0][2], lines[0]);
+});
+
+await test('every number in the show map is an IMDb number of a Cinema show', () => {
+  for (const [id, imdb] of Object.entries(SHOW_IMDB)) {
+    assert.match(id, /^huayu-[a-z0-9]+$/);
+    assert.match(imdb, /^tt\d{7,8}$/);
+  }
+});
+
+await test('the show map gives a missing IMDb number, and never replaces one', async () => {
+  const searchOnly = (id) => youtube.runYouTube({ imdbId: id, season: 1, episode: 1, translate: false, log: () => {} });
+  importTracks({ 'huayu-mapped': show({ '1:1': episode(fitting) }, null), 'huayu-own': show({ '1:1': episode(fitting) }) });
+  assert.equal((await searchOnly('huayu-mapped')).mode, 'would-translate');
+  SHOW_IMDB['huayu-mapped'] = `tt${IMDB}`;
+  SHOW_IMDB['huayu-own'] = 'tt9999999';
+  try {
+    assert.equal((await searchOnly('huayu-mapped')).mode, 'merged');
+    assert.equal((await searchOnly('huayu-own')).mode, 'merged');
+  } finally {
+    delete SHOW_IMDB['huayu-mapped'];
+    delete SHOW_IMDB['huayu-own'];
+  }
 });
 
 console.log(`\n${passed} passed`);

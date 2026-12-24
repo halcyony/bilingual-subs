@@ -15,6 +15,7 @@ export const OPTIONS = [
   { key: 'fillGaps', label: 'Fill gaps', kind: 'bool', help: 'Fill lines missing Chinese from a second Chinese file.' },
   { key: 'toSimplified', label: 'Convert to Simplified', kind: 'bool', help: 'Show Traditional Chinese as Simplified.' },
   { key: 'cleanLines', label: 'Remove adverts and credits', kind: 'bool', help: 'Also repairs punctuation and stray codes in the Chinese.' },
+  { key: 'easyReading', label: 'Easier reading', kind: 'bool', help: 'Short lines stay on screen a little longer when nothing follows, and tiny gaps are closed.' },
   { key: 'entryTraditional', label: 'Traditional Chinese entry', kind: 'bool', help: 'An extra subtitle choice.' },
   { key: 'entryPinyin', label: 'Pinyin entry', kind: 'bool', help: 'An extra choice with pinyin above the Chinese.' },
   { key: 'entryJyutping', label: 'Jyutping entry', kind: 'bool', help: 'An extra choice with the Cantonese reading of the written Chinese.' },

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
@@ -6,6 +6,7 @@ import * as OpenCC from 'opencc-js';
 import { config } from './config.js';
 import { getJson } from './http.js';
 import { cached } from './cache.js';
+import { safeShow, loadTerms, saveTerms, withSaved } from './glossary.js';
 
 // Machine translation of an English subtitle into Simplified Chinese, for
 // titles with no Chinese subtitle anywhere, and of a Chinese subtitle into
@@ -133,13 +134,25 @@ function estimateCost(lines, dir) {
   return Math.max(0, ...costs);
 }
 
+// The estimates of the translations running now: their cost is not all in the
+// spend file yet, so two titles at once can't pass the limit together. (What a
+// running one has already spent counts twice until it ends.)
+const running = new Set();
+
+// Throws over the limit. Otherwise the estimate is held until the returned
+// function is called.
 async function checkLimit(lines, dir) {
   const limit = config.translate.monthlyLimitUsd;
-  if (limit == null) return;
-  const spent = (await monthSpend()).usd;
-  const next = estimateCost(lines, dir);
-  if (limit > 0 && spent + next <= limit) return;
-  const e = new Error(`${LIMIT_REACHED}: US$${spent.toFixed(4)} of US$${limit} spent this month, this one about US$${next.toFixed(4)}`);
+  const spent = limit == null ? 0 : (await monthSpend()).usd;
+  // No await from here to the add, so two checks can't both miss each other.
+  const next = { usd: estimateCost(lines, dir) };
+  const others = [...running].reduce((n, r) => n + r.usd, 0);
+  if (limit == null || (limit > 0 && spent + others + next.usd <= limit)) {
+    running.add(next);
+    return () => running.delete(next);
+  }
+  const busy = others > 0 ? `, running translations about US$${others.toFixed(4)}` : '';
+  const e = new Error(`${LIMIT_REACHED}: US$${spent.toFixed(4)} of US$${limit} spent this month${busy}, this one about US$${next.usd.toFixed(4)}`);
   e.code = 'TRANSLATE_LIMIT';
   throw e;
 }
@@ -236,7 +249,24 @@ const system = (title, notes) =>
     ...(notes ? ['', 'Notes on the whole episode, written before translating it:', notes] : []),
   ].join('\n');
 
-const englishSystem = (title, notes) =>
+// How names are written in English. With the language spoken known (`spoken`),
+// the prompts say which; without it they are as they always were.
+const NAMES = {
+  cantonese: {
+    system: "This is a Hong Kong drama. Names take their usual Hong Kong (Cantonese) spelling, or the character's known English name, the same way every time.",
+    notes: "this is a Hong Kong drama: names take their usual Hong Kong (Cantonese) spelling, or the character's known English name",
+  },
+  mandarin: {
+    system: 'Write names in pinyin, the same way every time.',
+    notes: 'names in pinyin',
+  },
+  unknown: {
+    system: 'Write names in Latin letters (pinyin or Cantonese romanization), the same way every time.',
+    notes: 'names in pinyin or Cantonese romanization',
+  },
+};
+
+const englishSystem = (title, notes, names = NAMES.unknown) =>
   [
     `You translate Chinese film and TV subtitles into English${title ? ` for "${title}"` : ''}.`,
     'The input is written Chinese, Simplified or Traditional, for Cantonese or Mandarin dialogue.',
@@ -244,7 +274,7 @@ const englishSystem = (title, notes) =>
     'Translate every numbered line on its own, one English line per Chinese line, keeping the same numbers. Never merge, split or skip lines.',
     'A sentence often runs over two or more lines. Then translate only the words on each line, even if that leaves a fragment; never move words to the line before or after.',
     'With each line return zh_start: the first four characters of that Chinese line, copied exactly.',
-    'Write names in Latin letters (pinyin or Cantonese romanization), the same way every time. Render titles and kinship terms so an English-speaking viewer understands them.',
+    `${names.system} Render titles and kinship terms so an English-speaking viewer understands them.`,
     'Leave no Chinese characters in the English. No notes, no explanations.',
     'Lines marked as context are only there for meaning; do not return them.',
     ...(notes ? ['', 'Notes on the whole episode, written before translating it:', notes] : []),
@@ -305,7 +335,7 @@ function checkLines(items, answer, dir) {
     if (p < 0 || p >= items.length || p <= last) return fail(`line ${a?.i} out of order`);
     if (items[p][src]) {
       if (!dir.startsLine(a[startKey], items[p][src])) return fail(`line ${a.i + 1} answered for "${a[startKey]}"`);
-      if (typeof a[dst] === 'string') out[p] = dir.tidy(a[dst]);
+      if (typeof a[dst] === 'string') out[p] = dir.tidy(a[dst], items[p][src]);
     }
     last = p;
   }
@@ -322,30 +352,107 @@ function checkLines(items, answer, dir) {
 /** checkLines for an English to Chinese answer. */
 export const checkAnswer = (items, answer) => checkLines(items, answer, EN_ZH);
 
-// One chunk: asked again once if the answer looks misnumbered, then in two
-// halves. An answer that stopped at MAX_TOKENS goes straight to the halves
-// (the same request would run out of room again). A half that still fails is
-// left without Chinese.
-async function claudeChunk(lines, from, title, notes, log, dir) {
-  const count = Math.min(CHUNK, lines.length - from);
-  const span = (f, n) => `lines ${f + 1}-${f + n}`;
-  let r = await askClaude(lines, from, count, title, notes, dir);
-  if (!r.bad) return r.out;
-  if (!r.capped) {
-    log(`  translation ${span(from, count)}: ${r.bad}; asking again`);
-    r = await askClaude(lines, from, count, title, notes, dir);
-    if (!r.bad) return r.out;
+// The pause before a chunk whose request failed is asked again; longer when
+// the service says it is overloaded. The tests shorten both.
+export const RETRY_PAUSE = { ms: 2000, busyMs: 5000 };
+const pauseAfter = (e) => new Promise((r) => setTimeout(r, e.status === 529 || e.status === 503 ? RETRY_PAUSE.busyMs : RETRY_PAUSE.ms));
+
+// An error every chunk would get too: the key, the account, the model or the
+// request itself (not one text refused by the content filter), or the spend
+// could not be written down.
+const hitsEveryChunk = (e) =>
+  Boolean(e.spendNotSaved) || [401, 402, 403, 404].includes(e.status) || (e.status === 400 && !/content filter/i.test(e.message));
+
+// askClaude, with a failed request (overloaded, a dropped connection, a
+// refusal, broken JSON) coming back as a bad answer. 429 and errors that hit
+// every chunk are thrown.
+async function tryClaude(lines, from, count, title, notes, dir) {
+  try {
+    return await askClaude(lines, from, count, title, notes, dir);
+  } catch (e) {
+    if (e.status === 429 || hitsEveryChunk(e)) throw e;
+    return { out: lines.slice(from, from + count).map((l) => (l ? null : '')), bad: e.message, error: e };
   }
+}
+
+// What one try at a title has so far. out: a translation per line (null: none).
+// Once more than 5% of the lines are given up on, the title has failed and no
+// new request is started.
+function newRun(lines, saved) {
+  const run = {
+    out: lines.map((l, i) => saved[i] ?? (l ? null : '')),
+    lost: new Set(),
+    stopped: false,
+    error: null, // an error that ends the title
+    lastError: null, // the last failed request
+    // Takes over an answer for the lines from `from`; `final` when its missing
+    // lines are not asked for again.
+    keep(from, answer, final = false) {
+      answer.forEach((t, k) => {
+        if (t !== null) {
+          run.out[from + k] = t;
+          run.lost.delete(from + k);
+        } else if (final) run.lost.add(from + k);
+      });
+      if (run.lost.size > lines.length * 0.05) run.stopped = true;
+    },
+  };
+  return run;
+}
+
+// The stretches of a chunk still to be asked for: all of it, unless an earlier
+// try already translated some of its lines.
+function toAsk(lines, out, from, count) {
+  const done = (i) => Boolean(lines[i]) && out[i] !== null;
+  const all = Array.from({ length: Math.min(count, lines.length - from) }, (_, k) => from + k);
+  if (!all.some(done)) return [[from, all.length]];
+  const stretches = [];
+  let first = null;
+  let last = null;
+  for (const i of all) {
+    if (done(i)) {
+      if (first !== null) stretches.push([first, last - first + 1]);
+      first = null;
+    } else if (lines[i]) {
+      first ??= i;
+      last = i;
+    }
+  }
+  if (first !== null) stretches.push([first, last - first + 1]);
+  return stretches;
+}
+
+// One chunk: asked again once if the answer looks misnumbered or the request
+// failed (then after a pause), then in two halves. An answer that stopped at
+// MAX_TOKENS goes straight to the halves (the same request would run out of
+// room again). A half that still fails is left without a translation.
+async function claudeChunk(lines, from, count, title, notes, log, dir, run) {
+  if (run.stopped) return;
+  const span = (f, n) => `lines ${f + 1}-${f + n}`;
+  const ask = async (f, n) => {
+    const r = await tryClaude(lines, f, n, title, notes, dir);
+    if (r.error) run.lastError = r.error;
+    return r;
+  };
+  let r = await ask(from, count);
+  if (!r.bad) return run.keep(from, r.out);
+  if (!r.capped) {
+    if (run.stopped) return run.keep(from, r.out);
+    log(`  translation ${span(from, count)}: ${r.bad}; asking again`);
+    if (r.error) await pauseAfter(r.error);
+    if (run.stopped) return run.keep(from, r.out);
+    r = await ask(from, count);
+    if (!r.bad) return run.keep(from, r.out);
+  }
+  if (run.stopped) return run.keep(from, r.out);
   log(`  translation ${span(from, count)}: ${r.bad}${r.capped ? '' : ' again'}; asking in halves`);
   const half = Math.ceil(count / 2);
-  const out = [];
   for (const [f, n] of [[from, half], [from + half, count - half]]) {
-    if (n <= 0) continue;
-    const h = await askClaude(lines, f, n, title, notes, dir);
+    if (n <= 0 || run.stopped) continue;
+    const h = await ask(f, n);
     if (h.bad) log(`  translation ${span(f, n)}: ${h.bad}; its ${h.out.filter((l) => l === null).length} line(s) left without ${dir.language}`);
-    out.push(...h.out);
+    run.keep(f, h.out, true);
   }
-  return out;
 }
 
 // Haiku 5.5 thinks on its own even at effort low, and a 120-line chunk it
@@ -364,7 +471,12 @@ async function askClaude(lines, from, count, title, notes, dir) {
     output_config: { effort: 'low', format: { type: 'json_schema', schema: dir.schema } },
     messages: [{ role: 'user', content: `${before.length ? `${before.join('\n')}\n\n` : ''}Translate:\n${JSON.stringify(items)}` }],
   });
-  await addSpend(claudeCost(res.usage));
+  try {
+    await addSpend(claudeCost(res.usage));
+  } catch (e) {
+    e.spendNotSaved = true; // asking again would spend money nobody counts
+    throw e;
+  }
   if (res.stop_reason === 'max_tokens') {
     return { out: items.map((it) => (it[dir.src] ? null : '')), bad: `stopped at max_tokens (${MAX_TOKENS})`, capped: true };
   }
@@ -399,24 +511,28 @@ const notesSchema = (from, to) => ({
   additionalProperties: false,
 });
 
+const termLines = (terms, from, to) => terms.map((g) => `${g[from]} = ${g[to]}`);
+const formsText = (terms, from, to, language) => [`Use these ${language} forms every time:`, ...termLines(terms, from, to)].join('\n');
 const glossaryText = (notes, from, to, language) =>
   [
     `About this episode: ${notes.summary}`,
     `How people speak: ${notes.register}`,
-    `Use these ${language} forms every time:`,
-    ...notes.glossary.map((g) => `${g[from]} = ${g[to]}`),
+    formsText(notes.glossary, from, to, language),
   ].join('\n');
 
 /** The notes as the English to Chinese chunks get them, in their system prompt. */
 export const notesText = (notes) => glossaryText(notes, 'en', 'zh', 'Chinese');
 
-async function showNotes(lines, title, dir) {
+async function showNotes(lines, title, dir, saved) {
+  const earlier = saved.length
+    ? `\n\nAlready used in earlier episodes, keep these forms:\n${termLines(saved, dir.src, dir.dst).join('\n')}`
+    : '';
   const res = await anthropic().messages.create({
     model: config.translate.claudeModel,
     max_tokens: MAX_TOKENS,
     system: dir.notesSystem,
     output_config: { effort: 'low', format: { type: 'json_schema', schema: dir.notesSchema } },
-    messages: [{ role: 'user', content: dir.notesPrompt(title, lines.filter(Boolean).join('\n')) }],
+    messages: [{ role: 'user', content: dir.notesPrompt(title, lines.filter(Boolean).join('\n')) + earlier }],
   });
   await addSpend(claudeCost(res.usage));
   if (res.stop_reason !== 'end_turn') throw new Error(`stopped early (${res.stop_reason})`);
@@ -424,6 +540,62 @@ async function showNotes(lines, title, dir) {
   if (typeof notes?.summary !== 'string' || !Array.isArray(notes.glossary)) throw new Error('notes not in the asked form');
   return notes;
 }
+
+// ---- A title that failed --------------------------------------------------
+// The lines a failed try did translate are kept for the next one, with its show
+// notes: translate-<hash>.part.json in the cache folder, one per title, chunk
+// size and model. Dropped once the title is saved, and after 7 days.
+
+const PART_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const PART_FILE = /^translate-[0-9a-f]{40}\.part\.json(\.tmp)?$/;
+const sha1 = (t) => createHash('sha1').update(t).digest('hex');
+const partFile = (key) =>
+  path.join(config.cacheDir, `translate-${sha1(`${key}|${CHUNK}|${config.translate.claudeModel}`)}.part.json`);
+
+async function dropOldParts() {
+  for (const name of await readdir(config.cacheDir).catch(() => [])) {
+    if (!PART_FILE.test(name)) continue;
+    const file = path.join(config.cacheDir, name);
+    const info = await stat(file).catch(() => null);
+    if (info && Date.now() - info.mtimeMs > PART_MAX_AGE_MS) await rm(file, { force: true }).catch(() => {});
+  }
+}
+
+// { lines: { <number>: translation }, notes } from an earlier try at these lines.
+async function loadPart(key, lines) {
+  const none = { lines: {}, notes: null };
+  if (!config.cacheDir) return none;
+  await dropOldParts();
+  try {
+    const p = JSON.parse(await readFile(partFile(key), 'utf8'));
+    if (p.source !== sha1(JSON.stringify(lines))) return none;
+    const kept = Object.entries(p.lines).filter(([i, t]) => lines[i] && typeof t === 'string');
+    const notes = typeof p.notes?.summary === 'string' && Array.isArray(p.notes.glossary) ? p.notes : null;
+    return { lines: Object.fromEntries(kept), notes };
+  } catch {
+    return none;
+  }
+}
+
+async function savePart(key, lines, out, notes, log) {
+  if (!config.cacheDir) return;
+  const done = Object.fromEntries(out.map((t, i) => [i, t]).filter(([i, t]) => lines[i] && t !== null));
+  const count = Object.keys(done).length;
+  if (!count) return;
+  try {
+    await mkdir(config.cacheDir, { recursive: true });
+    const file = partFile(key);
+    await writeFile(`${file}.tmp`, JSON.stringify({ source: sha1(JSON.stringify(lines)), lines: done, notes }));
+    await rename(`${file}.tmp`, file);
+    log(`  translation: ${count} finished line(s) kept for the next try`);
+  } catch (e) {
+    log(`  translation: finished lines not kept: ${e.message}`);
+  }
+}
+
+const dropPart = async (key) => {
+  if (config.cacheDir) await rm(partFile(key), { force: true }).catch(() => {});
+};
 
 // ---- The two directions ----------------------------------------------------
 
@@ -433,7 +605,8 @@ const EN_ZH = {
   dst: 'zh',
   startKey: 'en_start',
   startsLine,
-  tidy: (t) => t,
+  // An empty answer for a line that has words counts as left out.
+  tidy: (t, source) => (t.trim() || !words(source).length ? t : null),
   tokens: (chars) => chars / 3.5,
   deeplSource: 'EN',
   deeplTarget: 'ZH-HANS',
@@ -447,6 +620,11 @@ const EN_ZH = {
     'glossary: every recurring personal name, place, team, dish or technical term, with the one Chinese form to use (names as usually rendered in Chinese media, or a standard transliteration). At most 40 entries.',
   notesText,
 };
+
+const chineseNotesPrompt = (title, text, names = NAMES.unknown) =>
+  `${title ? `Title: "${title}". ` : ''}The full Chinese subtitle follows, one cue per line. It is written Chinese for Cantonese or Mandarin dialogue.\n\n${text}\n\n` +
+  'Write, in English: summary (3 sentences: setting, who is who); register (one sentence: how people speak, e.g. formal, slang, forms of address); ' +
+  `glossary: every recurring personal name, nickname, form of address, place or special term, with the one English form to use (${names.notes}). At most 40 entries.`;
 
 const ZH_EN = {
   language: 'English',
@@ -471,11 +649,18 @@ const ZH_EN = {
   schema: linesSchema('zh_start', 'en'),
   notesSystem: 'You prepare notes for a subtitle translator who will translate the Chinese subtitle of a TV episode or film into English in separate chunks.',
   notesSchema: notesSchema('zh', 'en'),
-  notesPrompt: (title, text) =>
-    `${title ? `Title: "${title}". ` : ''}The full Chinese subtitle follows, one cue per line. It is written Chinese for Cantonese or Mandarin dialogue.\n\n${text}\n\n` +
-    'Write, in English: summary (3 sentences: setting, who is who); register (one sentence: how people speak, e.g. formal, slang, forms of address); ' +
-    'glossary: every recurring personal name, nickname, form of address, place or special term, with the one English form to use (names in pinyin or Cantonese romanization). At most 40 entries.',
+  notesPrompt: chineseNotesPrompt,
   notesText: (notes) => glossaryText(notes, 'zh', 'en', 'English'),
+};
+
+// Chinese to English when the language spoken is known.
+const spokenDirection = (spoken) => {
+  if (spoken !== 'cantonese' && spoken !== 'mandarin') return ZH_EN;
+  return {
+    ...ZH_EN,
+    system: (title, notes) => englishSystem(title, notes, NAMES[spoken]),
+    notesPrompt: (title, text) => chineseNotesPrompt(title, text, NAMES[spoken]),
+  };
 };
 
 // Chunks translated at once. Each request reserves MAX_TOKENS against the
@@ -485,45 +670,78 @@ const ZH_EN = {
 // Smaller chunks reserve less each, so more of them run at once.
 const PARALLEL = Math.max(1, Math.floor(80000 / MAX_TOKENS));
 
-async function claude(lines, title, log, dir) {
-  let notes = null;
-  try {
-    notes = await showNotes(lines, title, dir);
-    log(`  translation notes: ${notes.glossary.length} names (${config.translate.claudeModel})`);
-  } catch (e) {
-    log(`  translation notes failed: ${e.message}; translating without notes`);
+async function claude(key, lines, title, log, dir, show, part) {
+  const terms = async () => (show ? loadTerms(show, dir.src, dir.dst, log) : []);
+  let notes = part.notes;
+  const kept = Object.keys(part.lines).length;
+  if (kept) log(`  translation: ${kept} line(s) kept from an earlier try`);
+  if (!notes) {
+    try {
+      notes = await showNotes(lines, title, dir, await terms());
+      log(`  translation notes: ${notes.glossary.length} names (${config.translate.claudeModel})`);
+    } catch (e) {
+      log(`  translation notes failed: ${e.message}; translating without notes`);
+    }
   }
-  const text = notes ? dir.notesText(notes) : null;
+  const asWritten = notes; // kept if this try fails
+  let text = notes ? dir.notesText(notes) : null;
+  // Read again: another episode may have saved terms while the notes were written.
+  const saved = await terms();
+  if (saved.length) {
+    const { fixed, sent } = withSaved(notes?.glossary ?? [], saved, lines, dir.src, dir.dst);
+    if (notes) {
+      text = dir.notesText({ ...notes, glossary: sent });
+      notes = { ...notes, glossary: fixed }; // kept with the translation
+    } else if (sent.length) {
+      text = formsText(sent, dir.src, dir.dst, dir.language);
+    }
+  }
   const starts = [];
   for (let from = 0; from < lines.length; from += CHUNK) starts.push(from);
-  const parts = new Array(starts.length);
+  const run = newRun(lines, part.lines);
+  const chunk = async (from) => {
+    for (const [f, n] of toAsk(lines, run.out, from, CHUNK)) {
+      // Nothing left to ask for in this chunk.
+      if (n > 0) await claudeChunk(lines, f, n, title, text, log, dir, run);
+    }
+  };
+  const fail = (e) => {
+    run.error ??= e;
+    run.stopped = true;
+  };
   const rateLimited = [];
   // Several chunks at a time: they only share the source lines, not each other's output.
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(PARALLEL, starts.length) }, async () => {
-      while (next < starts.length) {
-        const k = next++;
+      while (next < starts.length && !run.stopped) {
+        const from = starts[next++];
         try {
-          parts[k] = await claudeChunk(lines, starts[k], title, text, log, dir);
+          await chunk(from);
         } catch (e) {
-          if (e.status !== 429) throw e;
-          rateLimited.push(k);
+          if (e.status === 429) rateLimited.push(from);
+          else fail(e);
         }
       }
     }),
   );
   // Told to slow down: the chunks that were refused go one at a time.
-  for (const k of rateLimited.sort((a, b) => a - b)) parts[k] = await claudeChunk(lines, starts[k], title, text, log, dir);
-  const out = parts.flat();
-  const missing = out.filter((l) => l === null).length;
-  if (missing > lines.length * 0.05) throw new Error(`Claude left ${missing} of ${lines.length} lines untranslated`);
-  return { lines: out.map((l) => l ?? ''), notes };
+  for (const from of rateLimited.sort((x, y) => x - y)) {
+    if (run.stopped) break;
+    await chunk(from).catch(fail);
+  }
+  const missing = run.out.filter((l) => l === null).length;
+  if (run.error || missing > lines.length * 0.05) {
+    await savePart(key, lines, run.out, asWritten, log);
+    const why = run.lastError ? `; last error: ${run.lastError.message}` : '';
+    throw run.error ?? new Error(`Claude left ${missing} of ${lines.length} lines untranslated${why}`);
+  }
+  return { lines: run.out.map((l) => l ?? ''), notes };
 }
 
 // ---- Both -----------------------------------------------------------------
 
-async function translateLines(lines, title, log, dir) {
+async function translateLines(key, lines, title, log, dir, show, part) {
   if (config.translate.deeplKey) {
     try {
       return { engine: 'DeepL', lines: await deepl(lines, dir) };
@@ -533,22 +751,31 @@ async function translateLines(lines, title, log, dir) {
     }
   }
   // The notes are kept with the translation, so a cached one never pays for them again.
-  const { lines: done, notes } = await claude(lines, title, log, dir);
+  const { lines: done, notes } = await claude(key, lines, title, log, dir, show, part);
   return { engine: config.translate.claudeModel, lines: done, notes };
 }
 
 // From the disk cache, or translated (within the limit) and cached.
-async function translateCached(key, file, lines, title, log, dir) {
+async function translateCached(key, file, lines, title, log, dir, show) {
   const { files, hit } = await cached(key, async () => {
+    const part = await loadPart(key, lines);
     // A cached translation costs nothing, so the limit is only checked here.
-    await checkLimit(lines, dir);
-    const t = await translateLines(lines, title, log, dir);
-    const s = await changeSpend((sp) => { sp.translations++; }).catch(() => null);
-    if (s) log(`  translation spend this month: US$${s.usd.toFixed(4)} (${s.translations} translation(s))`);
-    return [{ name: file, data: Buffer.from(JSON.stringify(t)) }];
+    // DeepL translates the whole title again; Claude only what is missing.
+    const release = await checkLimit(config.translate.deeplKey ? lines : lines.filter((_, i) => part.lines[i] === undefined), dir);
+    try {
+      const t = await translateLines(key, lines, title, log, dir, show, part);
+      const s = await changeSpend((sp) => { sp.translations++; }).catch(() => null);
+      if (s) log(`  translation spend this month: US$${s.usd.toFixed(4)} (${s.translations} translation(s))`);
+      return [{ name: file, data: Buffer.from(JSON.stringify(t)) }];
+    } finally {
+      release();
+    }
   });
+  await dropPart(key); // the title is saved
   const t = JSON.parse(files[0].data.toString('utf8'));
   if (hit) log(`  cached translation (${t.engine})`);
+  // The show keeps this episode's terms, from a cached translation too.
+  if (show && Array.isArray(t.notes?.glossary)) await saveTerms(show, dir.src, dir.dst, { glossary: t.notes.glossary, lines, log });
   return t;
 }
 
@@ -557,10 +784,13 @@ async function translateCached(key, file, lines, title, log, dir) {
  * one Chinese line per cue ('' where there was nothing to translate); notes
  * are Claude's show notes (null for DeepL, when they failed, or in a
  * translation cached before v0.9-M15).
+ *
+ * `show` (an id such as "tt0081846") keeps names and terms the same across its
+ * episodes (src/glossary.js). `spoken` changes nothing in this direction.
  */
-export async function translateCues(reference, { title = null, log = console.log } = {}) {
+export async function translateCues(reference, { title = null, log = console.log, show = null } = {}) {
   const lines = reference.cues.map((c) => speech(c.text));
-  return translateCached(`translate:zh-hans:v2:${reference.hash}`, 'zh.json', lines, title, log, EN_ZH);
+  return translateCached(`translate:zh-hans:v2:${reference.hash}`, 'zh.json', lines, title, log, EN_ZH, safeShow(show));
 }
 
 /**
@@ -569,11 +799,14 @@ export async function translateCues(reference, { title = null, log = console.log
  * to translate, or a line could not be translated). Throws code
  * TRANSLATE_LIMIT over the monthly limit, which both directions share. With
  * nothing to translate at all, nothing is asked and engine is null.
+ *
+ * `show` as for translateCues. `spoken` ('cantonese', 'mandarin' or null) says
+ * how names are written.
  */
-export async function translateChineseCues(cues, { title = null, log = console.log } = {}) {
+export async function translateChineseCues(cues, { title = null, log = console.log, show = null, spoken = null } = {}) {
   const lines = cues.map((c) => chineseSpeech(c.text));
   if (!lines.some(Boolean)) return { lines, engine: null };
   const hash = createHash('sha1').update(JSON.stringify(lines)).digest('hex');
-  const t = await translateCached(`translate:en:v1:${hash}`, 'en.json', lines, title, log, ZH_EN);
+  const t = await translateCached(`translate:en:v1:${hash}`, 'en.json', lines, title, log, spokenDirection(spoken), safeShow(show));
   return { lines: t.lines, engine: t.engine };
 }

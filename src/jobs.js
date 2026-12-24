@@ -107,10 +107,14 @@ async function exists(p) {
 }
 
 // Write through a temp file so a reader never sees a half-written subtitle.
-async function writeAtomic(file, data) {
-  await writeFile(`${file}.tmp`, data, 'utf8');
-  await rename(`${file}.tmp`, file);
+async function writeAtomic(file, data, tmp = `${file}.tmp`) {
+  await writeFile(tmp, data, 'utf8');
+  await rename(tmp, file);
 }
+// The same for the small files beside it. A name of its own each time: two
+// writes of one of them may overlap.
+let writes = 0;
+const writeJson = (file, value) => writeAtomic(file, JSON.stringify(value), `${file}.${++writes}.tmp`);
 
 // Fields not given here are kept from the meta already there.
 async function writeMeta(key, changes) {
@@ -118,7 +122,7 @@ async function writeMeta(key, changes) {
   try {
     old = JSON.parse(await readFile(metaPath(key), 'utf8'));
   } catch {}
-  await writeFile(metaPath(key), JSON.stringify({ ...old, ...changes, at: Date.now() }));
+  await writeJson(metaPath(key), { ...old, ...changes, at: Date.now() });
 }
 
 // A saved subtitle that is still played keeps a recent date, so housekeeping
@@ -133,13 +137,37 @@ async function slot() {
     running++;
     return;
   }
+  // release() hands its place straight over.
   await new Promise((resolve) => waiting.push(resolve));
-  running++;
 }
 function release() {
+  const next = waiting.shift();
+  if (next) return next();
   running--;
-  waiting.shift()?.();
-  if (!running && !waiting.length) idleWaiters.splice(0).forEach((r) => r());
+  wake();
+}
+
+// A rebuild of a saved subtitle takes none of the viewers' places: rebuilds
+// have one of their own, so a viewer never waits for them. Other background
+// work (prefetch, the daily search) starts when nothing else runs.
+let asking = 0; // viewers' searches waiting for a background search of their title
+let rebuildRunning = false;
+const started = new Set(); // keys whose rebuild has started
+const idleWaiters = [];
+const wake = () => idleWaiters.splice(0).forEach((r) => r());
+// Resolves when no viewer's search and no rebuild is under way.
+async function idle() {
+  while (running || waiting.length || asking || rebuildRunning) await new Promise((r) => idleWaiters.push(r));
+}
+async function rebuildTurn(key) {
+  while (rebuildRunning) await new Promise((r) => idleWaiters.push(r));
+  rebuildRunning = true;
+  started.add(key);
+}
+function endRebuild(key) {
+  rebuildRunning = false;
+  started.delete(key);
+  wake();
 }
 
 const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${filename.slice(0, 40)}` : ''}]`;
@@ -366,10 +394,13 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       return r;
     });
   }
+  // A saved result is rebuilt once this job is out of inFlight (refreshIfStale
+  // leaves a key that is in there alone).
+  let stale = false;
   const job = (async () => {
     const s = await status(key);
     if (s.state === 'ready') {
-      refreshIfStale(video, filename, log, file);
+      stale = true;
       if (goOn) prefetchNext(video, filename, log);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
@@ -381,16 +412,27 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     // for a better subtitle): its result may be enough.
     const background = [prefetch, upgrading].find((b) => b?.key === key);
     if (background) {
-      await background.job;
-      const after = await status(key);
-      if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
+      asking++;
+      try {
+        await background.job;
+        const after = await status(key);
+        if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
+      } finally {
+        asking--;
+        wake();
+      }
     }
     await slot();
     const seen = {};
     try {
-      const result = await runPipeline(video, filename, log, file, {}, seen, noTranslate || quiet);
+      // "Try next" (quiet) keeps waiting for everything.
+      const result = await runPipeline(video, filename, log, file, { mayLeave: !quiet }, seen, noTranslate || quiet);
       const saved = await save(key, result, video, filename);
+      // Built without the slowest: marked for an early rebuild in case the
+      // follow-up is lost (a restart).
+      if (result.late) await writeMeta(key, { degraded: true });
       await recordJob(video, filename, { result, seen });
+      if (result.late) refreshIfStale(video, filename, log, file, result.late);
       if (goOn) prefetchNext(video, filename, log);
       return saved;
     } catch (e) {
@@ -402,7 +444,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       // A disk that is full or read-only must not turn this into a crash.
       try {
         await mkdir(config.resultsDir, { recursive: true });
-        await writeFile(failPath(key), JSON.stringify({ at: Date.now(), error: e.message, ttlMs }));
+        await writeJson(failPath(key), { at: Date.now(), error: e.message, ttlMs });
       } catch (w) {
         log(`${labelOf(video, filename)}: the failure could not be saved: ${w.message}`);
       }
@@ -414,6 +456,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     // A quiet search leaves alone the note of a request that joined it.
     if (!quiet) await unnote();
     inFlight.delete(key);
+    if (stale) refreshIfStale(video, filename, log, file)?.catch((e) => log(`${labelOf(video, filename)} rebuild failed: ${e.message}`));
   });
   job.quiet = quiet;
   inFlight.set(key, job);
@@ -447,7 +490,7 @@ export function ensureNext(video, filename, log = console.log, { resumed = false
 // Remembered like other failures: hours when it is certain, minutes when not.
 async function noNext(key, transient) {
   await mkdir(config.resultsDir, { recursive: true });
-  await writeFile(nextFailPath(key), JSON.stringify({ at: Date.now(), ttlMs: transient ? RETRY_TTL_MS : FAIL_TTL_MS }));
+  await writeJson(nextFailPath(key), { at: Date.now(), ttlMs: transient ? RETRY_TTL_MS : FAIL_TTL_MS });
   return { ok: false };
 }
 
@@ -464,7 +507,9 @@ async function searchNext(key, video, filename, log, resumed) {
   writeNotes();
   // The main result first: whatever is building it now, or a search for it.
   await inFlight.get(key);
-  await refreshing.get(key);
+  // A rebuild still waiting for its turn waits for this search, not the other
+  // way round.
+  if (started.has(key) || upgrading?.key === key) await refreshing.get(key);
   if (prefetch?.key === key) await prefetch.job;
   if ((await status(key)).state !== 'ready') {
     const main = await ensure(video, filename, log, {}, { prefetch: false, quiet: true });
@@ -542,10 +587,14 @@ function whyKeep(result, saved) {
 // (see whyKeep). A rebuild never machine-translates, except for a YouTube drama
 // that has no English yet. Returns a promise for
 // "was it rebuilt", or null when a rebuild is already under way.
-export function refreshIfStale(video, filename, log = console.log, file = {}) {
+// `after`: the follow-up of a search that left something behind (pipeline.js):
+// rebuilt whatever its age, as soon as this promise resolves.
+export function refreshIfStale(video, filename, log = console.log, file = {}, after = null) {
   const key = jobKey(video, filename);
-  if (refreshing.has(key) || inFlight.has(key)) return null;
+  // The follow-up is asked for by the job still in flight.
+  if (refreshing.has(key) || (!after && inFlight.has(key))) return null;
   const job = (async () => {
+    await after;
     let builtAt;
     let degraded = false;
     let mode;
@@ -566,13 +615,13 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
     // A scrambled file name whose real one became known since: matched again now.
     const real = (await askRealName(video, filename, (l) => log(`${labelOf(video, filename)} ${l}`))) || (await realNameOf(video, filename, file.videoSize));
     const learned = Boolean(real) && real !== matchedAs;
-    if (!learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
+    if (!after && !learned && Date.now() - builtAt < (degraded ? REFRESH_DEGRADED_AFTER_MS : REFRESH_AFTER_MS)) return false;
     // Older meta files have no `clean`: not degraded means it was.
     clean ??= !degraded;
     // The saved one uses a file reported as wrong: anything else beats it.
     const banned = await bannedFor(video);
     const reported = banned.includes(zh) || banned.includes(zhHash);
-    await slot();
+    await rebuildTurn(key);
     const seen = {};
     try {
       // A YouTube drama saved without English: its translation failed or was over
@@ -601,7 +650,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}) {
       await touch(key);
       return false;
     } finally {
-      release();
+      endRebuild(key);
     }
   })().finally(() => refreshing.delete(key));
   refreshing.set(key, job);
@@ -644,7 +693,7 @@ async function savedFor(video) {
 // One saved result built again with today's verdicts, never translating. The
 // old one stays when nothing else is found.
 async function rebuildOne(key, video, filename, log) {
-  await slot();
+  await rebuildTurn(key);
   const seen = {};
   try {
     const result = await runPipeline(video, filename, log, {}, { translate: false }, seen);
@@ -660,7 +709,7 @@ async function rebuildOne(key, video, filename, log) {
     log(`${labelOf(video, filename)} keeping the saved subtitle: ${e.message}`);
     await writeMeta(key, { degraded: true }).catch(() => {});
   } finally {
-    release();
+    endRebuild(key);
   }
 }
 
@@ -721,14 +770,12 @@ export async function undoReport(video, zh, log = console.log) {
 // background so it is ready when it starts. Its release file name is guessed
 // from this one's (nextEpisodeFilename in src/episode.js). Rules:
 // - one prefetch at a time across the server; others are dropped;
-// - it starts only when no real job is running or waiting and takes no job
-//   slot, so a real request never waits for it;
+// - it starts only when no real job or rebuild is running or waiting and takes
+//   no job slot, so a real request never waits for it;
 // - it never machine-translates: with no Chinese it saves nothing (no result,
 //   no failure note), so a real request later takes the normal path;
 // - only real requests start one (a prefetch never starts another).
 let prefetch = null; // { key, job } while one is under way
-const idleWaiters = [];
-const idle = () => (running || waiting.length ? new Promise((r) => idleWaiters.push(r)) : Promise.resolve());
 
 // Returns the prefetch's promise (true when a result was saved), or null when
 // none was started.
@@ -795,7 +842,7 @@ export async function savedMode(video, filename) {
 
 export async function searchAgain(video, filename, log = console.log, file = {}) {
   const key = jobKey(video, filename);
-  while (prefetch || upgrading || running || waiting.length) {
+  while (prefetch || upgrading || running || waiting.length || rebuildRunning) {
     await prefetch?.job;
     await upgrading?.job;
     await idle();

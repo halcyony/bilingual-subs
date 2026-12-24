@@ -54,7 +54,9 @@ const MIN_FREE_MS = 500;
 
 // Merge Chinese cues (already aligned to the English reference) into the
 // English timeline. Output text is "Chinese\nEnglish".
-//  - Each Chinese cue goes to the English cue it overlaps most.
+//  - Each Chinese cue goes to the English cue it overlaps most; on equal
+//    overlap, to the one closest in start and length (a short line inside a
+//    long caption goes to the short English cue spoken with it).
 //  - An English cue left without Chinese, but mostly covered by a Chinese cue
 //    that went to the cue next to it, is joined with that neighbour, so the
 //    Chinese line shows under both English lines.
@@ -81,10 +83,13 @@ export function mergeBilingual(zhCues, enCues, { soundTags = true } = {}) {
     while (j < slots.length && slots[j].end <= z.start) j++;
     let best = -1;
     let bestOv = 0;
+    let bestOff = Infinity;
     for (let k = Math.max(0, j - 1); k < slots.length && slots[k].start < z.end; k++) {
       const ov = overlap(z, slots[k]);
-      if (ov > bestOv) {
+      const off = Math.abs(slots[k].start - z.start) + Math.abs(slots[k].end - slots[k].start - (z.end - z.start));
+      if (ov > bestOv || (ov && ov === bestOv && off < bestOff)) {
         bestOv = ov;
+        bestOff = off;
         best = k;
       }
     }

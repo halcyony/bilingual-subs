@@ -1,19 +1,25 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
+import { isYouTube } from './episode.js';
 import { jobKey, onPlay, savedMode, searchAgain } from './jobs.js';
 import { readRecords, recordUpgrade } from './report.js';
+import { loadShow } from './youtube.js';
+import { showImdb } from './youtube-shows.js';
 
 // Better subtitle found (v0.14-M4). A title that only got a machine
 // translation, or no Chinese at all, is searched again for a human subtitle
 // without waiting to be played: once a day at most, at most PER_DAY titles
 // played in the last 30 days, the longest unchecked first, one at a time and
 // only while nothing else runs, never translating, and no further that day
-// after a quota error. (refreshIfStale in jobs.js only covers saved results
+// after a quota error. YouTube episodes get at most YOUTUBE_PER_DAY of those
+// places, and none when their show has no IMDb number: there is no English to
+// find for it. (refreshIfStale in jobs.js only covers saved results
 // that are played again.) The dates are kept in logs/watch.json.
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PLAYED_WITHIN_MS = 30 * DAY_MS;
 export const PER_DAY = 5;
+const YOUTUBE_PER_DAY = 1;
 // A little under a day, so that the fourth 6-hourly pass is not just too early.
 const EVERY_MS = DAY_MS - 60 * 1000;
 const NOTIFY_TIMEOUT_MS = 10000;
@@ -89,10 +95,17 @@ export async function candidates(now = Date.now()) {
     all.set(key, item);
   }
   const out = [];
+  const searchable = new Map(); // show id -> whether it has an IMDb number
   for (const [key, item] of all) {
     if (!(now - item.playedAt <= PLAYED_WITHIN_MS)) continue;
     const from = await waitingFrom(item.video, item.filename, records.get(key));
-    if (from) out.push({ ...item, key, from });
+    if (!from) continue;
+    if (isYouTube(item.video)) {
+      const id = item.video.imdbId;
+      if (!searchable.has(id)) searchable.set(id, Boolean(showImdb(id, await loadShow(id, () => {}))));
+      if (!searchable.get(id)) continue;
+    }
+    out.push({ ...item, key, from });
   }
   return out.sort((a, b) => (a.checkedAt || 0) - (b.checkedAt || 0) || b.playedAt - a.playedAt);
 }
@@ -129,11 +142,14 @@ async function run(log, now) {
     }
   });
   const done = { checked: 0, upgraded: 0, quota: false };
+  let youtube = 0;
   for (const c of await candidates(now)) {
     if (done.checked >= PER_DAY || done.quota) break;
+    if (isYouTube(c.video) && youtube >= YOUTUBE_PER_DAY) continue;
     const r = await searchAgain(c.video, c.filename, log, { videoHash: c.videoHash, videoSize: c.videoSize });
     if (!r) continue;
     done.checked++;
+    if (isYouTube(c.video)) youtube++;
     await change((s) => {
       s.items[c.key] = { ...s.items[c.key], checkedAt: now };
     });

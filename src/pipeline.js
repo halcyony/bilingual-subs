@@ -19,6 +19,7 @@ import { fillGaps } from './fill.js';
 import { seasonPreference } from './season.js';
 import { addParts } from './parts.js';
 import { cleanCues } from './clean.js';
+import { readable } from './layout.js';
 import { consistentNames } from './characters.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
@@ -76,7 +77,12 @@ const isNetworkError = (msg) => /timed out|ECONN|ENOTFOUND|EAI_AGAIN|UND_ERR_CON
 // `trouble` collects everything that went wrong on the way (failed searches,
 // failed downloads). It decides how long a "nothing found" is remembered and
 // whether a result should be rebuilt soon.
-export async function searchAll(query, log, trouble) {
+//
+// `grace` (optional): { ms, enough(results), keep, late }. Once all sites but
+// one have answered and `enough` is true of their results, the last one gets
+// `ms` more; then it is left behind and its promise is pushed to `late`. The
+// site named `keep` is never left behind.
+export async function searchAll(query, log, trouble, grace = null) {
   const entries = Object.entries(PROVIDERS);
   // The clock starts once the title lookup has answered, so a slow Cinemeta
   // doesn't count against the providers waiting for it.
@@ -91,15 +97,13 @@ export async function searchAll(query, log, trouble) {
     d.catch(() => {});
     return d;
   };
-  const settled = await Promise.allSettled(
-    entries.map(([name, p]) => {
-      if (Date.now() < (downUntil.get(name) || 0)) return Promise.reject(new Error('skipped: unreachable recently, retrying later'));
-      return Promise.race([p.search(query, log), deadline(p.SEARCH_TIMEOUT_MS || SEARCH_TIMEOUT_MS)]);
-    }),
-  );
+  const started = Date.now();
+  const searches = entries.map(([name, p]) => {
+    if (Date.now() < (downUntil.get(name) || 0)) return Promise.reject(new Error('skipped: unreachable recently, retrying later'));
+    return Promise.race([p.search(query, log), deadline(p.SEARCH_TIMEOUT_MS || SEARCH_TIMEOUT_MS)]);
+  });
   const results = [];
-  settled.forEach((s, i) => {
-    const name = entries[i][0];
+  const take = (s, name, trouble) => {
     if (s.status === 'fulfilled') {
       failStreak.delete(name);
       log(`[${name}] ${s.value.length} results`);
@@ -117,8 +121,54 @@ export async function searchAll(query, log, trouble) {
       }
       log(`[${name}] search failed: ${msg}`);
     }
+  };
+  const settled = grace ? await settledOrLeft(searches, entries, grace) : await Promise.allSettled(searches);
+  settled.forEach((s, i) => {
+    const name = entries[i][0];
+    if (s) return take(s, name, trouble);
+    log(`left behind after ${((Date.now() - started) / 1000).toFixed(1)} s: ${name}`);
+    // Its answer is logged when it comes; it is not part of this search.
+    grace.late.push(searches[i].then(
+      (value) => {
+        failStreak.delete(name);
+        log(`[${name}] ${value.length} results, too late for this result`);
+      },
+      (reason) => take({ status: 'rejected', reason }, name, []),
+    ));
   });
   return results;
+}
+
+// Like Promise.allSettled, but the last search still under way may be left out
+// (its place stays empty). See searchAll.
+function settledOrLeft(searches, entries, { ms, enough, keep }) {
+  return new Promise((resolve) => {
+    const settled = new Array(searches.length).fill(null);
+    let pending = searches.length;
+    let timer = null;
+    const done = () => {
+      clearTimeout(timer);
+      resolve([...settled]);
+    };
+    const arrived = (i, s) => {
+      settled[i] = s;
+      if (!--pending) return done();
+      if (pending > 1 || timer || entries[settled.indexOf(null)][0] === keep) return;
+      if (enough(settled.flatMap((x) => x?.value || []))) timer = setTimeout(done, ms);
+    };
+    searches.forEach((p, i) => p.then(
+      (value) => arrived(i, { status: 'fulfilled', value }),
+      (reason) => arrived(i, { status: 'rejected', reason }),
+    ));
+  });
+}
+
+// Enough to go on without the last site: a human-made Chinese (or bilingual)
+// result and a human-made English one found by IMDb id (only that can become
+// the timing reference).
+function enoughResults(results, exclude) {
+  const human = results.filter((r) => !exclude.includes(r.id) && !r.flags.aiTranslated && !r.flags.machineTranslated && !machineTranslationMarker(r.text, []));
+  return human.some((r) => /^(zh|ze)/.test(r.labelLang)) && human.some((r) => r.byId && r.labelLang === 'en');
 }
 
 // A subtitle OpenSubtitles found by the player's video hash was made for this
@@ -237,6 +287,61 @@ export async function downloadAndAnalyse(r, ctx) {
     });
   }
   return out;
+}
+
+// A file still loading is waited for when it has the video's hash, or matches
+// the release clearly better than every Chinese file already there.
+const CLEARLY_BETTER = 0.2;
+
+// Downloads `list` without waiting for its slowest files: once the finished
+// ones (with `have`, from earlier rounds) hold a human-made Chinese or
+// bilingual file and an English one, the rest get `config.downloadGraceMs`
+// more. What is left goes on loading into the download cache; its promises are
+// pushed to `late`.
+async function downloadWithoutTheSlowest(list, { have, exclude, late, ctx }) {
+  const started = Date.now();
+  const got = new Array(list.length).fill(null);
+  const failed = list.map(() => []);
+  const downloads = list.map((r, i) => downloadAndAnalyse(r, { ...ctx, trouble: failed[i] }).then((files) => { got[i] = files; }));
+  // The finished human-made files, without excluded ones.
+  const finished = () => {
+    const files = [...have, ...got.flatMap((f) => f || [])];
+    const out = new Set(files.filter((c) => exclude.includes(c.id) || exclude.includes(c.hash)).map((c) => c.hash));
+    return files.filter((c) => !out.has(c.hash) && !c.ai && !c.contentMarker);
+  };
+  await new Promise((resolve, reject) => {
+    let timer = null;
+    let over = false;
+    const done = (e) => {
+      clearTimeout(timer);
+      if (e) reject(e);
+      else resolve();
+    };
+    const check = () => {
+      if (got.every(Boolean)) return done();
+      const files = finished();
+      const chinese = files.filter((c) => c.lang === 'zh' || c.lang === 'bilingual');
+      if (!chinese.length || !files.some((c) => c.lang === 'bilingual' || (c.lang === 'en' && c.byId))) return;
+      timer ??= setTimeout(() => {
+        over = true;
+        check();
+      }, config.downloadGraceMs);
+      if (!over) return;
+      const best = Math.max(...chinese.map((c) => c.release.score));
+      // The margin is for rounding in sums of release points.
+      const mayLeave = (r, i) => got[i] || (!r.release.hashMatch && r.release.score - best < CLEARLY_BETTER - 1e-9);
+      if (list.every(mayLeave)) done();
+    };
+    check();
+    for (const d of downloads) d.then(check, done);
+  });
+  const left = list.flatMap((r, i) => (got[i] ? [] : [i]));
+  if (left.length) {
+    ctx.log(`left behind after ${((Date.now() - started) / 1000).toFixed(1)} s: ${left.map((i) => list[i].id).join(', ')}`);
+    late.push(...left.map((i) => downloads[i].catch((e) => ctx.log(`  download failed ${list[i].id}: ${e.message}`))));
+  }
+  ctx.trouble.push(...failed.filter((_, i) => got[i]).flat());
+  return got.flatMap((f) => f || []);
 }
 
 const pct = (x) => `${(x * 100).toFixed(1)}%`;
@@ -525,7 +630,8 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
   let t;
   try {
     onTranslate?.();
-    t = await translateCues(reference, { title: meta.title, log });
+    // A series keeps its names from one episode to the next (src/glossary.js).
+    t = await translateCues(reference, { title: meta.title, log, show: isEpisode(video) ? video.imdbId : null });
   } catch (e) {
     // Over the monthly spending cap: ends like "no Chinese found", saying why.
     if (e.code === 'TRANSLATE_LIMIT') { log(`  not translated: ${e.message}`); throw noSubtitles(trouble, LIMIT_REACHED); }
@@ -541,7 +647,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
   else if (out.length) out[0] = { ...out[0], text: `${note}${out[0].text}` };
   log(`\n== Result: translated from ${reference.id} by ${t.engine} (${out.length} cues)`);
   return {
-    srt: toSrt(out),
+    srt: toSrt(readable(out, log)),
     altSrt: null,
     altShiftMs: null,
     mode: 'translated',
@@ -573,14 +679,24 @@ function describeTiming(a) {
 // the same content ("wrong subtitle? try next", jobs.js). A result whose id is
 // listed is not downloaded, so the next one takes its place.
 // `soundTags` overrides config.soundTags for the merged output.
-export async function run({ imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags, askNames = translate }) {
+// `mayLeave: true` (a viewer is waiting, jobs.js) goes on without the slowest
+// site or downloads once enough is there. The result then has `late`, a promise
+// that resolves when what was left behind is done or has failed.
+export async function run(options) {
+  let { imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags, askNames = translate, mayLeave = false } = options;
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
   let video = { imdbId, season, episode };
   const asked = video; // the numbers asked for (the title check may change them)
   const trouble = [];
   // Only assrt needs the title, so the IMDb-based searches start right away.
   const metaP = movieMeta(imdbId, log, isEpisode(video) ? 'series' : 'movie');
-  const searchP = searchAll({ imdbId, season, episode, meta: metaP, videoHash, videoSize }, log, trouble);
+  const leaving = mayLeave && !cacheOnly;
+  const late = []; // what was left behind, still loading
+  // OpenSubtitles is not left behind when it is needed to check the episode
+  // title, or may have a file with the video hash.
+  const keep = videoHash || (isEpisode(video) && episodeTitleOf(release)) ? 'opensubtitles' : null;
+  const grace = leaving ? { ms: config.searchGraceMs, enough: (r) => enoughResults(r, exclude), keep, late } : null;
+  const searchP = searchAll({ imdbId, season, episode, meta: metaP, videoHash, videoSize }, log, trouble, grace);
   const meta = await metaP;
   const orig = originalSide(meta);
   log(`${isEpisode(video) ? 'Episode' : 'Movie'}: ${meta.title || '?'} (${meta.year || '?'})  ${videoLabel(video)}  [${meta.countries.join(', ') || 'country ?'}]`);
@@ -597,7 +713,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   if (titleCheck?.episode != null) {
     episode = titleCheck.episode;
     video = { imdbId, season, episode };
-    found = await searchAll({ imdbId, season, episode, meta: metaP, videoHash, videoSize }, log, trouble);
+    found = await searchAll({ imdbId, season, episode, meta: metaP, videoHash, videoSize }, log, trouble, grace);
   }
   let absolute = runningTotal(meta.seasonEpisodeCounts, season, episode);
   // Nothing at all under SxxEyy: try the absolute episode number.
@@ -611,7 +727,9 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   // ends up with no human candidate, to save download quota.
   log('\n== Download');
   const ctx = { release, video, log, trouble, cacheOnly, absolute };
-  const fetchAll = async (list) => (await Promise.all(list.map((s) => downloadAndAnalyse(s, ctx)))).flat();
+  const fetchAll = async (list, have = []) => (leaving
+    ? downloadWithoutTheSlowest(list, { have, exclude, late, ctx })
+    : (await Promise.all(list.map((s) => downloadAndAnalyse(s, ctx)))).flat());
   // An excluded file is left out before the download limits apply. A pack or
   // archive holding one has other files too: it is still fetched (it is in the
   // download cache), without taking one of the limited places.
@@ -626,7 +744,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   let analysed = await fetchAll(human);
   if (deferred.length && !analysed.some((c) => c.lang === 'en')) {
     log(`  no English subtitle from the first round, trying ${deferred.length} more from SubDL`);
-    analysed = analysed.concat(await fetchAll(deferred));
+    analysed = analysed.concat(await fetchAll(deferred, analysed));
   }
   const excludedHashes = () => new Set(analysed.filter((c) => exclude.includes(c.id) || exclude.includes(c.hash)).map((c) => c.hash));
   // Excluded content does not count as having that side.
@@ -640,7 +758,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     const ai = select(aiPool);
     const aiPicked = [...ai.picked, ...ai.deferred];
     log(`  no human ${needSides.join('/')} subtitle — falling back to ${aiPicked.length} AI/MT one(s)`);
-    analysed = analysed.concat(await fetchAll(aiPicked));
+    analysed = analysed.concat(await fetchAll(aiPicked, analysed));
   }
 
   log('\n== Analyse (content-based)');
@@ -699,7 +817,16 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     log(`  English was only found by name search (${english.length} file(s)): not used as the timing reference`);
     english = [];
   }
-  const lastResort = async () => (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video })) || Promise.reject(noSubtitles(trouble));
+  // Before translating or giving up, what was left behind is waited for and
+  // the search run again with everything.
+  const lastResort = async () => {
+    if (late.length) {
+      log('== Nothing usable without what was left behind: waiting for it');
+      await Promise.allSettled(late);
+      return run({ ...options, mayLeave: false });
+    }
+    return (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video })) || Promise.reject(noSubtitles(trouble));
+  };
   if (!chinese.length) return lastResort();
 
   let reference = pickEnglishReference(english);
@@ -834,8 +961,8 @@ export async function run({ imdbId, season = null, episode = null, release = nul
   // One Chinese name per character (src/characters.js); `translate: false` searches never ask,
   // except for the next episode prepared ahead (`askNames`).
   const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
-  const shown = await consistentNames(tidy(out), { ...names, ask: askNames });
-  const shownSecond = second && await consistentNames(tidy(second), { ...names, ask: false });
+  const shown = readable(await consistentNames(tidy(out), { ...names, ask: askNames }), log);
+  const shownSecond = second && readable(await consistentNames(tidy(second), { ...names, ask: false }));
   return {
     srt: toSrt(shown),
     altSrt: second ? toSrt(shownSecond) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
@@ -848,6 +975,7 @@ export async function run({ imdbId, season = null, episode = null, release = nul
     // result may be possible later.
     degraded: trouble.length > 0,
     trouble,
+    ...(late.length ? { late: Promise.allSettled(late) } : {}),
   };
 }
 

@@ -167,10 +167,18 @@ export const config = {
   // English line of a merged subtitle. SOUND_TAGS=false removes it.
   soundTags: !/^(false|0|off|no)$/i.test(process.env.SOUND_TAGS || ''),
   httpTimeoutMs: int(process.env.HTTP_TIMEOUT_MS, 20000),
+  // A search a player waits for does not wait for the slowest site once enough
+  // is there (src/pipeline.js): how much longer the last site's search answer,
+  // and the last downloads, are given. What is left behind still loads, and the
+  // result is then built once more (src/jobs.js).
+  searchGraceMs: int(process.env.SEARCH_GRACE_MS, 6000),
+  downloadGraceMs: int(process.env.DOWNLOAD_GRACE_MS, 6000),
   // Take adverts and translator credits out of the finished subtitle and
   // repair mechanical text mistakes (src/clean.js). CLEAN_LINES=false keeps
   // the lines as they are.
   cleanLines: !/^(false|0|off|no)$/i.test(process.env.CLEAN_LINES || ''),
+  // Lines stay on screen long enough to read, and small gaps are closed (src/layout.js).
+  easyReading: !/^(false|0|off|no)$/i.test(process.env.EASY_READING || ''),
   // Extra entries (src/learn.js), all off unless "true": the subtitle in
   // Traditional Chinese, with pinyin above the Chinese, or with Jyutping.
   entryTraditional: /^(true|1|on|yes)$/i.test(process.env.ENTRY_TRADITIONAL || ''),

@@ -151,6 +151,12 @@ await test('Chinese with Japanese under it: the Japanese is left out', () => {
   assert.ok(overEnglish[0].text.includes(ja[0]));
 });
 
+await test('a Chinese file full of ・ in foreign names is Chinese', () => {
+  const names = Array.from({ length: 60 }, (_, i) => ({ start: i * 3000, end: i * 3000 + 2000, text: ['你好・我们走吧', '他・说他会回来的', '这个地方・真的很安静'][i % 3] }));
+  assert.equal(classify(names).lang, 'zh');
+  assert.equal(names.length, 60);
+});
+
 // ---- 1, through the download step ------------------------------------------
 await test('a season pack gives the episode asked for, not the one at the running total', async () => {
   const { downloadAndAnalyse } = await import('../src/pipeline.js');

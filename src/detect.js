@@ -20,7 +20,8 @@ const BILINGUAL_RATIO = 0.4;
 const MIN_COMMON_SHARE = 0.15;
 // Japanese uses Chinese characters too, but about half its text is kana. In
 // 1,090 cached Chinese files kana was at most 0.04% (a stray "の").
-const KANA = /[぀-ヿ]/g;
+// Letters only: Chinese files write ・ in foreign names, which says nothing.
+const KANA = /[ぁ-ゖァ-ヺ]/g;
 const MAX_KANA_SHARE = 0.05;
 // Kana letters only: the dot ・ and the long mark ー turn up in Chinese too.
 const KANA_LETTER = /[ぁ-ゖァ-ヺ]/;

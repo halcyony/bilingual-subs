@@ -13,7 +13,7 @@ globalThis.fetch = async (url) => {
 };
 
 const { episodeOf, episodeTitleOf, episodeTitlesMatch, nextEpisodeFilename, pickEpisodeFiles } = await import('../src/episode.js');
-const { classify } = await import('../src/detect.js');
+const { classify, machineTranslationMarker } = await import('../src/detect.js');
 const { search } = await import('../src/providers/opensubtitles.js');
 
 let passed = 0;
@@ -149,6 +149,18 @@ await test('Chinese with Japanese under it: the Japanese is left out', () => {
   const overEnglish = cues(ja.map((j, i) => `${j}\n${en[i]}`));
   assert.equal(classify(overEnglish).lang, 'other');
   assert.ok(overEnglish[0].text.includes(ja[0]));
+});
+
+// ---- 6. "not machine-translated" -------------------------------------------
+await test('a denial is not a machine-translation marker', () => {
+  for (const meta of ['非机翻', '非機翻', '不是机翻', '拒绝机翻', '拒絕機翻', '无机翻', '無機翻', '非 AI翻译', 'Not machine translated', 'no machine translation', 'non-AI translated', '人工翻译，非机器翻译']) {
+    assert.equal(machineTranslationMarker(meta, []), null, meta);
+    assert.equal(machineTranslationMarker('', [{ text: meta }]), null, meta);
+  }
+  for (const meta of ['机翻', 'machine translated', '纯机翻', 'Casino machine translation', '非官方机翻', '非机翻？其实是机翻']) {
+    assert.ok(machineTranslationMarker(meta, []), meta);
+  }
+  assert.ok(machineTranslationMarker('非机翻', [{ text: '本字幕由AI翻译' }]), 'a real marker elsewhere still counts');
 });
 
 console.log(`\n${passed} passed`);

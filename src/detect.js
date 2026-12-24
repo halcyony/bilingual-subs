@@ -126,14 +126,18 @@ const MT_PATTERNS = [
   /机翻|機翻|机器翻译|機器翻譯|AI\s*翻译|AI\s*翻譯|人工智能翻译|自动翻译|自動翻譯|谷歌翻译|谷歌翻譯/,
 ];
 
+// "非机翻", "not machine translated": the word just before turns it round.
+const DENIAL = /(非|不是|拒绝|拒絕|无|無|\b(?:not|no|non))[\s-]*$/i;
+
 // Look for MT/AI markers in provider metadata and in the first/last cues
 // (where credits usually live).
 export function machineTranslationMarker(metaText, cues) {
   const edge = [...cues.slice(0, 8), ...cues.slice(-8)].map((c) => c.text).join('\n');
   for (const src of [metaText || '', edge]) {
     for (const re of MT_PATTERNS) {
-      const m = src.match(re);
-      if (m) return m[0];
+      for (const m of src.matchAll(new RegExp(re.source, `${re.flags}g`))) {
+        if (!DENIAL.test(src.slice(0, m.index))) return m[0];
+      }
     }
   }
   return null;

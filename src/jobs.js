@@ -133,13 +133,38 @@ async function slot() {
     running++;
     return;
   }
+  // release() hands its place straight over.
   await new Promise((resolve) => waiting.push(resolve));
-  running++;
 }
 function release() {
+  const next = waiting.shift();
+  if (next) return next();
   running--;
-  waiting.shift()?.();
-  if (!running && !waiting.length) idleWaiters.splice(0).forEach((r) => r());
+  wake();
+}
+
+// Background work goes after viewers. A rebuild of a saved subtitle takes none
+// of the viewers' places: it starts only when no viewer's search is running or
+// waiting, one rebuild at a time. A viewer arriving meanwhile gets a place at
+// once.
+let asking = 0; // viewers' searches waiting for a background search of their title
+let rebuildRunning = false;
+const started = new Set(); // keys whose rebuild has started
+const idleWaiters = [];
+const wake = () => idleWaiters.splice(0).forEach((r) => r());
+// Resolves when no viewer's search and no rebuild is under way.
+async function idle() {
+  while (running || waiting.length || asking || rebuildRunning) await new Promise((r) => idleWaiters.push(r));
+}
+async function rebuildTurn(key) {
+  while (rebuildRunning) await new Promise((r) => idleWaiters.push(r));
+  rebuildRunning = true;
+  started.add(key);
+}
+function endRebuild(key) {
+  rebuildRunning = false;
+  started.delete(key);
+  wake();
 }
 
 const labelOf = (video, filename) => `[${videoLabel(video)}${filename ? ` ${filename.slice(0, 40)}` : ''}]`;
@@ -366,10 +391,13 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       return r;
     });
   }
+  // A saved result is rebuilt once this job is out of inFlight (refreshIfStale
+  // leaves a key that is in there alone).
+  let stale = false;
   const job = (async () => {
     const s = await status(key);
     if (s.state === 'ready') {
-      refreshIfStale(video, filename, log, file);
+      stale = true;
       if (goOn) prefetchNext(video, filename, log);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
@@ -381,9 +409,15 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     // for a better subtitle): its result may be enough.
     const background = [prefetch, upgrading].find((b) => b?.key === key);
     if (background) {
-      await background.job;
-      const after = await status(key);
-      if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
+      asking++;
+      try {
+        await background.job;
+        const after = await status(key);
+        if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
+      } finally {
+        asking--;
+        wake();
+      }
     }
     await slot();
     const seen = {};
@@ -419,6 +453,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     // A quiet search leaves alone the note of a request that joined it.
     if (!quiet) await unnote();
     inFlight.delete(key);
+    if (stale) refreshIfStale(video, filename, log, file)?.catch((e) => log(`${labelOf(video, filename)} rebuild failed: ${e.message}`));
   });
   job.quiet = quiet;
   inFlight.set(key, job);
@@ -469,7 +504,9 @@ async function searchNext(key, video, filename, log, resumed) {
   writeNotes();
   // The main result first: whatever is building it now, or a search for it.
   await inFlight.get(key);
-  await refreshing.get(key);
+  // A rebuild still waiting for its turn waits for this search, not the other
+  // way round.
+  if (started.has(key) || upgrading?.key === key) await refreshing.get(key);
   if (prefetch?.key === key) await prefetch.job;
   if ((await status(key)).state !== 'ready') {
     const main = await ensure(video, filename, log, {}, { prefetch: false, quiet: true });
@@ -581,7 +618,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
     // The saved one uses a file reported as wrong: anything else beats it.
     const banned = await bannedFor(video);
     const reported = banned.includes(zh) || banned.includes(zhHash);
-    await slot();
+    await rebuildTurn(key);
     const seen = {};
     try {
       // A YouTube drama saved without English: its translation failed or was over
@@ -610,7 +647,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
       await touch(key);
       return false;
     } finally {
-      release();
+      endRebuild(key);
     }
   })().finally(() => refreshing.delete(key));
   refreshing.set(key, job);
@@ -653,7 +690,7 @@ async function savedFor(video) {
 // One saved result built again with today's verdicts, never translating. The
 // old one stays when nothing else is found.
 async function rebuildOne(key, video, filename, log) {
-  await slot();
+  await rebuildTurn(key);
   const seen = {};
   try {
     const result = await runPipeline(video, filename, log, {}, { translate: false }, seen);
@@ -669,7 +706,7 @@ async function rebuildOne(key, video, filename, log) {
     log(`${labelOf(video, filename)} keeping the saved subtitle: ${e.message}`);
     await writeMeta(key, { degraded: true }).catch(() => {});
   } finally {
-    release();
+    endRebuild(key);
   }
 }
 
@@ -730,14 +767,12 @@ export async function undoReport(video, zh, log = console.log) {
 // background so it is ready when it starts. Its release file name is guessed
 // from this one's (nextEpisodeFilename in src/episode.js). Rules:
 // - one prefetch at a time across the server; others are dropped;
-// - it starts only when no real job is running or waiting and takes no job
-//   slot, so a real request never waits for it;
+// - it starts only when no real job or rebuild is running or waiting and takes
+//   no job slot, so a real request never waits for it;
 // - it never machine-translates: with no Chinese it saves nothing (no result,
 //   no failure note), so a real request later takes the normal path;
 // - only real requests start one (a prefetch never starts another).
 let prefetch = null; // { key, job } while one is under way
-const idleWaiters = [];
-const idle = () => (running || waiting.length ? new Promise((r) => idleWaiters.push(r)) : Promise.resolve());
 
 // Returns the prefetch's promise (true when a result was saved), or null when
 // none was started.
@@ -804,7 +839,7 @@ export async function savedMode(video, filename) {
 
 export async function searchAgain(video, filename, log = console.log, file = {}) {
   const key = jobKey(video, filename);
-  while (prefetch || upgrading || running || waiting.length) {
+  while (prefetch || upgrading || running || waiting.length || rebuildRunning) {
     await prefetch?.job;
     await upgrading?.job;
     await idle();

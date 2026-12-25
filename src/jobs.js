@@ -285,7 +285,7 @@ async function save(key, result, video, filename) {
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null });
   await rm(failPath(key), { force: true });
   if (result.mode !== 'translated' && !isYouTube(video)) await noteEpisode(video, result.chosen);
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
@@ -861,15 +861,27 @@ export const prefetchSettled = () => (prefetch ? prefetch.job : Promise.resolve(
 // not searched, else { saved, mode, title, trouble }.
 let upgrading = null; // { key, job } while one is under way
 
-// The saved result's { mode, clean }, or {} when there is none.
+// The saved result's { mode, clean, timing }, or {} when there is none.
+// `timing`: how it sits on the video's own subtitle times (null: not checked).
 export async function savedMode(video, filename) {
   const key = jobKey(video, filename);
   if (!(await exists(srtPath(key)))) return {};
   try {
-    const { mode, clean, degraded = false } = JSON.parse(await readFile(metaPath(key), 'utf8'));
-    return { mode, clean: clean ?? !degraded };
+    const { mode, clean, degraded = false, timing = null } = JSON.parse(await readFile(metaPath(key), 'utf8'));
+    return { mode, clean: clean ?? !degraded, timing };
   } catch {
     return { mode: 'unknown' };
+  }
+}
+
+// Resolves when nothing at all is under way: no search, prefetch, rebuild or
+// search for a better subtitle (the weekly timing check waits for this).
+export async function nothingRuns() {
+  while (prefetch || upgrading || running || waiting.length || rebuildRunning || inFlight.size || nextInFlight.size || refreshing.size) {
+    await prefetch?.job;
+    await upgrading?.job;
+    await idle();
+    await Promise.allSettled([...inFlight.values(), ...nextInFlight.values(), ...refreshing.values()]);
   }
 }
 

@@ -9,6 +9,13 @@ import path from 'node:path';
 import { config } from '../src/config.js';
 import { isYouTube } from '../src/episode.js';
 import { findRuler } from '../src/ruler.js';
+import { loadSettings } from '../src/settings.js';
+
+loadSettings(() => {}); // the AIOStreams link is kept there
+if (!config.aiostreamsUrl) {
+  console.log('no AIOStreams link is set, so there is nothing to check');
+  process.exit(1);
+}
 
 const watch = JSON.parse(await readFile(process.env.WATCH_FILE || path.join(config.logsDir, 'watch.json'), 'utf8'));
 const items = Object.values(watch.items || {})

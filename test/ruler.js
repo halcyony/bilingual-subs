@@ -12,7 +12,7 @@ process.env.LOGS_DIR = path.join(DATA, 'logs');
 process.env.AIOSTREAMS_URL = '';
 
 const { config } = await import('../src/config.js');
-const { findRuler, readerFor, chooseTrack } = await import('../src/ruler.js');
+const { findRuler, readerFor, chooseTrack, ownEntry } = await import('../src/ruler.js');
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -174,6 +174,110 @@ await test('own copy by size when the name is scrambled or missing, only if one 
   v = fresh();
   add('a', NAME);
   assert.equal(await find(v, { filename: 'Another.Film.2001.1080p.mkv' }), null, 'a real name that is not listed is not matched by size');
+});
+
+// The names and sizes seen on the server: the post's size is listed with the
+// played name, the file's own size with the name that has ".mkv".
+const RENAMED = [
+  ['Vampire.Vs.Vampire.1989.1080P.BLURAY.X264-WATCHABLE', 11_657_587_000, 11_085_933_537],
+  ['The.Love.Eterne.1963.BDRip.x264-BiPOLAR', 968_297_000, 878_896_576],
+  ['Workers.2020.S01E01.1080p.HMAX.WEB-DL.MULTi.DDP5.1.H.264-DUSKLiGHT', 1_843_814_000, 1_611_183_885],
+];
+const entry = (name, size, type = 'usenet', url = `${name}|${size}`) => ({ url, names: [name], name, size, type, cached: true });
+
+await test('a renamed usenet copy: the three real cases, both ways round', async () => {
+  for (const [name, posted, real] of RENAMED) {
+    for (const [played, size, listed, listedSize] of [[name, posted, `${name}.mkv`, real], [`${name}.mkv`, real, name, posted]]) {
+      const v = { ...fresh(), ...(name.includes('S01E01') && { season: 1, episode: 1 }) };
+      add('own', listed, { size: listedSize, type: 'usenet' });
+      assert.equal((await find(v, { filename: played, videoSize: size }))?.file, listed, played);
+    }
+  }
+});
+
+await test('a renamed copy: a near miss of each rule', async () => {
+  const [name, posted, real] = RENAMED[0];
+  const own = (e, played = name, size = posted) => ownEntry([e], played, size);
+  assert.ok(own(entry(`${name}.mkv`, real)));
+  assert.ok(own(entry(`${name.toLowerCase()}.M2TS`, real)), 'case and another video extension');
+  assert.ok(own(entry(`${name}.mkv`, real, 'debrid')), 'the played name has no extension');
+  assert.ok(own(entry(name, real, 'debrid'), `${name}.mkv`), 'the listed name has no extension');
+  assert.ok(own(entry(`${name}.mkv`, real), `${name}.mp4`), 'usenet, both with an extension');
+  assert.equal(own(entry(`${name}.mkv`, real, 'debrid'), `${name}.mp4`), null, 'debrid, both with an extension');
+  assert.ok(own(entry(`${name}.mkv`, 800), name, 1000), '80%');
+  assert.equal(own(entry(`${name}.mkv`, 799), name, 1000), null, 'under 80%');
+  assert.equal(own(entry(`${name}.mkv`, 1000), name, 799), null, 'under 80%, the listed one larger');
+  assert.equal(own(entry(`${name}.srt`, real)), null, 'not a video extension');
+  assert.equal(own(entry(`${name.replace('1080P', '720P')}.mkv`, real)), null, '720p against 1080p');
+  assert.equal(own(entry(`${name}.PROPER.mkv`, real)), null);
+  assert.equal(own(entry(`${name}.mkv`, null)), null, 'no listed size');
+  assert.equal(own(entry(`${name}.mkv`, real), name, null), null, 'no played size');
+  assert.equal(own(entry('GF5SciVAxYMFuCMoVKRsU7UiOPfnWswq.mkv', real), 'GF5SciVAxYMFuCMoVKRsU7UiOPfnWswq'), null, 'scrambled');
+});
+
+await test('several renamed copies: the nearest size; two equally near: none', () => {
+  const at = (size, url) => entry('A.Film-GRP.mkv', size, 'usenet', url);
+  const pick = (...list) => ownEntry(list, 'A.Film-GRP', 1000);
+  assert.equal(pick(at(900, 'a'), at(950, 'b'), at(1100, 'c')).url, 'b');
+  assert.equal(pick(at(950, 'a'), at(1050, 'b')), null);
+  assert.equal(pick(at(950, 'a'), at(950, 'b')).url, 'a', 'the same size twice is one answer');
+  assert.equal(ownEntry([at(900, 'a'), entry('A.Film-GRP', 1000, 'usenet', 'exact')], 'A.Film-GRP', 1000).url, 'exact');
+});
+
+// A very small MP4: 24000/1001 frames a second, the video 5,400,000 ms (to a
+// frame), the whole film longer by an audio tail.
+const box = (type, ...parts) => {
+  const data = Buffer.concat(parts);
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length + 8);
+  head.write(type, 4, 'latin1');
+  return Buffer.concat([head, data]);
+};
+const u32 = (...n) => Buffer.concat(n.map((v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v); return b; }));
+const FRAMES = 129_471; // 5,400,019 ms
+const mp4 = ({ frames = FRAMES, movieMs = 5_402_000, moovLast = false } = {}) => {
+  const moov = box('moov', box('mvhd', u32(0, 0, 0, 1000, movieMs)), box('trak', box('mdia',
+    box('mdhd', u32(0, 0, 0, 24_000, frames * 1001)),
+    box('hdlr', u32(0, 0), Buffer.from('vide')),
+    box('minf', box('stbl', box('stts', u32(0, 1, frames, 1001)))))));
+  const parts = [box('ftyp', Buffer.from('isom')), box('mdat', Buffer.alloc(SIZE)), moov];
+  if (!moovLast) parts.splice(1, 2, moov, parts[1]);
+  return Buffer.concat(parts);
+};
+
+await test('an MP4 own copy: an MKV sibling of its length is used, one 3 s longer is not', async () => {
+  for (const moovLast of [false, true]) {
+    const v = fresh();
+    add('own', 'Film.mp4', { body: mp4({ moovLast }) });
+    add('long', 'A.mkv', { size: 1, info: media({ durationMs: 5_403_019 }) });
+    add('same', 'B.mkv', { size: 2, info: media({ durationMs: 5_399_100 }) });
+    lines.length = 0;
+    const r = await find(v, { filename: 'Film.mp4' });
+    assert.equal(r?.source, 'sibling', String(moovLast));
+    assert.equal(r.file, 'B.mkv');
+    assert.equal(r.durationMs, 5_399_100);
+    assert.ok(read('long'));
+    assert.equal(read('own'), moovLast ? 2 : 1, 'the bytes already read are not asked for again');
+    assert.ok(lines.some((l) => l.includes('MP4, no times inside')), lines.join('\n'));
+    assert.ok(!lines.join('\n').includes(SECRET) && !/https?:|127\.0\.0\.1/.test(lines.join('\n')));
+  }
+});
+
+await test('an MP4 own copy: the video length counts, not the film\'s; speed must match', async () => {
+  const v = fresh();
+  add('own', 'Film.mp4', { body: mp4({ movieMs: 5_410_000 }) });
+  add('tail', 'A.mkv', { size: 1, info: media({ durationMs: 5_410_000 }) });
+  add('film', 'B.mkv', { size: 2, info: media({ fps: 24 }) });
+  add('out', 'C.mkv', { size: 3, info: media({ durationMs: 5_401_100 }) });
+  assert.equal(await find(v, { filename: 'Film.mp4' }), null);
+  assert.ok(read('tail') && read('film') && read('out'));
+});
+
+await test('between MKVs the length still has to be within 300 ms', async () => {
+  const v = fresh();
+  add('own', NAME, { info: media({ tracks: [] }) });
+  add('a', 'A.mkv', { size: 1, info: media({ durationMs: 5_400_900 }) });
+  assert.equal(await find(v, { filename: NAME }), null);
 });
 
 await test('a sibling of the same length and speed; debrid before usenet, same source and group first', async () => {

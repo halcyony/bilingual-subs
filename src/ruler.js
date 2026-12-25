@@ -8,6 +8,7 @@ import path from 'node:path';
 import { listStreams } from './aiostreams.js';
 import { config } from './config.js';
 import { isEpisode, isYouTube, nameMatchesEpisode, videoKey, videoLabel } from './episode.js';
+import { readMp4 } from './mp4.js';
 import { isScrambled } from './names.js';
 import { features } from './release.js';
 
@@ -18,6 +19,11 @@ const FAILURES_IN_A_ROW = 3;
 const FIRST_BYTES = 700 * 1024;
 const MAX_SIBLINGS = 3;
 const SAME_LENGTH_MS = 300;
+// When the own copy is an MP4: the MKV's length can differ by a frame or an audio tail.
+const MP4_LENGTH_MS = 1000;
+// Smaller size over larger: a post's size includes its overhead.
+const RENAMED_SIZE = 0.8;
+const VIDEO_EXT = /\.(mkv|mp4|avi|m4v|ts|m2ts|wmv)$/i;
 const MAX_REMEMBERED = 200;
 const NOTHING_MS = 24 * 60 * 60 * 1000;
 const NOT_A_FILE = new Set(['p2p', 'external', 'youtube', 'live', 'info', 'error', 'statistic']);
@@ -172,6 +178,22 @@ function entryOf(s) {
 const typeRank = (e) => (e.type === 'debrid' ? 0 : e.type === 'usenet' ? 2 : 1);
 const byCost = (a, b) => Number(!a.cached) - Number(!b.cached) || typeRank(a) - typeRank(b);
 
+// A usenet copy is renamed after its first play: the same name but for the video
+// extension, and about the same size.
+function renamedEntry(entries, filename, videoSize) {
+  if (!filename || !videoSize || isScrambled(filename)) return null;
+  const stem = (n) => n.replace(VIDEO_EXT, '').toLowerCase();
+  const alike = (e, n) => !isScrambled(n) && stem(n) === stem(filename)
+    && (e.type === 'usenet' || !VIDEO_EXT.test(filename) || !VIDEO_EXT.test(n));
+  const close = entries.filter((e) => e.size && Math.min(e.size, videoSize) / Math.max(e.size, videoSize) >= RENAMED_SIZE
+    && e.names.some((n) => alike(e, n)));
+  const off = (e) => Math.abs(e.size - videoSize);
+  const best = Math.min(...close.map(off));
+  const nearest = close.filter((e) => off(e) === best);
+  // Two sizes equally near: unknown.
+  return new Set(nearest.map((e) => e.size)).size === 1 ? nearest.sort(byCost)[0] : null;
+}
+
 export function ownEntry(entries, filename, videoSize) {
   const named = filename ? entries.filter((e) => e.names.includes(filename)) : [];
   if (named.length) {
@@ -180,7 +202,7 @@ export function ownEntry(entries, filename, videoSize) {
     // Several entries of different sizes and nothing to tell them apart: unknown.
     return new Set(named.map((e) => e.size)).size === 1 ? named.sort(byCost)[0] : null;
   }
-  if (!videoSize || (filename && !isScrambled(filename))) return null;
+  if (!videoSize || (filename && !isScrambled(filename))) return renamedEntry(entries, filename, videoSize);
   const sized = entries.filter((e) => e.size === videoSize);
   return new Set(sized.map((e) => e.url)).size === 1 ? sized[0] : null;
 }
@@ -295,15 +317,20 @@ const withCopy = (result, copy) => (copy ? Object.defineProperty(result, 'copy',
 
 const describe = (r) => `${r.source} copy ${r.file || '(no name)'}: ${r.track.lang || 'unknown'} ${r.track.kind} track, ${r.track.events.length} events`;
 
-// Reads one entry: { info (readMkv's answer or null), copy, failed (reason or null) }.
-async function readEntry(entry, readMkv, breaker, signal) {
+// Reads one entry: { info (readMkv's or readMp4's answer, or null), copy, failed (reason or null) }.
+// With `mp4`, a copy that is not Matroska is tried as MP4 (length and speed only).
+async function readEntry(entry, readMkv, breaker, signal, { mp4 = false } = {}) {
   const copy = { url: entry.url, headers: entry.headers, size: null };
   let failed = null;
   try {
     const head = await guarded(copy, 0, FIRST_BYTES, breaker, signal);
     copy.size = head.total;
     const read = reader(copy, breaker, { signal, first: head.data, onFail: (e) => (failed = e.message) });
-    const info = await readMkv(read, head.total);
+    let info = await readMkv(read, head.total);
+    if (!info && mp4) {
+      const found = await readMp4(read, head.total);
+      info = found && { ...found, mp4: true };
+    }
     return { info, copy, failed };
   } catch (e) {
     // Any other message (from the reading of the file) could hold anything.
@@ -374,11 +401,16 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
     if (!unsure && !signal.aborted) await remember(key, { none: true });
   };
 
-  const mine = await readEntry(own, mkv, breaker, signal);
+  const mine = await readEntry(own, mkv, breaker, signal, { mp4: true });
   if (signal.aborted) return;
+  const isMp4 = Boolean(mine.info?.mp4);
+  if (isMp4) log('ruler: the copy being played is MP4, no times inside');
   if (mine.info && (await done(own, mine, 'own'))) return;
-  if (!mine.info) return nothing(`the own copy could not be read (${mine.why || mine.failed || 'not Matroska'})`, mine.failed);
-  const { durationMs, fps } = mine.info;
+  if (!mine.info) return nothing(`the own copy could not be read (${mine.why || mine.failed || 'not Matroska or MP4'})`, mine.failed);
+  const { fps } = mine.info;
+  // An MP4 is compared by its video track's own length.
+  const durationMs = isMp4 ? mine.info.videoMs : mine.info.durationMs;
+  const within = isMp4 ? MP4_LENGTH_MS : SAME_LENGTH_MS;
   if (!(durationMs > 0) || !fps) return nothing('no usable times, and the length or speed is unknown', mine.failed);
 
   let unsure = Boolean(mine.failed);
@@ -387,7 +419,7 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
     const got = await readEntry(entry, mkv, breaker, signal);
     if (signal.aborted) return;
     unsure ||= Boolean(got.failed);
-    if (!got.info || got.info.fps !== fps || !(Math.abs(got.info.durationMs - durationMs) <= SAME_LENGTH_MS)) continue;
+    if (!got.info || got.info.fps !== fps || !(Math.abs(got.info.durationMs - durationMs) <= within)) continue;
     if (await done(entry, got, 'sibling')) return;
   }
   await nothing('no usable times in the own copy or another of its length', unsure || breaker.stopped);

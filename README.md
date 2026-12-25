@@ -41,7 +41,7 @@ cp .env.example .env    # then fill in keys
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
 | `CONSISTENT_NAMES` | `false` turns off giving each character one Chinese name across a show's episodes (default on; needs `ANTHROPIC_API_KEY`) |
 | `SAME_SOURCE` | `false` turns off keeping the same subtitle source through a season (default on) |
-| `AIOSTREAMS_URL` | optional: your AIOStreams add-on link, asked for the real release name of a scrambled file. Easier on the settings page, which tests it. Keep it private; it is never logged or shown |
+| `AIOSTREAMS_URL` | optional: your AIOStreams add-on link, asked for the real release name of a scrambled file and for the copy being played, whose own subtitle times are used to check the timing. Easier on the settings page, which tests it. Keep it private; it is never logged or shown |
 | `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found. Easier: "Turn on phone alerts" on the settings page, which makes a private ntfy topic. Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
@@ -248,6 +248,15 @@ other version" is timed to the next likely version. Once the same title has been
 opened under its real release name with nearly the same size, that name is used.
 With your AIOStreams link on the settings page, the add-on asks AIOStreams for the
 real name of exactly that file, so nothing has to be guessed.
+
+**The video itself is the ruler.** With the same link, the add-on finds the copy
+being played and reads the times of the subtitles built into it (a few small
+requests to the file's index, no video). Subtitles are chosen, corrected and
+checked by those times. A search waits 3 s for them at most; when they come later
+and the subtitle was off, it is built once more in the background. Copies without
+subtitles inside (most MP4 files) cannot be checked this way and say so in the
+label. Once a week the subtitles played in the last 7 days are measured again, and
+one phone alert names any that were off and what was done.
 
 **Extra entries (off by default).** Traditional Chinese, or a line of pinyin or
 Jyutping above the Chinese. All are ASS with the large Chinese line, made when
@@ -586,6 +595,11 @@ src/subtitle.js          SRT/VTT/ASS parse, SRT write
 src/detect.js            language, bilingual, Simplified/Traditional, AI/MT markers
 src/release.js           release-name matching
 src/align.js             alass wrapper, fallback aligner, timing verdicts
+src/ruler.js             finds the copy being played and reads the times of the subtitles inside it
+src/mkv.js               reads those times from an MKV's index, without the video
+src/mp4.js               reads an MP4's length and speed
+src/measure.js           how well a subtitle sits on those times
+src/recheck.js           measures once a week what was played, and alerts
 src/score.js             scoring weights
 src/merge.js             two-line merge
 src/translate.js         DeepL / Claude translation when no Chinese exists

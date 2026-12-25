@@ -195,6 +195,42 @@ await test('both languages inside: merged, saved after the first subtitle, and n
   assert.ok(count(saved(1), '内') > 390);
 });
 
+await test('Chinese inside that runs a second behind the English inside is still put beside its own lines', async () => {
+  titles.set(51, siteFiles());
+  play(await copy({ zhLines: at(VIDEO, 1, 1000), enLines: VIDEO }));
+  await ensure(51);
+  const cues = parse(saved(51)).filter((c) => c.text.includes('内'));
+  assert.equal(cues.length, 400);
+  for (const c of cues) assert.equal(zh.findIndex((l) => c.text.includes(l)), en.findIndex((l) => c.text.includes(l)), c.text);
+});
+
+await test('reading waits while a search runs', async () => {
+  titles.set(52, siteFiles());
+  let release;
+  const hold = new Promise((r) => { release = r; });
+  titles.set(53, siteFiles().map((f) => ({ ...f, hold })));
+  let other = null;
+  let later = 0;
+  const c = await copy({ zhLines: VIDEO, enLines: VIDEO });
+  play(c, {
+    make: (n, plain) => async (o, l) => {
+      if (other) later++;
+      else other = jobs.ensure(id(53), RELEASE, quiet, {}, { prefetch: false });
+      return plain(o, l);
+    },
+  });
+  const first = ensure(52);
+  await within((async () => { while (!other) await new Promise((r) => setTimeout(r, 5)); })());
+  await new Promise((r) => setTimeout(r, 300));
+  const during = later;
+  release();
+  await other;
+  await first;
+  assert.ok(during <= 1, `${during} requests while a search ran`);
+  assert.ok(later > during, 'read on afterwards');
+  assert.equal(meta(52).text, 'en+zh');
+});
+
 await test('a "this one was wrong" on the Chinese inside leaves it out', async () => {
   await jobs.reportBad(id(1), RELEASE, 'builtin:zh', quiet);
   await within(jobs.rebuildsSettled());

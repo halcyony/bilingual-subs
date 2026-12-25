@@ -284,6 +284,7 @@ async function sideText(lang, ruler, video, filename, size, log) {
     let failed = 0;
     // A reader stops for good after a refusal; readText waits and asks again.
     const gentle = async (offset, length) => {
+      await nothingRuns(); // a search that starts meanwhile goes first
       requests++;
       try {
         return await read(offset, length);

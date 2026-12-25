@@ -227,9 +227,16 @@ function siblingsOf(entries, own, video) {
 
 // ---- the track ------------------------------------------------------------
 
+// Signs animated frame by frame put thousands of entries among the dialogue
+// (The Apothecary Diaries S02E02, a BluRay copy: 27,268 in 24 minutes, where the
+// spoken lines are 322). Such a track says nothing about when people speak.
+// Full films have about 20 a minute, shows and clears of pictures included.
+const LINES_A_MINUTE = 60;
+
 export function chooseTrack(tracks, video, durationMs) {
   const least = isEpisode(video) && durationMs > 0 && durationMs < 30 * 60 * 1000 ? 50 : 100;
-  const full = (tracks || []).filter((t) => !t.forced && !/comment/i.test(t.name || '') && t.events.length >= least);
+  const most = Math.max(durationMs > 0 ? durationMs / 60_000 : 120, 10) * LINES_A_MINUTE;
+  const full = (tracks || []).filter((t) => !t.forced && !/comment/i.test(t.name || '') && t.events.length >= least && t.events.length <= most);
   const rank = (t) => (t.lang === 'en' ? 0 : t.lang === 'zh' ? 2 : 4) + (t.lang === 'en' || t.lang === 'zh' ? Number(t.kind !== 'text') : 0);
   return full.sort((a, b) => rank(a) - rank(b) || Number(a.sdh) - Number(b.sdh) || b.events.length - a.events.length)[0] || null;
 }
@@ -347,6 +354,8 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
   if (saved && !saved.none) {
     try {
       const result = unpack(saved);
+      // Chosen again: the rules may have changed since it was saved.
+      if (result.track) result.track = chooseTrack(result.tracks, video, result.durationMs);
       if (result.track) out.result = result;
     } catch {} // a damaged entry is read again
   }
@@ -367,7 +376,8 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
 
   if (out.result) {
     // Remembered times; only the address is new (for reading the words).
-    const e = entries.find((x) => x.name === saved.file && x.size === saved.size);
+    // A usenet copy is listed under its new name and size by now (ownEntry).
+    const e = entries.find((x) => x.name === saved.file && x.size === saved.size) || ownEntry(entries, saved.file, saved.size);
     if (e) {
       // The listed size can differ a little from the file's own, so none is set.
       const copy = { url: e.url, headers: e.headers, size: null };

@@ -10,6 +10,9 @@ import { releaseMatch } from './release.js';
 import { askRealName, realNameOf } from './names.js';
 import { noteEpisode } from './season.js';
 import { LIMIT_REACHED } from './translate.js';
+import { findRuler as rulerOfCopy, readerFor, chooseTrack } from './ruler.js';
+import { readText, usable } from './builtin.js';
+import { classify } from './detect.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -197,6 +200,165 @@ export const useRuler = (find) => {
   rulerSearch = find;
 };
 
+// ---- the words inside the video (v0.21-M2) --------------------------------
+
+// Read from the copy being played (src/builtin.js) once a play has its
+// subtitle and nothing else runs, one title at a time. Kept in logs/builtin
+// (never public, never logged), one file per copy and language.
+const TEXT_CODECS = new Set(['S_TEXT/UTF8', 'S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/WEBVTT']);
+const TEXT_TRIES = 3;
+// A player asks for a subtitle more than once in one play.
+const NEXT_PLAY_MS = 30 * 60 * 1000;
+const TEXT_FILES = 60;
+const TEXT_FILE = /^[0-9a-f]{32}\.(en|zh)\.json$/;
+const textDir = () => path.join(config.logsDir, 'builtin');
+const textFile = (video, filename, size, lang) => path.join(textDir(), `${createHash('sha256').update(`${videoKey(video)}|${filename || ''}|${size || ''}`).digest('hex').slice(0, 32)}.${lang}.json`);
+const readJson = (file) => readFile(file, 'utf8').then(JSON.parse).catch(() => null);
+
+async function keepText(file, state) {
+  await mkdir(textDir(), { recursive: true });
+  await writeJson(file, state);
+  const others = (await readdir(textDir())).filter((f) => TEXT_FILE.test(f) && f !== path.basename(file));
+  if (others.length < TEXT_FILES) return;
+  const aged = await Promise.all(others.map(async (f) => ({ f, at: (await stat(path.join(textDir(), f)).catch(() => null))?.mtimeMs ?? 0 })));
+  for (const { f } of aged.sort((a, b) => a.at - b.at).slice(0, others.length + 1 - TEXT_FILES)) await rm(path.join(textDir(), f), { force: true });
+}
+
+// What can be used of what was read for this copy: { en?, zh? }, or null.
+async function storedText(video, filename, size) {
+  const out = {};
+  for (const lang of ['en', 'zh']) {
+    const file = textFile(video, filename, size, lang);
+    const state = await readJson(file);
+    if (!state?.usable || !state.cues?.length) continue;
+    out[lang] = { cues: state.cues };
+    const now = new Date();
+    await utimes(file, now, now).catch(() => {});
+  }
+  return out.en || out.zh ? out : null;
+}
+
+// The player does not always send the size (the subtitle link has none): the
+// one saved with the result then.
+const sizeOf = async (key, file) => file.videoSize || (await readJson(metaPath(key)))?.videoSize || null;
+
+// Another reader than src/ruler.js, and options for readText: for tests.
+let textReader = readerFor;
+let textOptions = {};
+let nextPlayMs = NEXT_PLAY_MS;
+export const useReader = (make, { nextPlay = NEXT_PLAY_MS, ...options } = {}) => {
+  textReader = make || readerFor;
+  nextPlayMs = nextPlay;
+  textOptions = options;
+};
+
+// The ruler a search found (or the promise of it), kept for the reading after it.
+const searchRulers = new Map(); // key -> Promise
+const rulerFinder = () => rulerSearch || (config.aiostreamsUrl ? rulerOfCopy : null);
+function keepingRuler(key, find) {
+  return (...args) => {
+    const found = Promise.resolve(find(...args));
+    searchRulers.delete(key);
+    searchRulers.set(key, found.catch(() => null));
+    while (searchRulers.size > 10) searchRulers.delete(searchRulers.keys().next().value);
+    return found;
+  };
+}
+
+// One language of the copy: { cues } when it can be used, else null. An
+// unfinished read goes on at a later play.
+async function sideText(lang, ruler, video, filename, size, log) {
+  const tracks = ruler.tracks.filter((t) => t.lang === lang && t.kind === 'text' && !t.forced && TEXT_CODECS.has(t.codec));
+  const track = chooseTrack(tracks, video, ruler.durationMs);
+  if (!track) return null;
+  const file = textFile(video, filename, size, lang);
+  let state = (await readJson(file)) || { tries: 0 };
+  const done = state.usable || state.complete || state.never;
+  const canRead = textReader !== readerFor || Boolean(ruler.copy);
+  if (!done && canRead && state.tries < TEXT_TRIES && Date.now() - (state.triedAt || 0) >= nextPlayMs) {
+    // Counted first, so that a read a restart cuts off counts too.
+    state = { ...state, tries: state.tries + 1, triedAt: Date.now() };
+    await keepText(file, state);
+    let read = textReader(ruler);
+    let requests = 0;
+    let failed = 0;
+    // A reader stops for good after a refusal; readText waits and asks again.
+    const gentle = async (offset, length) => {
+      await nothingRuns(); // a search that starts meanwhile goes first
+      requests++;
+      try {
+        return await read(offset, length);
+      } catch (e) {
+        failed++;
+        read = textReader(ruler);
+        throw e;
+      }
+    };
+    const started = Date.now();
+    const got = await readText(gentle, track, { ...textOptions, have: state.cues || [], log: (l) => log(`${labelOf(video, filename)} ${l}`) });
+    const total = track.events.length;
+    state = {
+      ...state,
+      cues: got.cues,
+      missing: got.missing,
+      // Every line was tried, but some requests failed: worth another try.
+      complete: got.complete && (!failed || usable(got, track)),
+      usable: usable(got, track),
+      // Nothing read though nothing was refused: times this reader can't use.
+      never: !got.complete && !failed && !got.cues.length && got.missing === total,
+    };
+    await keepText(file, state);
+    log(`${labelOf(video, filename)} built-in text: ${lang} track ${track.n} (${track.codec}), ${total - got.missing} of ${total} lines, ${Math.round((Date.now() - started) / 1000)} s, ${requests} requests${state.usable ? '' : ', not used'}`);
+  }
+  return state.usable ? state : null;
+}
+
+async function useText(key, video, filename, log, file) {
+  await nothingRuns();
+  const pending = searchRulers.get(key);
+  searchRulers.delete(key);
+  const meta = await readJson(metaPath(key));
+  // Only the times of the very copy played say that its words can be read.
+  if (heldBack(video) || meta?.timing?.ruler !== 'own' || !(await exists(srtPath(key)))) return;
+  const size = await sizeOf(key, file);
+  const ruler = pending
+    ? await pending
+    : await rulerFinder()(video, { filename: filename || null, videoSize: size, log: (l) => log(`${labelOf(video, filename)} ${l}`), budgetMs: 30_000 });
+  if (ruler?.source !== 'own' || !ruler.tracks) return;
+  const zh = await sideText('zh', ruler, video, filename, size, log);
+  // Chinese with English in it needs no more; without Chinese, English is only
+  // of use when no downloaded file fits the video.
+  if (zh ? classify(zh.cues.map((c) => ({ ...c }))).lang !== 'bilingual' : meta.englishFits !== true) {
+    await sideText('en', ruler, video, filename, size, log);
+  }
+  const text = await storedText(video, filename, size);
+  if (!text) return;
+  const sides = Object.keys(text).sort().join('+');
+  await nothingRuns();
+  // Built with these already (or tried).
+  const saved = await readJson(metaPath(key));
+  if (!saved || saved.text === sides) return;
+  const job = refreshIfStale(video, filename, log, { ...file, videoSize: size }, Promise.resolve({ rebuild: true, ruler }));
+  if (!job) return;
+  await job;
+  if (await exists(srtPath(key))) await writeMeta(key, { text: sides });
+}
+
+const textQueued = new Set();
+let textChain = Promise.resolve();
+function queueText(video, filename, log, file) {
+  const key = jobKey(video, filename);
+  if (textQueued.has(key) || !rulerFinder()) return;
+  textQueued.add(key);
+  textChain = textChain
+    .then(() => useText(key, video, filename, log, file))
+    // Only the kind of error: a message could hold an address.
+    .catch((e) => log(`${labelOf(video, filename)} built-in text: failed (${e?.code || e?.name || 'error'})`))
+    .finally(() => textQueued.delete(key));
+}
+// For tests: resolves when no reading is under way or waiting.
+export const textSettled = () => textChain;
+
 // `file`: { videoHash, videoSize } of the video, when the player sent them.
 // `extra`: more run() options (a prefetch passes translate: false).
 // `seen` collects what the weekly report needs from the log (see report.js).
@@ -222,13 +384,17 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
   const real = (await askRealName(video, filename, (l) => log(`${prefix} ${l}`))) || (await realNameOf(video, filename, file.videoSize));
   if (real) log(`${prefix} scrambled file name; matched as ${real}`);
   const exclude = [...new Set([...(await bannedFor(video)), ...(extra.exclude || [])])];
+  const videoSize = await sizeOf(key, file);
+  const builtin = heldBack(video) || extra.cacheOnly ? null : await storedText(video, filename, videoSize);
+  const find = rulerFinder();
   try {
     const result = await run({
       ...video,
       release: real || filename || null,
       // The ruler is looked up by the name the player has.
       filename: filename || null,
-      ...(rulerSearch ? { findRuler: rulerSearch } : {}),
+      ...(find ? { findRuler: keepingRuler(key, find) } : {}),
+      ...(builtin ? { builtin } : {}),
       videoHash: file.videoHash || null,
       videoSize: file.videoSize || null,
       log: runLog,
@@ -243,7 +409,7 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
       e.untranslated = result?.mode === 'would-translate';
       throw e;
     }
-    return result && { ...result, matchedAs: real };
+    return result && { ...result, matchedAs: real, videoSize: file.videoSize || null };
   } finally {
     translating.delete(key);
   }
@@ -294,9 +460,10 @@ async function save(key, result, video, filename) {
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null, text: result.builtin || null, englishFits: result.englishFits ?? null, ...(result.videoSize ? { videoSize: result.videoSize } : {}) });
   await rm(failPath(key), { force: true });
-  if (result.mode !== 'translated' && !isYouTube(video)) await noteEpisode(video, result.chosen);
+  // The video's own words say nothing about which site's files suit the season.
+  if (result.mode !== 'translated' && !isYouTube(video) && result.chosen?.provider !== 'builtin') await noteEpisode(video, result.chosen);
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
 
@@ -421,10 +588,12 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
   // A saved result is rebuilt once this job is out of inFlight (refreshIfStale
   // leaves a key that is in there alone).
   let stale = false;
+  let played = false; // a subtitle is there for a viewer
   const job = (async () => {
     const s = await status(key, { own: true });
     if (s.state === 'ready') {
       stale = true;
+      played = true;
       if (goOn) prefetchNext(video, filename, log);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
@@ -440,7 +609,10 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       try {
         await background.job;
         const after = await status(key);
-        if (after.state === 'ready') return { ok: true, file: after.file, altFile: after.altFile };
+        if (after.state === 'ready') {
+          played = true;
+          return { ok: true, file: after.file, altFile: after.altFile };
+        }
       } finally {
         asking--;
         wake();
@@ -460,6 +632,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       await recordJob(video, filename, { result, seen });
       if (result.late) refreshIfStale(video, filename, log, file, result.late);
       if (goOn) prefetchNext(video, filename, log);
+      played = true;
       return saved;
     } catch (e) {
       if (quiet && e.untranslated) return { ok: false, untranslated: true, error: e.message };
@@ -483,6 +656,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
     if (!quiet) await unnote();
     inFlight.delete(key);
     if (stale) refreshIfStale(video, filename, log, file)?.catch((e) => log(`${labelOf(video, filename)} rebuild failed: ${e.message}`));
+    if (played && !quiet && !noTranslate && !isYouTube(video) && !heldBack(video)) queueText(video, filename, log, file);
   });
   job.quiet = quiet;
   inFlight.set(key, job);

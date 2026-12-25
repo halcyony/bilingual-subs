@@ -258,6 +258,14 @@ subtitles inside (most MP4 files) cannot be checked this way and say so in the
 label. Once a week the subtitles played in the last 7 days are measured again, and
 one phone alert names any that were off and what was done.
 
+**The words inside the video.** When that copy also carries English or Chinese
+as text, the add-on reads the lines themselves after the first play, slowly and
+only while nothing else runs, and builds the subtitle once more with them. Those
+lines fit the video exactly. Chinese goes before the sites' files unless one of
+them covers clearly more; English is used beside the video's own Chinese, or when
+no downloaded English fits. Pictures (PGS, VobSub) hold no words and are not read.
+What was read stays in `logs/builtin` (the last 60 files) and is never published.
+
 **Extra entries (off by default).** Traditional Chinese, or a line of pinyin or
 Jyutping above the Chinese. All are ASS with the large Chinese line, made when
 the file is asked for; nothing is stored. Jyutping is the Cantonese reading of

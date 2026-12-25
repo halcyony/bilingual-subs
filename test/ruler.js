@@ -263,6 +263,14 @@ await test('an MP4 own copy: an MKV sibling of its length is used, one 3 s longe
   }
 });
 
+await test('MP4 and AVI copies take none of the three places for siblings', async () => {
+  const v = fresh();
+  add('own', 'Film.mp4', { body: mp4() });
+  ['A.mp4', 'B.avi', 'C.m4v'].forEach((n, i) => add(`no${i}`, n, { size: 10 + i, info: media({ durationMs: 5_399_100 }) }));
+  add('same', 'D.mkv', { size: 2, info: media({ durationMs: 5_399_100 }) });
+  assert.equal((await find(v, { filename: 'Film.mp4' }))?.file, 'D.mkv');
+  assert.ok(!read('no0') && !read('no1') && !read('no2'));
+});
 await test('an MP4 own copy: the video length counts, not the film\'s; speed must match', async () => {
   const v = fresh();
   add('own', 'Film.mp4', { body: mp4({ movieMs: 5_410_000 }) });

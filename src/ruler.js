@@ -216,7 +216,8 @@ function siblingsOf(entries, own, video) {
   };
   const sameFile = (a, b) => a.url === b.url || (a.name === b.name && a.size === b.size);
   const out = [];
-  const others = entries.filter((e) => e.cached && !sameFile(e, own)
+  // An MP4 or AVI has no times to give.
+  const others = entries.filter((e) => e.cached && !sameFile(e, own) && !/\.(mp4|m4v|avi|wmv)$/i.test(e.name || '')
     && !(isEpisode(video) && e.name && nameMatchesEpisode(e.name, video.season, video.episode) === false));
   for (const e of others.sort((a, b) => typeRank(a) - typeRank(b) || alike(b) - alike(a))) {
     if (!out.some((o) => sameFile(o, e))) out.push(e);

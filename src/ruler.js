@@ -2,7 +2,8 @@
 // and speed) among the owner's AIOStreams entries and reads the times of the
 // subtitles inside it. See lead/briefs/v0.20-plan.md.
 // Stream addresses are private: they are never logged, saved or put in an error.
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { listStreams } from './aiostreams.js';
 import { config } from './config.js';
@@ -224,36 +225,41 @@ function slim(tracks, chosen) {
 
 // ---- what is remembered ---------------------------------------------------
 
-const store = () => path.join(config.logsDir, 'rulers.json');
-let state = null;
-let loading = null;
+// One file per title, so a save or a look-up only touches that title's.
+const folder = () => path.join(config.logsDir, 'rulers');
+const fileFor = (key) => path.join(folder(), `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.json`);
+const OUR_FILE = /^[0-9a-f]{32}\.json$/;
 let saving = Promise.resolve();
 // Addresses, in memory only: key -> copy.
 const copies = new Map();
+function keepCopy(key, copy) {
+  copies.delete(key);
+  copies.set(key, copy);
+  while (copies.size > MAX_REMEMBERED) copies.delete(copies.keys().next().value);
+}
 
-async function load() {
-  if (state) return state;
-  loading ??= (async () => {
-    const saved = await readFile(store(), 'utf8').then(JSON.parse).catch(() => null);
-    state = new Map(Array.isArray(saved) ? saved.filter((e) => Array.isArray(e) && e[1]) : []);
-    return state;
-  })();
-  return loading;
+// What was saved for this key, or null (none, unreadable or damaged).
+async function recall(key) {
+  const saved = await readFile(fileFor(key), 'utf8').then(JSON.parse).catch(() => null);
+  return saved?.key === key ? saved : null;
+}
+
+// Removes the oldest of our files beyond MAX_REMEMBERED, never the one just written.
+async function prune(written) {
+  const others = (await readdir(folder())).filter((f) => OUR_FILE.test(f) && f !== written);
+  const extra = others.length + 1 - MAX_REMEMBERED;
+  if (extra <= 0) return;
+  const aged = await Promise.all(others.map(async (f) => ({ f, at: (await stat(path.join(folder(), f)).catch(() => null))?.mtimeMs ?? 0 })));
+  for (const { f } of aged.sort((a, b) => a.at - b.at).slice(0, extra)) await unlink(path.join(folder(), f)).catch(() => {});
 }
 
 async function remember(key, entry) {
-  const all = await load();
-  all.delete(key);
-  all.set(key, { at: Date.now(), ...entry });
-  while (all.size > MAX_REMEMBERED) {
-    const oldest = all.keys().next().value;
-    all.delete(oldest);
-    copies.delete(oldest);
-  }
+  const file = fileFor(key);
   saving = saving.then(async () => {
-    await mkdir(config.logsDir, { recursive: true });
-    await writeFile(`${store()}.tmp`, JSON.stringify([...all]));
-    await rename(`${store()}.tmp`, store());
+    await mkdir(folder(), { recursive: true });
+    await writeFile(`${file}.tmp`, JSON.stringify({ key, at: Date.now(), ...entry }));
+    await rename(`${file}.tmp`, file);
+    await prune(path.basename(file));
   }).catch(() => {});
   await saving;
 }
@@ -308,8 +314,7 @@ async function readEntry(entry, readMkv, breaker, signal) {
 }
 
 async function search(video, { filename, videoSize, log, key, readMkv, signal, deadline, out }) {
-  const all = await load();
-  const saved = all.get(key);
+  const saved = await recall(key);
   if (saved?.none && Date.now() - saved.at < NOTHING_MS) return;
   if (saved && !saved.none) {
     try {
@@ -338,7 +343,7 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
     if (e) {
       // The listed size can differ a little from the file's own, so none is set.
       const copy = { url: e.url, headers: e.headers, size: null };
-      copies.set(key, copy);
+      keepCopy(key, copy);
       withCopy(out.result, copy);
     }
     return;
@@ -359,7 +364,7 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
     out.result = withCopy(result, got.copy);
     log(`ruler: ${describe(result)}`);
     if (!got.failed) {
-      copies.set(key, got.copy);
+      keepCopy(key, got.copy);
       await remember(key, pack(result, entry.size));
     }
     return true;

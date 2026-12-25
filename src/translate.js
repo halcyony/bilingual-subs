@@ -301,15 +301,30 @@ const englishSystem = (title, notes, names = NAMES.unknown) =>
     ...(notes ? ['', 'Notes on the whole episode, written before translating it:', notes] : []),
   ].join('\n');
 
-// Lower-case words, so en_start can be compared with the line it names.
-const words = (t) => String(t ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+// Lower-case words, so en_start can be compared with the line it names. In a
+// subtitle read from a disc by OCR, l and I are mixed up ("officiaIs onIy"), and
+// 0 and O; the model writes the words right when it copies them. So these count
+// as the same letter.
+const words = (t) => (String(t ?? '').replace(/\|/g, 'l').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+  .map((w) => w.replace(/[i1]/g, 'l').replace(/0/g, 'o'));
+// The same word, or one of 4 letters or more with a single letter wrong, left
+// out or added, or two swapped: a typo the model corrected.
+function sameWord(a, b) {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const [ra, rb] = [a.slice(i), b.slice(i)];
+  return ra.slice(1) === rb.slice(1) || ra.slice(1) === rb || ra === rb.slice(1)
+    || (ra[0] === rb[1] && ra[1] === rb[0] && ra.slice(2) === rb.slice(2));
+}
 // en_start must be the start of the English line (at least its first word).
 function startsLine(enStart, en) {
   const a = words(enStart);
   const b = words(en);
   if (!b.length) return true; // nothing to compare (punctuation only)
-  if (!a.length || a.length > b.length) return a.join(' ') === b.join(' ');
-  return a.every((w, k) => w === b[k]);
+  if (!a.length || a.length > b.length) return a.join('') === b.join('');
+  return a.every((w, k) => sameWord(w, b[k]));
 }
 
 // Chinese has no words to split on: its letters and digits are compared, in

@@ -111,7 +111,13 @@ export function buildAddon(log = console.log) {
     await noteName(video, filename, file.videoSize); // src/names.js
     const s = await status(jobKey(video, filename));
     // An empty answer may be cached by the player only until the next retry.
-    const emptyFor = (retryInMs, error) => ({
+    // Never empty when something only failed for now: Nuvio's TV app hides its
+    // whole CC button for an empty list, and asks once per playback (owner,
+    // 2026-12-25). The usual entry says to select it again, and then searches.
+    const emptyFor = ({ retryInMs, error, forNow }) => (forNow && !String(error ?? '').includes(LIMIT_REACHED) ? {
+      subtitles: [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: config.subtitleLabel }],
+      noStore: true,
+    } : {
       // Over the monthly translation cap: one entry whose label says so.
       subtitles: String(error ?? '').includes(LIMIT_REACHED)
         ? [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: `${config.subtitleLabel}: ${LIMIT_REACHED}` }]
@@ -120,7 +126,7 @@ export function buildAddon(log = console.log) {
     });
     if (s.state === 'failed') {
       await count('empty');
-      return emptyFor(s.retryInMs, s.error);
+      return emptyFor(s);
     }
     // An old saved subtitle is rebuilt in the background; this one is served meanwhile.
     if (s.state === 'ready') {
@@ -141,7 +147,7 @@ export function buildAddon(log = console.log) {
       const done = await Promise.race([job, timeout(answerWaitMs())]);
       if (done && !done.ok) {
         await count('empty');
-        return emptyFor(done.retryInMs, done.error);
+        return emptyFor(done);
       }
       ready = Boolean(done?.ok);
       hasAlt = Boolean(done?.altFile);

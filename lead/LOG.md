@@ -184,3 +184,4 @@ Process notes for the next lead
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.2 · PR #40 merged as 8d24ffe, live (deploy run 51671746374 green). Codex: no findings
 - 2026-12-25 · Claude (cloud manager chat) · v0.19.0 · PR #38 brought up to main (suite exit 0); waits for the owner: it changes which subtitle is picked
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.3 · PR #41 merged as 74f79c4, live (deploy run 51678495146 green). Codex: no findings. A stress run of the real server (11,000 requests, 12 restarts) found no crash; three slow recoveries after a site's hiccup were fixed
+- 2026-12-25 · Claude (cloud manager chat) · v0.19.0 · PR #38 merged as 8e0a33b on the owner's yes, live (deploy run 51706664305 green). Way back: v0.18.3 is 74f79c4

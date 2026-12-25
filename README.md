@@ -41,7 +41,7 @@ cp .env.example .env    # then fill in keys
 | `IDIOM_NOTES` | `true` adds the meaning of a four-character idiom in the pinyin and Jyutping entries (default: off) |
 | `CONSISTENT_NAMES` | `false` turns off giving each character one Chinese name across a show's episodes (default on; needs `ANTHROPIC_API_KEY`) |
 | `SAME_SOURCE` | `false` turns off keeping the same subtitle source through a season (default on) |
-| `AIOSTREAMS_URL` | optional: your AIOStreams add-on link, asked for the real release name of a scrambled file. Easier on the settings page, which tests it. Keep it private; it is never logged or shown |
+| `AIOSTREAMS_URL` | optional: your AIOStreams add-on link, asked for the real release name of a scrambled file and for the copy being played, whose own subtitle times are used to check the timing. Easier on the settings page, which tests it. Keep it private; it is never logged or shown |
 | `NOTIFY_URL` | optional: one plain-text POST with the title for each better subtitle found. Easier: "Turn on phone alerts" on the settings page, which makes a private ntfy topic. Empty = off. Keep it private; it is never logged |
 | `TO_SIMPLIFIED` | `false` keeps a Traditional Chinese result as it is (default: converted to Simplified) |
 | `MAX_DOWNLOADS_PER_PROVIDER` | SubDL/assrt downloads per language bucket (default 4) |
@@ -125,8 +125,15 @@ How it behaves:
   them, and those still unfinished (noted in `logs/searching.json`) are
   started again on the next start, once, if less than 30 minutes old.
 * The first entry, `Chinese-English (large Chinese)`, is the same subtitle as an
-  ASS file with a larger Chinese line, for players that honour ASS sizes. It is
-  not listed on Nuvio's TV app, which turns its own subtitle options off for ASS.
+  ASS file with a larger Chinese line, for players that honour ASS sizes. On
+  Nuvio's TV app it is the second entry, `Chinese-English (smaller English)`,
+  since that app takes every size out of an SRT. Picking it reloads the video
+  once and greys out the app's own subtitle options. It does not wait for the
+  search as the other links there do, so pick it once the subtitle is done.
+* A finished subtitle's label says `timing not checked` when it was not compared
+  with the video's own subtitle times, and `timing may be off` when the
+  comparison did not fit. A subtitle that passed says neither, and is not called
+  a guess. YouTube dramas have no such note.
 * A search does not wait for the slowest site once a Chinese and an English file
   are there. What was left behind still loads, and the subtitle is built once
   more in the background with everything; the better one is kept.
@@ -242,6 +249,15 @@ opened under its real release name with nearly the same size, that name is used.
 With your AIOStreams link on the settings page, the add-on asks AIOStreams for the
 real name of exactly that file, so nothing has to be guessed.
 
+**The video itself is the ruler.** With the same link, the add-on finds the copy
+being played and reads the times of the subtitles built into it (a few small
+requests to the file's index, no video). Subtitles are chosen, corrected and
+checked by those times. A search waits 3 s for them at most; when they come later
+and the subtitle was off, it is built once more in the background. Copies without
+subtitles inside (most MP4 files) cannot be checked this way and say so in the
+label. Once a week the subtitles played in the last 7 days are measured again, and
+one phone alert names any that were off and what was done.
+
 **Extra entries (off by default).** Traditional Chinese, or a line of pinyin or
 Jyutping above the Chinese. All are ASS with the large Chinese line, made when
 the file is asked for; nothing is stored. Jyutping is the Cantonese reading of
@@ -275,7 +291,9 @@ the list get no entry, and the log says so.
 ## Status and settings pages
 
 `PUBLIC_URL/<ADDON_TOKEN>/status` shows the last 30 searched titles: what was
-used, warnings, lines without Chinese and whether the timing is a guess. **This
+used, warnings, lines without Chinese, how the timing was checked (against the
+video, against another copy of the same length, not checked, or off by up to so
+many seconds) and whether the timing is a guess. **This
 one was wrong** records that Chinese file in `logs/verdicts.json` and rebuilds
 the title without it, never machine-translating; the old subtitle stays if
 nothing else is found. Later builds of the title leave the file out under any
@@ -577,6 +595,11 @@ src/subtitle.js          SRT/VTT/ASS parse, SRT write
 src/detect.js            language, bilingual, Simplified/Traditional, AI/MT markers
 src/release.js           release-name matching
 src/align.js             alass wrapper, fallback aligner, timing verdicts
+src/ruler.js             finds the copy being played and reads the times of the subtitles inside it
+src/mkv.js               reads those times from an MKV's index, without the video
+src/mp4.js               reads an MP4's length and speed
+src/measure.js           how well a subtitle sits on those times
+src/recheck.js           measures once a week what was played, and alerts
 src/score.js             scoring weights
 src/merge.js             two-line merge
 src/translate.js         DeepL / Claude translation when no Chinese exists

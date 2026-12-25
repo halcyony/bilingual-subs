@@ -12,6 +12,8 @@ import { decode } from './encoding.js';
 import { parse, toSrt } from './subtitle.js';
 import { classify, scriptOf, machineTranslationMarker, splitLangs, toSimplified } from './detect.js';
 import { releaseMatch } from './release.js';
+import { findRuler as rulerOfCopy } from './ruler.js';
+import { measure, rulerCues } from './measure.js';
 import { tellsVersion } from './names.js';
 import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
@@ -22,7 +24,7 @@ import { cleanCues } from './clean.js';
 import { readable } from './layout.js';
 import { consistentNames } from './characters.js';
 import { mergeBilingual, normaliseBilingual } from './merge.js';
-import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
+import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, isYouTube, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
 import { translateCues, translationConfigured, LIMIT_REACHED } from './translate.js';
 
@@ -357,9 +359,15 @@ const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 // their extras are kept or removed when merging (SOUND_TAGS), and a different
 // file would move the timing (by 0.33 s for Breaking Bad S01E01).
 export function pickEnglishReference(all) {
+  return rankEnglish(all)[0] || null;
+}
+
+// The order in which English files are preferred as the reference, going by
+// their names and lengths.
+function rankEnglish(all) {
   const whole = all.filter((c) => !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
   const english = whole.length ? whole : all;
-  if (!english.length) return null;
+  if (!english.length) return [];
   const med = median(english.map((c) => c.cues.length));
   return [...english].sort(
     (a, b) =>
@@ -368,7 +376,186 @@ export function pickEnglishReference(all) {
       hashFirst(a, b) ||
       Math.abs(a.cues.length - med) - Math.abs(b.cues.length - med) ||
       b.downloads - a.downloads,
-  )[0];
+  );
+}
+
+// ---- the video's own subtitle times, the "ruler" (v0.20, src/ruler.js) ----
+
+const RULER_BUDGET_MS = 30_000;
+// How long a search a viewer waits for gives the ruler once all else is ready.
+export const RULER_WAIT_MS = 3000;
+const MAX_MEASURED = 6;
+const GOOD_SHARE = 0.9;
+// Under this share a file does not belong to the video, and nothing measure()
+// says about its timing is believed. Measured on the server: files of the video
+// 0.86 to 1.00, of other titles 0.51 to 0.72 (some with 3 points placed).
+const MIN_SHARE = 0.75;
+const GATE_ROUNDS = 3;
+// As in measure.js: fewer points found say nothing, and this far off is off.
+const TRUSTED_POINTS = 3;
+const OFF_MS = 500;
+// With the ruler late: a reference is better when it covers clearly more.
+const BETTER_SHARE = 0.05;
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+async function measureOnVideo(lines, cues) {
+  const m = await measure(lines, cues);
+  if (m.share >= MIN_SHARE) return m;
+  return { ...m, ok: false, speed: 1, shiftMs: 0, points: m.points.map((p) => ({ ...p, offMs: null })) };
+}
+
+// The search for the ruler, started beside the subtitle search.
+function startRuler(video, { find, filename, videoSize, log }) {
+  const state = { done: false, ruler: null, deadline: null };
+  state.promise = Promise.resolve()
+    .then(() => find(video, { filename, videoSize, log, budgetMs: RULER_BUDGET_MS }))
+    // Only the kind of error: a message could hold an address.
+    .catch((e) => {
+      log(`ruler: failed (${e?.name || 'error'})`);
+      return null;
+    })
+    .then((ruler) => Object.assign(state, { done: true, ruler }).ruler);
+  return state;
+}
+
+// The ruler, if it comes within `ms` of the first time it is asked for.
+// { ruler, late }: `late` when it is still being read.
+async function rulerWithin(state, ms) {
+  if (!state.done && ms !== Infinity) {
+    state.deadline ??= Date.now() + ms;
+    let timer;
+    await Promise.race([state.promise, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, state.deadline - Date.now())); })]);
+    clearTimeout(timer);
+    if (!state.done) return { ruler: null, late: true };
+  }
+  return { ruler: await state.promise, late: false };
+}
+
+// The times on screen, as align() takes them; null when there are too few.
+function linesOf(ruler, log) {
+  if (!ruler?.track) return null;
+  try {
+    const lines = rulerCues(ruler.track);
+    return lines.length >= MIN_CUES ? lines.map((c) => ({ start: c.start, end: c.end, text: 'x' })) : null;
+  } catch (e) {
+    log(`ruler: unusable (${e?.name || 'error'})`);
+    return null;
+  }
+}
+
+const foundPoints = (m) => m.points.filter((p) => p.offMs !== null);
+// How far off each found point would be after the correction measure() names.
+const afterCorrection = (m) => foundPoints(m).map((p) => p.offMs + (m.speed - 1) * p.atMs + m.shiftMs);
+const fitsCorrected = (m) => {
+  const left = afterCorrection(m);
+  return left.length >= TRUSTED_POINTS && left.every((ms) => Math.abs(ms) <= OFF_MS);
+};
+const pointsRight = (m) => foundPoints(m).filter((p) => Math.abs(p.offMs) <= OFF_MS).length;
+const moved = (cues, speed, shiftMs) => cues
+  .map((c) => ({ ...c, start: Math.max(0, Math.round(c.start * speed + shiftMs)), end: Math.round(c.end * speed + shiftMs) }))
+  .filter((c) => c.end > c.start);
+
+// `cues` aligned to the ruler's lines (alass can split at a jump), keeping
+// everything but their times. { cues, byMs }.
+async function alignedTo(lines, cues) {
+  const { cues: aligned } = await align(lines, cues);
+  const dropped = cues.length - aligned.length; // only ever from the start
+  const by = aligned.map((c, i) => c.start - cues[dropped + i].start);
+  return { cues: aligned.map((c, i) => ({ ...cues[dropped + i], start: c.start, end: c.end })), byMs: by.length ? median(by) : 0 };
+}
+
+// The human English file that sits best on the ruler: { best, measured }, with
+// `measured` holding { file, m } for every file looked at. `best` is null when
+// none fits, also after the correction. The best release names are measured
+// first, MAX_MEASURED at most.
+async function chooseByRuler(english, lines) {
+  const measured = [];
+  for (const file of rankEnglish(english.filter((c) => !c.ai)).slice(0, MAX_MEASURED)) {
+    if (measured.length) await turn();
+    const m = await measureOnVideo(lines, file.cues);
+    measured.push({ file, m });
+    if (m.ok && m.share >= GOOD_SHARE) break;
+  }
+  const share = (x) => Math.round(x.m.share * 100);
+  // Equal shares: right as it is, then a hash match, then the order above.
+  const best = measured
+    .filter((x) => x.m.ok || fitsCorrected(x.m))
+    .sort((a, b) => share(b) - share(a) || Number(b.m.ok) - Number(a.m.ok) || hashFirst(a.file, b.file))[0] || null;
+  return { best, measured };
+}
+
+// A finished subtitle against the ruler, as it is and, when that is off, once
+// corrected (or aligned to the ruler's lines, when one correction cannot help).
+// `view`: the cues as they will be served. [{ cues, byMs, m, altered }].
+async function onRuler(cues, lines, view, correct) {
+  const asIs = { cues, byMs: 0, m: await measureOnVideo(lines, view(cues)), altered: false };
+  const { m } = asIs;
+  if (!correct || m.ok || foundPoints(m).length < TRUSTED_POINTS) return [asIs];
+  await turn();
+  let changed;
+  if (fitsCorrected(m)) {
+    changed = { cues: moved(cues, m.speed, m.shiftMs), byMs: (m.speed - 1) * median(cues.map((c) => c.start)) + m.shiftMs };
+  } else {
+    try {
+      changed = await alignedTo(lines, cues);
+    } catch {
+      return [asIs];
+    }
+  }
+  return [asIs, { ...changed, m: await measureOnVideo(lines, view(changed.cues)), altered: true }];
+}
+// Which of several measured versions to serve: a right one, else the most
+// points right; a changed one must do better than an unchanged one.
+const betterOnRuler = (a, b) => Number(b.m.ok) - Number(a.m.ok) || pointsRight(b.m) - pointsRight(a.m) || Number(a.altered) - Number(b.altered);
+
+const timingOf = (ruler, m) => ({ ruler: ruler.source, ok: m.ok, share: m.share, points: m.points, speed: m.speed });
+const describeRuler = (t) => `ruler ${t.ruler}, share ${pct(t.share)}, points ${t.points.map((p) => (p.offMs === null ? '?' : (p.offMs / 1000).toFixed(2))).join(' ')} s: ${t.ok ? 'right' : 'NOT right'}`;
+
+// A translation as it is served: the note that says so once, at the start, then
+// the reading layout. `cues` is left as it is.
+function finishTranslation(cues, log) {
+  const out = [...cues];
+  const note = '【机器翻译】';
+  if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
+  else if (out.length) out[0] = { ...out[0], text: `${note}${out[0].text}` };
+  return readable(out, log);
+}
+
+// The ruler came after the result was made: what to do about it (jobs.js).
+// { rebuild, ruler, timing }. A translation (`translation`: its cues before the
+// layout) is never rebuilt, as a rebuild does not translate: it is corrected
+// here, and `srt` is then what to save instead.
+async function judgeLate(state, { served, reference = null, english = [], translation = null, easyReading, log }) {
+  try {
+    const ruler = await state.promise;
+    const lines = linesOf(ruler, log);
+    if (!lines) {
+      log('== Timing: ruler none');
+      return { rebuild: false, ruler, timing: null };
+    }
+    if (translation) {
+      const view = (cues) => readable(cues, () => {}, easyReading);
+      const winner = (await onRuler(translation, lines, view, true)).sort(betterOnRuler)[0];
+      const timing = timingOf(ruler, winner.m);
+      log(`== Timing: ${describeRuler(timing)}`);
+      return { rebuild: false, ruler, timing, ...(winner.altered ? { srt: toSrt(finishTranslation(winner.cues, log)) } : {}) };
+    }
+    const timing = timingOf(ruler, await measureOnVideo(lines, served));
+    log(`== Timing: ${describeRuler(timing)}`);
+    let rebuild = !timing.ok;
+    if (!rebuild && english.length) {
+      const { best, measured } = await chooseByRuler(english, lines);
+      if (best && best.file !== reference) {
+        const used = reference && (measured.find((x) => x.file === reference)?.m || await measureOnVideo(lines, reference.cues));
+        rebuild = !used || !(used.ok || fitsCorrected(used)) || best.m.share > used.share + BETTER_SHARE;
+        if (rebuild) log(`== ${best.file.id} fits the video better than the reference used`);
+      }
+    }
+    return { rebuild, ruler, timing };
+  } catch (e) {
+    log(`ruler: not checked (${e?.name || 'error'})`);
+    return { rebuild: false, ruler: null, timing: null };
+  }
 }
 
 // No Chinese file fits the English reference: the English one may be the file
@@ -665,7 +852,7 @@ export function noSubtitles(trouble, why = '') {
 // (an AI Chinese file from a site is still discarded for them). The result is
 // rebuilt like a degraded one, so a human Chinese subtitle replaces it once
 // one is uploaded; the translation itself is cached.
-async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video }) {
+async function machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video, waitRuler, easyReading }) {
   if (!translationConfigured()) return null;
   const reference = pickEnglishReference(english.filter((c) => c.byId));
   if (!reference) return null;
@@ -688,14 +875,23 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     return null;
   }
   const zh = reference.cues.map((c, i) => ({ start: c.start, end: c.end, text: t.lines[i] })).filter((c) => c.text);
-  const out = await consistentNames(mergeBilingual(zh, reference.cues, { soundTags }), { ...video, human: false, log });
-  // Say once, at the start, that the Chinese is machine-made.
-  const note = '【机器翻译】';
-  if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
-  else if (out.length) out[0] = { ...out[0], text: `${note}${out[0].text}` };
+  let out = await consistentNames(mergeBilingual(zh, reference.cues, { soundTags }), { ...video, human: false, log });
+  // Timed against the video like any other result.
+  const { ruler, late } = await waitRuler();
+  const lines = linesOf(ruler, log);
+  let timing = null;
+  if (lines) {
+    const winner = (await onRuler(out, lines, (cues) => readable(cues, () => {}, easyReading), true)).sort(betterOnRuler)[0];
+    out = winner.cues;
+    timing = timingOf(ruler, winner.m);
+    log(`== Timing: ${describeRuler(timing)}`);
+  } else if (!late && ruler !== undefined) log('== Timing: ruler none');
   log(`\n== Result: translated from ${reference.id} by ${t.engine} (${out.length} cues)`);
   return {
-    srt: toSrt(readable(out, log)),
+    srt: toSrt(finishTranslation(out, log)),
+    cues: out,
+    rulerLate: late,
+    timing,
     altSrt: null,
     altShiftMs: null,
     mode: 'translated',
@@ -730,6 +926,11 @@ function describeTiming(a) {
 // `mayLeave: true` (a viewer is waiting, jobs.js) goes on without the slowest
 // site or downloads once enough is there. The result then has `late`, a promise
 // that resolves when what was left behind is done or has failed.
+// The video's own subtitle times (the ruler) are read beside the search, when
+// AIOStreams is set up; `filename` is the file being played (`release` may be
+// its real name instead). `findRuler` is for tests; `ruler` is one found
+// before (or null for none). `rulerWaitMs`: how long it is waited for once all
+// else is ready. When it comes later, `late` resolves to what judgeLate says.
 export async function run(options) {
   let { imdbId, season = null, episode = null, release = null, log = console.log, dump = null, onTranslate = null, translate = true, cacheOnly = false, videoHash = null, videoSize = null, exclude = [], soundTags = config.soundTags, askNames = translate, mayLeave = false, easyReading = config.easyReading } = options;
   if (!/^tt\d+$/.test(imdbId)) throw new Error(`not an IMDb id: ${imdbId}`);
@@ -740,6 +941,14 @@ export async function run(options) {
   const metaP = movieMeta(imdbId, log, isEpisode(video) ? 'series' : 'movie');
   const leaving = mayLeave && !cacheOnly;
   const late = []; // what was left behind, still loading
+  const { findRuler = null, filename = release, rulerWaitMs = leaving ? RULER_WAIT_MS : Infinity } = options;
+  let rulerState = options.rulerState || null;
+  if (!rulerState && options.ruler !== undefined) rulerState = { done: true, ruler: options.ruler, promise: options.ruler };
+  if (!rulerState && !cacheOnly && !isYouTube(asked) && (findRuler || config.aiostreamsUrl)) {
+    rulerState = startRuler(asked, { find: findRuler || rulerOfCopy, filename, videoSize, log });
+  }
+  // `ruler` undefined: none was looked for.
+  const waitRuler = async () => (rulerState ? rulerWithin(rulerState, rulerWaitMs) : { ruler: undefined, late: false });
   // OpenSubtitles is not left behind when it is needed to check the episode
   // title, or may have a file with the video hash.
   const keep = videoHash || (isEpisode(video) && episodeTitleOf(release)) ? 'opensubtitles' : null;
@@ -874,37 +1083,92 @@ export async function run(options) {
     if (late.length) {
       log('== Nothing usable without what was left behind: waiting for it');
       await Promise.allSettled(late);
-      return run({ ...options, mayLeave: false });
+      return run({ ...options, mayLeave: false, rulerState, rulerWaitMs });
     }
-    return (await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video })) || Promise.reject(noSubtitles(trouble));
+    const translated = await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video, waitRuler, easyReading });
+    if (!translated) throw noSubtitles(trouble);
+    if (!translated.srt) return translated;
+    const { cues, rulerLate, ...result } = translated;
+    if (rulerLate) result.late = judgeLate(rulerState, { translation: cues, easyReading, log });
+    return result;
   };
   if (!chinese.length) return lastResort();
 
-  let reference = pickEnglishReference(english);
-  let refCues = reference?.cues || null;
-  if (reference) {
-    log(`\n== English reference: ${reference.id} (${reference.cues.length} cues, release ${reference.release.score.toFixed(2)} ${reference.release.why?.join(' ') || ''})${reference.ai ? ' [AI/MT]' : ''}`);
-  } else {
-    const bi = chinese.find((c) => c.lang === 'bilingual');
-    if (bi) {
-      refCues = bi.cues.map((c) => ({ ...c, text: splitLangs(c.text).en })).filter((c) => c.text);
-      log(`\n== English reference: none found; using English lines of ${bi.id}`);
-    } else {
-      log('\n== English reference: none found; timing and completeness not scored');
-    }
-  }
+  // With the ruler, the reference is chosen by how it sits on the video.
+  const first = await waitRuler();
+  const lines = linesOf(first.ruler, log);
+  let ruled = Boolean(lines);
+  if (first.late) log('== Timing: ruler not read yet, checked afterwards');
+  else if (!lines && first.ruler !== undefined) log('== Timing: ruler none');
 
-  log('\n== Score');
+  let reference = null;
+  let referenceFile = null; // the reference as downloaded
+  let refCues = null; // English lines for scoring and merging
+  let alignTo = null; // what the Chinese files are aligned to
+  const englishOfBilingual = (bi) => bi.cues.map((c) => ({ ...c, text: splitLangs(c.text).en })).filter((c) => c.text);
+  const describeReference = () => `${reference.id} (${reference.cues.length} cues, release ${reference.release.score.toFixed(2)} ${reference.release.why?.join(' ') || ''})${reference.ai ? ' [AI/MT]' : ''}`;
+  const referenceByName = () => {
+    reference = referenceFile = pickEnglishReference(english);
+    refCues = reference?.cues || null;
+    if (reference) {
+      log(`\n== English reference: ${describeReference()}`);
+    } else {
+      const bi = chinese.find((c) => c.lang === 'bilingual');
+      if (bi) {
+        refCues = englishOfBilingual(bi);
+        log(`\n== English reference: none found; using English lines of ${bi.id}`);
+      } else {
+        log('\n== English reference: none found; timing and completeness not scored');
+      }
+    }
+    alignTo = refCues;
+  };
+  // False when the video's lines are not to be believed: nothing changes then.
+  const referenceByRuler = async () => {
+    const { best } = await chooseByRuler(english, lines);
+    if (best) {
+      referenceFile = best.file;
+      reference = { ...best.file, cues: moved(best.file.cues, best.m.speed, best.m.shiftMs) };
+      alignTo = refCues = reference.cues;
+      log(`\n== English reference: ${describeReference()}, fits the video (share ${pct(best.m.share)}, moved by ${(best.m.shiftMs / 1000).toFixed(2)}s, speed ${best.m.speed.toFixed(4)})`);
+      return true;
+    }
+    // None fits: the video's own lines are the reference, and the English text
+    // is aligned to them as well. That forces any file onto them, so the result
+    // of it has to fit, or these are not this video's lines.
+    const file = pickEnglishReference(english);
+    const bi = file ? null : chinese.find((c) => c.lang === 'bilingual');
+    const source = file?.cues || (bi && englishOfBilingual(bi)) || null;
+    let text = null;
+    let m = null;
+    try {
+      ({ cues: text } = await alignedTo(lines, source || chinese[0].cues));
+      m = await measureOnVideo(lines, text);
+    } catch (e) {
+      log(`  align failed ${(file || bi || chinese[0]).id}: ${e.message}`);
+    }
+    if (!m || !(m.ok || fitsCorrected(m))) {
+      log("\n== No file fits the video's own lines: they are not used");
+      return false;
+    }
+    alignTo = lines;
+    referenceFile = file;
+    refCues = source ? text : null;
+    reference = file && { ...file, cues: text };
+    log(`\n== No English file fits the video: aligning to the video's own lines${file ? `, ${file.id} too` : ''}`);
+    return true;
+  };
+
   const rejected = [];
   const rescore = (c) => {
-    const s = scoreCandidate(c, { refCueCount: refCues?.length });
+    const s = scoreCandidate(c, { refCueCount: (refCues || alignTo)?.length });
     c.score = s.total;
     c.breakdown = s.breakdown;
   };
   const alignOne = async (c) => {
     c.aligned = true;
     try {
-      c.alignment = await align(refCues, c.cues);
+      c.alignment = await align(alignTo, c.cues);
     } catch (e) {
       log(`  align failed ${c.id}: ${e.message}`);
     }
@@ -913,7 +1177,7 @@ export async function run(options) {
     // on real files, the right title never ends up here and a wrong one
     // does nine times in ten.
     const t = c.alignment?.timing;
-    if (reference && t?.kind === 'drift' && !t.fixed) {
+    if ((reference || ruled) && t?.kind === 'drift' && !t.fixed) {
       c.rejected = true;
       rejected.push(c);
       log(`  reject  ${c.id}: timing can't be matched to the English subtitle (another cut or title)`);
@@ -926,8 +1190,6 @@ export async function run(options) {
   };
   // Alignment is the slow part, so only the most promising few are aligned;
   // if an unaligned one still ends up on top, it gets aligned before it wins.
-  chinese.forEach(rescore);
-  chinese.sort((a, b) => b.score - a.score || hashFirst(a, b));
   const alignBest = async () => {
     await Promise.all(chinese.slice(0, ALIGN_TOP).map(alignOne));
     settle();
@@ -936,8 +1198,23 @@ export async function run(options) {
       settle();
     }
   };
-  if (refCues) await alignBest();
-  const speedReference = reference && await otherSpeedReference({
+  // Everything is measured again, after the reference changed.
+  const startAgain = () => {
+    for (const c of chinese) Object.assign(c, { aligned: false, alignment: undefined, rejected: false });
+    chinese.forEach(rescore);
+    settle();
+  };
+  const scoreAll = async () => {
+    chinese.forEach(rescore);
+    chinese.sort((a, b) => b.score - a.score || hashFirst(a, b));
+    if (alignTo) await alignBest();
+  };
+
+  if (ruled) ruled = await referenceByRuler();
+  if (!ruled) referenceByName();
+  log('\n== Score');
+  await scoreAll();
+  const speedReference = !ruled && reference && await otherSpeedReference({
     reference,
     english,
     chinese,
@@ -945,20 +1222,18 @@ export async function run(options) {
     log,
   });
   if (speedReference) {
-    reference = speedReference;
-    refCues = reference.cues;
-    // Everything is measured again, files the first reference refused too.
+    reference = referenceFile = speedReference;
+    alignTo = refCues = reference.cues;
+    // Files the first reference refused too.
     chinese = [...chinese, ...rejected.splice(0)];
-    for (const c of chinese) Object.assign(c, { aligned: false, alignment: undefined, rejected: false });
-    chinese.forEach(rescore);
-    settle();
+    startAgain();
     await alignBest();
   } else settle();
-  if (!chinese.length && reference) {
+  if (!chinese.length && reference && !ruled) {
     const other = await otherReference({ reference, english, chinese: rejected, log });
     if (other) {
-      reference = other.reference;
-      refCues = reference.cues;
+      reference = referenceFile = other.reference;
+      alignTo = refCues = reference.cues;
       chinese = other.fitting;
       chinese.forEach(rescore);
       settle();
@@ -967,7 +1242,7 @@ export async function run(options) {
   if (!chinese.length) return lastResort();
   // Among about equal files, the source of the season's other episodes (season.js).
   const sameSeason = await seasonPreference(asked);
-  if (refCues) {
+  if (alignTo) {
     await Promise.all(sameSeason.worthAligning(chinese).map(alignOne));
     settle();
   }
@@ -979,46 +1254,79 @@ export async function run(options) {
     log(`         ${c.lang}/${c.script}, ${c.cues.length} cues${refCues ? ` vs ref ${refCues.length}` : ''}; release: ${c.release.why?.join(' ') || 'none'}; ${describeTiming(c.alignment)}`);
   }
 
-  const best = chinese[0];
-  let out;
-  let mode;
-  // Where the output sits relative to the English reference's timing: 0 unless
-  // a bilingual file is kept in its own (shifted) timing below.
-  let outOffsetMs = 0;
-  if (best.lang === 'bilingual') {
-    mode = 'bilingual';
-    let cues = best.cues;
-    const t = best.alignment?.timing;
-    // Re-time only against a real English file that matches the release at
-    // least as well — otherwise the bilingual file may be the one in sync.
-    if (t && t.kind !== 'in-sync' && t.fixed && reference && reference.release.score >= best.release.score) {
-      cues = best.alignment.cues;
-      log(`\n  re-timed bilingual file to the English reference (${t.kind})`);
-    } else if (t && t.kind !== 'in-sync') {
-      log(`\n  bilingual file timing left as is (${t.kind}${t.fixed ? '' : ', not correctable'}; English reference is not a better release match)`);
-      outOffsetMs = -best.alignment.medianShiftMs;
+  // The subtitle made with one Chinese file.
+  const build = async (best) => {
+    let out;
+    let mode;
+    // Where the output sits relative to the English reference's timing: 0 unless
+    // a bilingual file is kept in its own (shifted) timing below.
+    let outOffsetMs = 0;
+    if (best.lang === 'bilingual') {
+      mode = 'bilingual';
+      let cues = best.cues;
+      const t = best.alignment?.timing;
+      // Re-time only against a real English file that matches the release at
+      // least as well — otherwise the bilingual file may be the one in sync.
+      // With the video's own times there is nothing to guess.
+      if (t && t.kind !== 'in-sync' && t.fixed && (ruled || (reference && reference.release.score >= best.release.score))) {
+        cues = best.alignment.cues;
+        log(`\n  re-timed bilingual file to the English reference (${t.kind})`);
+      } else if (t && t.kind !== 'in-sync') {
+        log(`\n  bilingual file timing left as is (${t.kind}${t.fixed ? '' : ', not correctable'}; English reference is not a better release match)`);
+        outOffsetMs = -best.alignment.medianShiftMs;
+      }
+      out = normaliseBilingual(cues);
+    } else if (refCues) {
+      mode = 'merged';
+      out = mergeBilingual(best.alignment?.cues || best.cues, refCues, { soundTags });
+      if (config.fillGaps && reference) out = await fillFromOthers({ out, best, others: chinese.filter((c) => c !== best), refCues, log });
+    } else {
+      mode = 'chinese-only';
+      out = best.alignment?.cues || best.cues;
     }
-    out = normaliseBilingual(cues);
-  } else if (refCues) {
-    mode = 'merged';
-    out = mergeBilingual(best.alignment?.cues || best.cues, refCues, { soundTags });
-    if (config.fillGaps && reference) out = await fillFromOthers({ out, best, others: chinese.slice(1), refCues, log });
-  } else {
-    mode = 'chinese-only';
-    out = best.cues;
+    // Simplified files already score higher; when the best one is Traditional
+    // anyway, show it in Simplified (TO_SIMPLIFIED=false keeps it as it is).
+    if (best.script === 'traditional' && config.toSimplified) {
+      out = out.map((c) => ({ ...c, text: toSimplified(c.text) }));
+      log('\n  converted from Traditional to Simplified Chinese');
+    }
+    return { best, out, mode, outOffsetMs };
+  };
+
+  // With a ruler the finished subtitle is measured before it is served; one
+  // that is not right gives the next Chinese file a turn.
+  let built;
+  let timing = null;
+  if (!lines) built = await build(chinese[0]);
+  else {
+    // Timed as it will be served (adverts out, lines held longer).
+    const view = (cues) => readable(config.cleanLines ? cleanCues(cues).cues : cues, () => {}, easyReading);
+    const tried = [];
+    let rounds = 0;
+    for (const c of chinese) {
+      if (rounds >= GATE_ROUNDS) break;
+      if (ruled && !c.aligned) await alignOne(c);
+      if (c.rejected) continue;
+      rounds++;
+      const made = await build(c);
+      const versions = await onRuler(made.out, lines, view, ruled);
+      tried.push(...versions.map((v) => ({ ...v, made })));
+      if (!ruled || versions.some((v) => v.m.ok)) break;
+      log(`  ${c.id}: not right on the video`);
+    }
+    const winner = tried.sort(betterOnRuler)[0];
+    built = { ...winner.made, out: winner.cues, outOffsetMs: winner.made.outOffsetMs + winner.byMs };
+    if (winner.altered) log(`== Corrected to the video's own times (moved by ${(winner.byMs / 1000).toFixed(2)}s at the middle)`);
+    timing = timingOf(first.ruler, winner.m);
+    log(`== Timing: ${describeRuler(timing)}`);
   }
-  // Simplified files already score higher; when the best one is Traditional
-  // anyway, show it in Simplified (TO_SIMPLIFIED=false keeps it as it is).
-  if (best.script === 'traditional' && config.toSimplified) {
-    out = out.map((c) => ({ ...c, text: toSimplified(c.text) }));
-    log('\n  converted from Traditional to Simplified Chinese');
-  }
+  const { best, mode, out, outOffsetMs } = built;
   log(`\n== Result: ${mode} from ${best.id}${mode === 'merged' && reference ? ` + ${reference.id}` : ''} (${out.length} cues)${best.ai ? ' — contains AI/MT translation' : ''}`);
 
   const alt = alternateTiming(chinese, outOffsetMs);
   const guess = Boolean(release) && !tellsVersion(release) && Boolean(reference) && !reference.release.hashMatch;
   if (guess) log('== The file name does not say which version this is: the timing is a guess');
-  const second = guess ? await otherVersion({ out, skip: mode === 'merged' ? reference : null, english, chinese, rejected, soundTags, log }) : null;
+  const second = guess ? await otherVersion({ out, skip: mode === 'merged' ? referenceFile : null, english, chinese, rejected, soundTags, log }) : null;
   if (alt && !second) log(`== Alternative timing: ${(alt.shiftMs / 1000).toFixed(2)}s (${alt.support} other subtitle file${alt.support > 1 ? 's' : ''} use it)`);
   // Adverts, credits and text mistakes out of what is served (src/clean.js).
   const tidy = (cues) => {
@@ -1032,8 +1340,20 @@ export async function run(options) {
   const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
   const shown = readable(await consistentNames(tidy(out), { ...names, ask: askNames }), log, easyReading);
   const shownSecond = second && readable(await consistentNames(tidy(second), { ...names, ask: false }), undefined, easyReading);
+  // Built once more when a site left behind has answered, or when the ruler,
+  // come late, says so.
+  let after = null;
+  if (first.late) {
+    const verdict = judgeLate(rulerState, { served: shown, reference: referenceFile, english, log });
+    after = late.length ? Promise.all([verdict, Promise.allSettled(late)]).then(([v]) => ({ ...v, rebuild: true })) : verdict;
+  } else if (late.length) {
+    const settled = Promise.allSettled(late);
+    // The ruler already found goes with the rebuild.
+    after = rulerState ? settled.then(() => ({ rebuild: true, ruler: first.ruler })) : settled;
+  }
   return {
     srt: toSrt(shown),
+    timing,
     altSrt: second ? toSrt(shownSecond) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
     altShiftMs: second ? null : alt?.shiftMs ?? null,
     mode,
@@ -1044,7 +1364,7 @@ export async function run(options) {
     // result may be possible later.
     degraded: trouble.length > 0,
     trouble,
-    ...(late.length ? { late: Promise.allSettled(late) } : {}),
+    ...(after ? { late: after } : {}),
   };
 }
 

@@ -112,13 +112,13 @@ await test('labels: a name that does not say the version is marked as a guess, u
   writeFileSync(fileOf(13, SCRAMBLED, 'meta.json'), JSON.stringify({ at: Date.now(), degraded: false }));
   const subs = await answer(13, SCRAMBLED, 1000000);
   assert.deepEqual(subs.map((s) => s.label), [
-    'Chinese-English (large Chinese, timing is a guess)',
-    'Chinese-English (timing is a guess)',
+    'Chinese-English (large Chinese, timing not checked, timing is a guess)',
+    'Chinese-English (timing not checked, timing is a guess)',
     'Chinese-English (out of sync? other version)',
     'Chinese-English (wrong subtitle? try next)',
   ]);
   assert.ok(subs[2].url.endsWith('/Chinese-English.large.alt.zh.ass'), 'in large Chinese, like the first entry');
-  assert.deepEqual((await answer(11, SCRAMBLED, 1000000)).map((s) => s.label), ['Chinese-English (large Chinese)', 'Chinese-English', 'Chinese-English (wrong subtitle? try next)']);
+  assert.deepEqual((await answer(11, SCRAMBLED, 1000000)).map((s) => s.label), ['Chinese-English (large Chinese, timing not checked)', 'Chinese-English (timing not checked)', 'Chinese-English (wrong subtitle? try next)']);
   assert.ok((await answer(11, GOOD, 1050000)).every((s) => !/guess|other version/.test(s.label)));
 });
 

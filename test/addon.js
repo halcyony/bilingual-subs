@@ -32,14 +32,17 @@ const addon = buildAddon(() => {});
 const ask = (type, id, extra = {}, baseUrl = 'https://subs.example.test/tok') =>
   requestContext.run({ baseUrl }, () => addon.get('subtitles', type, id, extra));
 
-const save = (id, filename, { alt = false, fail = null, error = null } = {}) => {
+// A saved result counts as checked against the video, so that its label is bare;
+// `timing: null` is one that was never checked.
+const CHECKED = { ruler: 'own', ok: true, share: 0.9, points: [{ atMs: 0, offMs: 0, share: 0.9 }], speed: 1 };
+const save = (id, filename, { alt = false, fail = null, error = null, timing = CHECKED } = {}) => {
   const key = jobKey(parseVideoId(id), filename);
   const dir = process.env.RESULTS_DIR;
   if (fail) writeFileSync(path.join(dir, `${key}.fail.json`), JSON.stringify({ at: Date.now(), error: error ?? 'x', ttlMs: fail }));
   else writeFileSync(path.join(dir, `${key}.srt`), '1\n00:00:01,000 --> 00:00:02,000\nHi\n');
   if (alt) writeFileSync(path.join(dir, `${key}.alt.srt`), '1\n00:00:02,000 --> 00:00:03,000\nHi\n');
   // built just now: no background rebuild
-  if (!fail) writeFileSync(path.join(dir, `${key}.meta.json`), JSON.stringify({ at: Date.now(), degraded: false }));
+  if (!fail) writeFileSync(path.join(dir, `${key}.meta.json`), JSON.stringify({ at: Date.now(), degraded: false, timing }));
 };
 
 let passed = 0;
@@ -1361,6 +1364,111 @@ await test('a job that finds nothing carries its failed searches into the record
     globalThis.fetch = realFetch;
     config.zhsub.baseUrl = realBase;
   }
+});
+
+// ---- Timing labels and the smaller English on the TV (v0.20-M6) ----
+const TV_UA = 'Nuvio/1.1.1';
+const PHONE_UA = 'NuvioMobile/1.1.0';
+const listAs = async (userAgent, id, filename = null, type = 'movie') => (await requestContext.run(
+  { baseUrl: 'https://subs.example.test/tok', userAgent }, () => addon.get('subtitles', type, id, filename ? { filename } : {}))).subtitles;
+const withEntries = async (on, fn) => {
+  const { config } = await import('../src/config.js');
+  const old = Object.fromEntries(Object.keys(on).map((k) => [k, config[k]]));
+  Object.assign(config, on);
+  try {
+    await fn(config);
+  } finally {
+    Object.assign(config, old);
+  }
+};
+const NOT_CHECKED = null;
+const OFF = { ...CHECKED, ok: false, points: [{ atMs: 0, offMs: 1400, share: 0.8 }] };
+
+await test('timing labels: not checked and may be off are said, checked is not; only where labels are made', async () => {
+  await withEntries({ largeChinese: true, nextEntry: true, entryPinyin: true }, async () => {
+    for (const [id, timing, note] of [['tt0900100', NOT_CHECKED, 'timing not checked'], ['tt0900101', OFF, 'timing may be off'], ['tt0900102', CHECKED, null]]) {
+      save(id, null, { alt: true, timing });
+      const own = (n) => [n, note].filter(Boolean).join(', ');
+      assert.deepEqual((await listAs('', id)).map((s) => s.label), [
+        `Chinese-English (${own('large Chinese')})`,
+        note ? `Chinese-English (${note})` : 'Chinese-English',
+        'Chinese-English (alt timing)',
+        'Chinese-English (wrong subtitle? try next)',
+        `Chinese-English (${own('pinyin')})`,
+      ], id);
+    }
+  });
+});
+
+await test('timing labels: a result saved before there was any timing is not checked', async () => {
+  save('tt0900103', null);
+  const key = jobKey(parseVideoId('tt0900103'), null);
+  writeFileSync(path.join(process.env.RESULTS_DIR, `${key}.meta.json`), JSON.stringify({ at: Date.now(), degraded: false }));
+  assert.equal((await listAs('', 'tt0900103'))[0].label, 'Chinese-English (timing not checked)');
+});
+
+await test('timing labels: with a name that says no version, a checked subtitle is not called a guess', async () => {
+  const name = 'S01E01.mkv';
+  for (const [id, timing, label] of [
+    ['tt0900104', NOT_CHECKED, 'Chinese-English (timing not checked, timing is a guess)'],
+    ['tt0900105', OFF, 'Chinese-English (timing may be off, timing is a guess)'],
+    ['tt0900106', CHECKED, 'Chinese-English'],
+  ]) {
+    save(id, name, { timing });
+    assert.equal((await listAs('', id, name))[0].label, label, id);
+  }
+});
+
+await test('timing labels: none while the search is still running', async () => {
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  config.opensubtitles.apiKey = 'test';
+  globalThis.fetch = () => new Promise(() => {});
+  try {
+    assert.equal((await listAs('', 'tt0900107'))[0].label, 'Chinese-English');
+  } finally {
+    globalThis.fetch = realFetch;
+    config.opensubtitles.apiKey = '';
+  }
+});
+
+await test('timing labels: never on a YouTube entry', async () => {
+  const { trackFile } = await import('../src/youtube.js');
+  const { gzipSync } = await import('node:zlib');
+  mkdirSync(path.dirname(trackFile('huayu-m6')), { recursive: true });
+  writeFileSync(trackFile('huayu-m6'), gzipSync(JSON.stringify({ name: 'Mock', year: '1999', imdb: null, episodes: { '1:1': { video: 'abc', lang: 'zh-HK', cues: [[1000, 1000, '你好']] } } })));
+  save('huayu-m6:1:1', null, { timing: NOT_CHECKED });
+  assert.deepEqual((await listAs('', 'huayu-m6:1:1', null, 'series')).map((s) => s.label), ['Chinese-English']);
+});
+
+await test("Nuvio's TV app: the SRT with .wait first, the smaller English second; a phone keeps large Chinese first", async () => {
+  await withEntries({ largeChinese: true, nextEntry: true }, async (config) => {
+    save('tt0900110', null, { alt: true });
+    const names = (subs) => subs.map((s) => [s.url.split('/').at(-1), s.label]);
+    for (const ua of [TV_UA, 'NuvioTV/1.2.0']) {
+      assert.deepEqual(names(await listAs(ua, 'tt0900110')), [
+        ['Chinese-English.wait.zh.srt', 'Chinese-English'],
+        ['Chinese-English.large.zh.ass', 'Chinese-English (smaller English)'],
+        ['Chinese-English.wait.alt.zh.srt', 'Chinese-English (alt timing)'],
+        ['Chinese-English.wait.next.zh.srt', 'Chinese-English (wrong subtitle? try next)'],
+      ], ua);
+    }
+    for (const ua of [PHONE_UA, '']) {
+      assert.deepEqual(names(await listAs(ua, 'tt0900110')), [
+        ['Chinese-English.large.zh.ass', 'Chinese-English (large Chinese)'],
+        ['Chinese-English.zh.srt', 'Chinese-English'],
+        ['Chinese-English.alt.zh.srt', 'Chinese-English (alt timing)'],
+        ['Chinese-English.next.zh.srt', 'Chinese-English (wrong subtitle? try next)'],
+      ], ua);
+    }
+    // A guessed version: the TV's other-version entry stays the SRT that waits.
+    save('tt0900111', 'S01E01.mkv', { alt: true, timing: NOT_CHECKED });
+    const guessed = await listAs(TV_UA, 'tt0900111', 'S01E01.mkv');
+    assert.equal(guessed[1].label, 'Chinese-English (smaller English, timing not checked, timing is a guess)');
+    assert.ok(guessed[2].url.endsWith('/Chinese-English.wait.alt.zh.srt'), guessed[2].url);
+    config.largeChinese = false;
+    for (const ua of [TV_UA, PHONE_UA]) assert.ok((await listAs(ua, 'tt0900110')).every((s) => !s.url.endsWith('.ass')), ua);
+  });
 });
 
 console.log(`\n${passed} passed`);

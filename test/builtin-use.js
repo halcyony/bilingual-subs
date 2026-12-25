@@ -4,7 +4,7 @@
 // Run: node test/builtin-use.js
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -193,6 +193,21 @@ await test('both languages inside: merged, saved after the first subtitle, and n
   // A later rebuild keeps the words.
   await within(jobs.refreshIfStale(id(1), RELEASE, quiet, {}, Promise.resolve()));
   assert.ok(count(saved(1), '内') > 390);
+});
+
+await test('words dropped from storage before a rebuild are read again at the next play', async () => {
+  titles.set(55, siteFiles());
+  play(await copy({ zhLines: VIDEO, enLines: VIDEO }));
+  await ensure(55);
+  assert.equal(meta(55).zh, 'builtin:zh');
+  for (const lang of ['zh', 'en']) {
+    const key = createHash('sha256').update(`${videoKey(id(55))}|${RELEASE}|`).digest('hex').slice(0, 32);
+    unlinkSync(path.join(textDir, `${key}.${lang}.json`));
+  }
+  await within(jobs.refreshIfStale(id(55), RELEASE, quiet, {}, Promise.resolve()));
+  assert.notEqual(meta(55).zh, 'builtin:zh', 'rebuilt without the words');
+  await ensure(55);
+  assert.equal(meta(55).zh, 'builtin:zh');
 });
 
 await test('Chinese inside that runs a second behind the English inside is still put beside its own lines', async () => {

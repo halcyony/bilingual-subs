@@ -324,6 +324,8 @@ async function useText(key, video, filename, log, file) {
   if (heldBack(video) || meta?.timing?.ruler !== 'own' || !(await exists(srtPath(key)))) return;
   const size = await sizeOf(key, file);
   // Everything this copy holds was read (or tried) already: not looked up again.
+  // Each new build clears the note: words dropped from storage meanwhile are
+  // read once more.
   if (meta.textChecked !== undefined && meta.textChecked === (size || null)) return;
   // Noted without a new date: the date says when the subtitle was built.
   const checked = async () => {
@@ -479,7 +481,7 @@ async function save(key, result, video, filename) {
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null, text: result.builtin || null, englishFits: result.englishFits ?? null, ...(result.videoSize ? { videoSize: result.videoSize } : {}) });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null, text: result.builtin || null, textChecked: undefined, englishFits: result.englishFits ?? null, ...(result.videoSize ? { videoSize: result.videoSize } : {}) });
   await rm(failPath(key), { force: true });
   // The video's own words say nothing about which site's files suit the season.
   if (result.mode !== 'translated' && !isYouTube(video) && result.chosen?.provider !== 'builtin') await noteEpisode(video, result.chosen);

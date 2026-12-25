@@ -62,3 +62,17 @@ export async function releaseNames(video, filename, timeoutMs = TIMEOUT_MS) {
     return { error: reason(e) };
   }
 }
+
+// The title's stream entries as AIOStreams lists them (with `streamData`), for
+// src/ruler.js: { streams } or { error }. The entries hold private addresses:
+// none of them may be logged or saved.
+export async function listStreams(video, timeoutMs = TIMEOUT_MS) {
+  const base = baseOf(config.aiostreamsUrl);
+  if (!base) return { error: 'not set up' };
+  try {
+    const got = await getJson(`${base}/stream/${isEpisode(video) ? 'series' : 'movie'}/${encodeURIComponent(videoKey(video))}.json`, timeoutMs);
+    return Array.isArray(got?.streams) ? { streams: got.streams } : { error: 'no list of streams' };
+  } catch (e) {
+    return { error: reason(e) };
+  }
+}

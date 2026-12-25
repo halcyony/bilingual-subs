@@ -47,7 +47,7 @@ export function runProcess(bin, args, timeoutMs = ALASS_TIMEOUT_MS) {
   });
 }
 
-async function alignAlass(bin, refCues, cues) {
+async function alignAlass(bin, refCues, cues, flags = []) {
   const dir = await mkdtemp(path.join(tmpdir(), 'subalign-'));
   try {
     const ref = path.join(dir, 'ref.srt');
@@ -55,7 +55,7 @@ async function alignAlass(bin, refCues, cues) {
     const out = path.join(dir, 'out.srt');
     await writeFile(ref, toSrt(refCues));
     await writeFile(inp, toSrt(cues));
-    await runProcess(bin, [ref, inp, out]);
+    await runProcess(bin, [ref, inp, out, ...flags]);
     return parse(await readFile(out, 'utf8'), 'out.srt');
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -166,7 +166,11 @@ function residualChunks(refCues, aligned, checkWide, chunks = 6) {
   return out;
 }
 
-function analyseTiming(refCues, cues, aligned, fallback) {
+function analyseTiming(refCues, allCues, allAligned, fallback) {
+  // Lines with no place in the video say nothing about how the rest fits.
+  const gone = pushedOff(refCues, allAligned);
+  const cues = allCues.filter((_, i) => !gone.has(i));
+  const aligned = allAligned.filter((_, i) => !gone.has(i));
   const times = cues.map((c) => c.start);
   const shifts = aligned.map((c, i) => c.start - cues[i].start);
   const { slope, residuals } = linearResiduals(times, shifts);
@@ -190,6 +194,42 @@ function analyseTiming(refCues, cues, aligned, fallback) {
   };
 }
 
+// Lines that belong before the video starts (an opening or recap it doesn't
+// have): alass piles them all up at 0:00. Returns the indexes of such a pile.
+// It must be the start of the file, not too large, and the lines right after it
+// must sit well on the reference: lines piled there by a bad alignment are not
+// excused.
+const MAX_PUSHED_SHARE = 0.2;
+const AFTER_PILE = 40;
+const AFTER_PILE_OVERLAP = 0.85;
+function pushedOff(refCues, aligned) {
+  let n = 0;
+  while (n < aligned.length && aligned[n].start <= 0) n++;
+  const real = n >= 2 && n <= MAX_PUSHED_SHARE * aligned.length
+    && overlapShare(refCues, aligned.slice(n, n + AFTER_PILE)) >= AFTER_PILE_OVERLAP;
+  return new Set(real ? aligned.slice(0, n).keys() : []);
+}
+
+// alass also guesses a framerate ratio, and on a file with ad breaks it can
+// guess one that isn't there, then split many times to make up for it. When the
+// result still drifts and doesn't sit well on the reference, it is run again
+// without the guess. Taken only if nearly everything then falls on reference
+// dialogue, which another title's file doesn't do.
+const SURE_OVERLAP = 0.9;
+const FPS_GAIN = 0.05;
+async function withoutFpsGuess(bin, refCues, cues, first) {
+  const before = overlapShare(refCues, first);
+  if (before >= SURE_OVERLAP || analyseTiming(refCues, cues, first, false).kind !== 'drift') return first;
+  try {
+    const plain = await alignAlass(bin, refCues, cues, ['--disable-fps-guessing']);
+    const after = overlapShare(refCues, plain);
+    if (plain.length === cues.length && after >= SURE_OVERLAP && after >= before + FPS_GAIN) return plain;
+  } catch {
+    // the first result stands
+  }
+  return first;
+}
+
 // Align `cues` to `refCues`. Returns the aligned cues, how far they moved
 // (medianShiftMs signed, meanAbsShiftMs) and a `timing` verdict (see above).
 export async function align(refCues, cues, { useAlass = true } = {}) {
@@ -203,13 +243,15 @@ export async function align(refCues, cues, { useAlass = true } = {}) {
       // alass shouldn't drop cues; if it did, our shift stats would be wrong.
       aligned = alignFallback(refCues, cues);
       method = 'fallback(alass cue mismatch)';
-    }
+    } else aligned = await withoutFpsGuess(bin, refCues, cues, aligned);
   } else {
     aligned = alignFallback(refCues, cues);
     method = 'fallback';
   }
-  const shifts = aligned.map((c, i) => c.start - cues[i].start).sort((a, b) => a - b);
+  const gone = method === 'alass' ? pushedOff(refCues, aligned) : new Set();
+  const timing = analyseTiming(refCues, cues, aligned, method !== 'alass');
+  const shifts = aligned.map((c, i) => c.start - cues[i].start).filter((_, i) => !gone.has(i)).sort((a, b) => a - b);
   const medianShiftMs = shifts.length ? shifts[Math.floor(shifts.length / 2)] : 0;
   const meanAbsShiftMs = shifts.reduce((s, x) => s + Math.abs(x), 0) / (shifts.length || 1);
-  return { cues: aligned, method, medianShiftMs, meanAbsShiftMs, timing: analyseTiming(refCues, cues, aligned, method !== 'alass') };
+  return { cues: aligned.filter((_, i) => !gone.has(i)), method, medianShiftMs, meanAbsShiftMs, timing };
 }

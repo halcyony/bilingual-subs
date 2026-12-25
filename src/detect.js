@@ -20,8 +20,27 @@ const BILINGUAL_RATIO = 0.4;
 const MIN_COMMON_SHARE = 0.15;
 // Japanese uses Chinese characters too, but about half its text is kana. In
 // 1,090 cached Chinese files kana was at most 0.04% (a stray "の").
-const KANA = /[぀-ヿ]/g;
+// Letters only: Chinese files write ・ in foreign names, which says nothing.
+const KANA = /[ぁ-ゖァ-ヺ]/g;
 const MAX_KANA_SHARE = 0.05;
+// Kana letters only: the dot ・ and the long mark ー turn up in Chinese too.
+const KANA_LETTER = /[ぁ-ゖァ-ヺ]/;
+// Latin letters are not yet English. The share of words that are common
+// English ones: 0.44 to 0.53 in six real English and Chinese+English files,
+// 0.004 in a Vietnamese one, at most 0.10 in sample sentences of ten other
+// languages. Words common elsewhere too ("me", "in", "is", "no") are left out.
+const MIN_COMMON_ENGLISH = 0.25;
+const COMMON_ENGLISH = new Set(
+  ('the you to and it that this what have not for your my with know be just are don can but he she they him her them his ' +
+    'was get got here there now out all if will would how why who when about want think see look come go like right yes yeah ' +
+    'okay well one good time make say tell need let gonna then back did does didn ll re ve from been has had were our us ' +
+    'some something really going take could should their people we of').split(' '),
+);
+
+function englishShare(text) {
+  const words = text.toLowerCase().normalize('NFC').match(/\p{Script=Latin}{2,}/gu) || [];
+  return words.length ? words.filter((w) => COMMON_ENGLISH.has(w)).length / words.length : 0;
+}
 
 function commonShare(cues) {
   let cjk = 0;
@@ -56,7 +75,18 @@ function cueLangs(text) {
   return { zh: cjk >= 2, en: latin >= 2 };
 }
 
+// A Chinese file with Japanese under it (简日双语): most cues have a Chinese
+// line without kana. The cues with the kana lines left out, else null.
+function withoutJapanese(cues) {
+  const lines = cues.map((c) => c.text.split('\n').filter((l) => !KANA_LETTER.test(l)));
+  const chinese = lines.filter((ls) => ls.some((l) => cueLangs(l).zh)).length;
+  if (chinese <= cues.length / 2) return null;
+  return cues.map((c, i) => ({ ...c, text: lines[i].join('\n') })).filter((c) => c.text.trim());
+}
+
 // Classify a cue list by content: 'bilingual' | 'zh' | 'en' | 'other'.
+// For Chinese with Japanese under it, `cues` itself loses the Japanese lines,
+// so that what is merged and served is what was classified.
 export function classify(cues) {
   let zh = 0;
   let en = 0;
@@ -71,13 +101,21 @@ export function classify(cues) {
   const all = cues.map((c) => c.text).join('\n');
   const kana = (all.match(KANA) || []).length;
   const han = (all.match(CJK) || []).length;
-  const stats = { zhCues: zh / n, enCues: en / n, bothCues: both / n, commonShare: commonShare(cues), kanaShare: kana / (kana + han || 1) };
-  if (stats.kanaShare > MAX_KANA_SHARE) return { lang: 'other', garbled: false, ...stats };
+  const stats = { zhCues: zh / n, enCues: en / n, bothCues: both / n, commonShare: commonShare(cues), kanaShare: kana / (kana + han || 1), englishShare: englishShare(all) };
+  if (stats.kanaShare > MAX_KANA_SHARE) {
+    const rest = withoutJapanese(cues);
+    const again = rest && classify(rest);
+    if (again?.lang !== 'zh' && again?.lang !== 'bilingual') return { lang: 'other', garbled: false, ...stats };
+    cues.length = 0;
+    for (const c of rest) cues.push(c);
+    return again;
+  }
   const realChinese = stats.commonShare >= MIN_COMMON_SHARE;
+  const english = stats.englishShare >= MIN_COMMON_ENGLISH;
   let lang = 'other';
-  if (realChinese && stats.bothCues >= BILINGUAL_RATIO) lang = 'bilingual';
+  if (realChinese && english && stats.bothCues >= BILINGUAL_RATIO) lang = 'bilingual';
   else if (realChinese && stats.zhCues >= 0.3) lang = 'zh';
-  else if (stats.enCues >= 0.5 && stats.zhCues < 0.3) lang = 'en';
+  else if (english && stats.enCues >= 0.5 && stats.zhCues < 0.3) lang = 'en';
   return { lang, garbled: !realChinese && stats.zhCues >= 0.3, ...stats };
 }
 
@@ -89,14 +127,18 @@ const MT_PATTERNS = [
   /机翻|機翻|机器翻译|機器翻譯|AI\s*翻译|AI\s*翻譯|人工智能翻译|自动翻译|自動翻譯|谷歌翻译|谷歌翻譯/,
 ];
 
+// "非机翻", "not machine translated": the word just before turns it round.
+const DENIAL = /(非|不是|拒绝|拒絕|无|無|\b(?:not|no|non))[\s-]*$/i;
+
 // Look for MT/AI markers in provider metadata and in the first/last cues
 // (where credits usually live).
 export function machineTranslationMarker(metaText, cues) {
   const edge = [...cues.slice(0, 8), ...cues.slice(-8)].map((c) => c.text).join('\n');
   for (const src of [metaText || '', edge]) {
     for (const re of MT_PATTERNS) {
-      const m = src.match(re);
-      if (m) return m[0];
+      for (const m of src.matchAll(new RegExp(re.source, `${re.flags}g`))) {
+        if (!DENIAL.test(src.slice(0, m.index))) return m[0];
+      }
     }
   }
   return null;

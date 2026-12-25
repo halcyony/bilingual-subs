@@ -242,7 +242,8 @@ export function selectForDownload(results) {
   return { picked, deferred };
 }
 
-// `ctx`: { release, video, absolute (running-total episode number), trouble, log }.
+// `ctx`: { release, video, absolute (running-total episode number),
+// seasonCount (episodes in this season, when known), trouble, log }.
 export async function downloadAndAnalyse(r, ctx) {
   const { release, video, log } = ctx;
   let files;
@@ -262,7 +263,7 @@ export async function downloadAndAnalyse(r, ctx) {
   }
   const all = files.length;
   // Season packs contain every episode; keep the files named for this one.
-  if (isEpisode(video)) files = pickEpisodeFiles(files, video.season, video.episode, ctx.absolute);
+  if (isEpisode(video)) files = pickEpisodeFiles(files, video.season, video.episode, ctx.absolute, ctx.seasonCount);
   if (files.length !== all) log(`  ${r.id}: ${files.length} of ${all} files are this episode`);
   const out = [];
   for (const f of files) {
@@ -557,7 +558,7 @@ async function findByDialogue({ imdbId, season, episode, release, wanted, names,
     }
     downloads++;
     const video = { imdbId, season, episode: n };
-    const files = await downloadAndAnalyse(english[0], { release, video, log, trouble, absolute: runningTotal(meta.seasonEpisodeCounts, season, n) });
+    const files = await downloadAndAnalyse(english[0], { release, video, log, trouble, absolute: runningTotal(meta.seasonEpisodeCounts, season, n), seasonCount: meta.seasonEpisodeCounts?.[season] });
     const lines = files.filter((f) => f.lang === 'en').flatMap((f) => f.cues.map((c) => c.text));
     if (!lines.length) {
       log(`  dialogue ${label(n)}: ${english[0].id} has no English lines`);
@@ -729,7 +730,7 @@ export async function run(options) {
   // Human-made subs first. AI/MT ones are only downloaded for a side that
   // ends up with no human candidate, to save download quota.
   log('\n== Download');
-  const ctx = { release, video, log, trouble, cacheOnly, absolute };
+  const ctx = { release, video, log, trouble, cacheOnly, absolute, seasonCount: meta.seasonEpisodeCounts?.[season] };
   const fetchAll = async (list, have = []) => (leaving
     ? downloadWithoutTheSlowest(list, { have, exclude, late, ctx })
     : (await Promise.all(list.map((s) => downloadAndAnalyse(s, ctx)))).flat());

@@ -1,0 +1,344 @@
+// Finding the copy being played and reading its times (src/ruler.js), against a
+// local server, with a stand-in for readMkv. Run: node test/ruler.js
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const DATA = mkdtempSync(path.join(tmpdir(), 'bisubs-ruler-'));
+process.env.LOGS_DIR = path.join(DATA, 'logs');
+process.env.AIOSTREAMS_URL = '';
+
+const { config } = await import('../src/config.js');
+const { findRuler, readerFor, chooseTrack } = await import('../src/ruler.js');
+
+let passed = 0;
+const test = async (name, fn) => {
+  await fn();
+  passed++;
+  console.log(`ok - ${name}`);
+};
+
+const SECRET = 'private-user-pass';
+const events = (n) => Array.from({ length: n }, (_, i) => ({ startMs: i * 3000, endMs: i % 2 ? i * 3000 + 1500 : null, clusterPos: 1000 + i, relPos: i % 3 ? i : null }));
+const track = (o = {}) => ({ n: 3, codec: 'S_TEXT/UTF8', kind: 'text', lang: 'en', name: '', forced: false, sdh: false, zlib: false, strip: null, events: events(200), ...o });
+const SIZE = 900_000; // more than the first request
+const media = (o = {}) => ({ fps: 23.976, durationMs: 5_400_000, tracks: [track()], ...o });
+
+// A "video file": a JSON header padded to SIZE bytes. The stand-in reads the
+// start, then a piece past the first request, as the real reader reads the index.
+const fileOf = (info, size = SIZE) => {
+  const b = Buffer.alloc(size, 32);
+  b.write(`FAKE${JSON.stringify(info)}`);
+  return b;
+};
+const readMkv = async (read, size) => {
+  const head = await read(0, 700_000);
+  if (head.subarray(0, 4).toString() !== 'FAKE') return null;
+  const tail = await read(size - 1000, 5000);
+  assert.equal(tail.length, 1000, 'shorter at the end of the file');
+  return { ...JSON.parse(head.subarray(4).toString().trim()), bytes: head.length + tail.length };
+};
+
+// ---- the server: AIOStreams' list and the files ---------------------------
+let streams = [];
+let files = {};
+let requests = [];
+let running = 0;
+let most = 0;
+const server = createServer(async (req, res) => {
+  const id = decodeURIComponent(req.url.split('/').pop());
+  if (req.url.startsWith(`/${SECRET}/stream/`)) {
+    requests.push('list');
+    return res.end(JSON.stringify({ streams }));
+  }
+  if (req.url.startsWith(`/${SECRET}/play/`)) {
+    res.writeHead(302, { location: `/${SECRET}/cdn/${id}` });
+    requests.push(`play ${id}`);
+    return res.end();
+  }
+  requests.push(`cdn ${id} ${req.headers.range}`);
+  const f = files[id];
+  if (!f) { res.statusCode = 404; return res.end(); }
+  if (f.status) { res.statusCode = f.status; return res.end('no'); }
+  if (f.refuseAfterStart && !req.headers.range.startsWith('bytes=0-')) { res.statusCode = f.refuseAfterStart; return res.end('no'); }
+  most = Math.max(most, ++running);
+  res.on('close', () => running--);
+  if (f.delay) await new Promise((r) => setTimeout(r, f.delay));
+  if (f.noRange) return res.end(f.body);
+  const [, a, b] = /bytes=(\d+)-(\d+)/.exec(req.headers.range);
+  const end = Math.min(Number(b), f.body.length - 1);
+  res.writeHead(206, { 'content-range': `bytes ${a}-${end}/${f.body.length}` });
+  res.end(f.body.subarray(Number(a), end + 1));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const BASE = `http://127.0.0.1:${server.address().port}/${SECRET}`;
+config.aiostreamsUrl = `${BASE}/manifest.json`;
+
+const lines = [];
+const log = (l) => lines.push(l);
+// An entry of the list with its file. `o.file` null = no file behind it.
+const add = (id, name, o = {}) => {
+  const { info = media(), type = 'debrid', size = SIZE, cached, folderName, ...file } = o;
+  files[id] = { body: fileOf(info), ...file };
+  streams.push({
+    url: `${BASE}/play/${id}`,
+    behaviorHints: { filename: name, videoSize: size },
+    streamData: { type, filename: name, size, folderName, ...(cached !== undefined && { service: { cached } }) },
+  });
+};
+let title = 0;
+const fresh = () => {
+  streams = [];
+  files = {};
+  requests = [];
+  return { imdbId: `tt${String(++title).padStart(7, '0')}`, season: null, episode: null };
+};
+const find = (video, o = {}) => findRuler(video, { videoSize: SIZE, log, readMkv, ...o });
+const read = (id) => requests.filter((r) => r.startsWith(`cdn ${id} `)).length;
+const NAME = 'Film.1999.1080p.BluRay-GRP.mkv';
+const SCRAMBLED = 'GF5SciVAxYMFuCMoVKRsU7UiOPfnWswq.mkv';
+
+await test('not set up, a YouTube id, or nothing to go by: null and no request', async () => {
+  const v = fresh();
+  config.aiostreamsUrl = '';
+  assert.equal(await find(v, { filename: NAME }), null);
+  config.aiostreamsUrl = `${BASE}/manifest.json`;
+  assert.equal(await find({ imdbId: 'huayu-t1', season: 1, episode: 1 }, { filename: NAME }), null);
+  assert.equal(await find(v, { filename: null, videoSize: null }), null);
+  assert.equal(requests.length, 0);
+});
+
+await test('own copy by name: redirect followed once, two Range requests, address hidden', async () => {
+  const v = fresh();
+  add('a', 'Other.Film.mkv');
+  add('b', NAME);
+  const r = await find(v, { filename: NAME });
+  assert.equal(r.source, 'own');
+  assert.equal(r.file, NAME);
+  assert.equal(r.fps, 23.976);
+  assert.equal(r.durationMs, 5_400_000);
+  assert.equal(r.track, r.tracks[0]);
+  assert.deepEqual(r.track.events, events(200));
+  assert.deepEqual(requests, ['list', 'play b', 'cdn b bytes=0-716799', `cdn b bytes=${SIZE - 1000}-${SIZE - 1}`]);
+  assert.ok(!JSON.stringify(r).includes(SECRET));
+  const got = await readerFor(r)(SIZE - 10, 100);
+  assert.equal(got.length, 10);
+});
+
+await test('remembered: the same result with no request at all', async () => {
+  const v = { imdbId: `tt${String(title).padStart(7, '0')}`, season: null, episode: null };
+  requests = [];
+  const r = await find(v, { filename: NAME });
+  assert.deepEqual(r.track.events, events(200));
+  assert.equal(r.copy.url, `${BASE}/play/b`);
+  assert.equal(requests.length, 0);
+});
+
+await test('after a restart the times come from rulers.json and only the list is asked for the address', async () => {
+  const again = await import('../src/ruler.js?restart');
+  const v = { imdbId: `tt${String(title).padStart(7, '0')}`, season: null, episode: null };
+  requests = [];
+  const r = await again.findRuler(v, { filename: NAME, videoSize: SIZE, readMkv });
+  assert.deepEqual(r.track.events, events(200));
+  assert.deepEqual(requests, ['list']);
+  assert.equal((await again.readerFor(r)(0, 4)).toString(), 'FAKE');
+});
+
+await test('several with the name: the size decides; different sizes and no match: unknown', async () => {
+  let v = fresh();
+  add('a', NAME, { size: SIZE + 1 });
+  add('b', NAME);
+  assert.ok(await find(v, { filename: NAME }));
+  assert.equal(read('a'), 0);
+  v = fresh();
+  add('a', NAME, { size: SIZE + 1 });
+  add('b', NAME, { size: SIZE + 2 });
+  assert.equal(await find(v, { filename: NAME }), null);
+  assert.deepEqual(requests, ['list']);
+});
+
+await test('own copy by size when the name is scrambled or missing, only if one entry has it', async () => {
+  for (const filename of [SCRAMBLED, null]) {
+    const v = fresh();
+    add('a', NAME);
+    add('b', 'Else.mkv', { size: 5 });
+    assert.equal((await find(v, { filename })).file, NAME, String(filename));
+  }
+  let v = fresh();
+  add('a', NAME);
+  add('b', 'Else.mkv');
+  assert.equal(await find(v, { filename: SCRAMBLED }), null);
+  v = fresh();
+  add('a', NAME);
+  assert.equal(await find(v, { filename: 'Another.Film.2001.1080p.mkv' }), null, 'a real name that is not listed is not matched by size');
+});
+
+await test('a sibling of the same length and speed; debrid before usenet, same source and group first', async () => {
+  const v = fresh();
+  add('own', NAME, { info: media({ tracks: [] }) });
+  add('usenet', 'Film.1999.1080p.BluRay.x265-GRP.mkv', { type: 'usenet' });
+  add('other', 'Film.1999.720p.WEB-DL-ZZZ.mkv', { size: 1 });
+  add('alike', 'Film.1999.720p.BluRay-GRP.mkv', { size: 2, info: media({ durationMs: 5_400_250 }) });
+  const r = await find(v, { filename: NAME });
+  assert.equal(r.source, 'sibling');
+  assert.equal(r.file, 'Film.1999.720p.BluRay-GRP.mkv');
+  assert.equal(read('usenet') + read('other'), 0);
+  assert.equal(r.copy.url, `${BASE}/play/alike`);
+});
+
+await test('a sibling is refused by length, by speed, and at most three are tried', async () => {
+  const v = fresh();
+  add('own', NAME, { info: media({ tracks: [] }) });
+  add('long', 'A.mkv', { size: 1, info: media({ durationMs: 5_400_400 }) });
+  add('pal', 'B.mkv', { size: 2, info: media({ fps: 25 }) });
+  add('bare', 'C.mkv', { size: 3, info: media({ tracks: [] }) });
+  add('fourth', 'D.mkv', { size: 4 });
+  add('uncached', 'E.mkv', { size: 5, cached: false });
+  assert.equal(await find(v, { filename: NAME }), null);
+  assert.ok(read('long') && read('pal') && read('bare'));
+  assert.equal(read('fourth') + read('uncached'), 0);
+});
+
+await test('another episode is not a sibling', async () => {
+  const v = { ...fresh(), season: 1, episode: 2 };
+  add('own', 'Show.S01E02.1080p-A.mkv', { info: media({ tracks: [] }) });
+  add('wrong', 'Show.S01E03.1080p-B.mkv', { size: 1 });
+  add('right', 'Show.S01E02.720p-C.mkv', { size: 2 });
+  assert.equal((await find(v, { filename: 'Show.S01E02.1080p-A.mkv' })).file, 'Show.S01E02.720p-C.mkv');
+  assert.equal(read('wrong'), 0);
+});
+
+await test('own length or speed unknown: no sibling; "nothing found" is remembered', async () => {
+  for (const info of [media({ tracks: [], durationMs: 0 }), media({ tracks: [], fps: null })]) {
+    const v = fresh();
+    add('own', NAME, { info });
+    add('sib', 'A.mkv', { size: 1 });
+    assert.equal(await find(v, { filename: NAME }), null);
+    assert.equal(read('sib'), 0);
+    requests = [];
+    assert.equal(await find(v, { filename: NAME }), null);
+    assert.equal(requests.length, 0);
+  }
+});
+
+await test('"nothing found" is forgotten after a day', async () => {
+  const v = fresh();
+  add('own', NAME, { body: Buffer.from('mp4 data') });
+  assert.equal(await find(v, { filename: NAME }), null);
+  requests = [];
+  const real = Date.now;
+  Date.now = () => real() + 25 * 60 * 60 * 1000;
+  try {
+    await find(v, { filename: NAME });
+  } finally {
+    Date.now = real;
+  }
+  assert.equal(requests[0], 'list');
+});
+
+await test('no Range support: null, one request', async () => {
+  const v = fresh();
+  add('own', NAME, { noRange: true });
+  assert.equal(await find(v, { filename: NAME }), null);
+  assert.equal(requests.filter((r) => r.startsWith('cdn')).length, 1);
+});
+
+await test('a 429 stops everything and is not remembered', async () => {
+  const v = fresh();
+  add('own', NAME, { info: media({ tracks: [] }) });
+  add('a', 'A.mkv', { size: 1, status: 429 });
+  add('b', 'B.mkv', { size: 2 });
+  assert.equal(await find(v, { filename: NAME }), null);
+  assert.equal(read('b'), 0);
+  requests = [];
+  await find(v, { filename: NAME });
+  assert.equal(requests[0], 'list', 'asked again');
+});
+
+await test('a 429 on a later read, passed on by the reader, stops the search too', async () => {
+  const v = fresh();
+  add('own', NAME, { info: media({ tracks: [] }) });
+  add('a', 'A.mkv', { size: 1, refuseAfterStart: 429 });
+  add('b', 'B.mkv', { size: 2 });
+  assert.equal(await find(v, { filename: NAME }), null);
+  assert.equal(read('a'), 2);
+  assert.equal(read('b'), 0);
+});
+
+await test('readerFor: two at a time, over for good after a 429 or three failures', async () => {
+  fresh();
+  files.f = { body: fileOf(media()), delay: 30 };
+  most = 0;
+  const gentle = readerFor({ url: `${BASE}/play/f`, size: SIZE });
+  await Promise.all([0, 1, 2, 3, 4, 5].map((i) => gentle(i, 10)));
+  assert.equal(most, 2);
+  for (const [status, expected] of [[429, 1], [503, 3]]) {
+    files.f = { status };
+    requests = [];
+    const r = readerFor({ url: `${BASE}/cdn/f`, size: SIZE });
+    for (let i = 0; i < 5; i++) await assert.rejects(r(i, 10), (e) => e.status === status && !e.message.includes(SECRET));
+    assert.equal(requests.length, expected);
+  }
+});
+
+await test('a slow server: null within the budget, not remembered', async () => {
+  const v = fresh();
+  add('own', NAME, { delay: 2000 });
+  const started = Date.now();
+  assert.equal(await find(v, { filename: NAME, budgetMs: 300 }), null);
+  assert.ok(Date.now() - started < 800);
+  files.own.delay = 0;
+  assert.ok(await find(v, { filename: NAME }), 'found on the next try');
+});
+
+await test('nothing throws: a reader that does, a list that is nonsense', async () => {
+  let v = fresh();
+  add('own', NAME);
+  assert.equal(await find(v, { filename: NAME, readMkv: () => { throw new Error(`boom ${BASE}`); } }), null);
+  v = fresh();
+  streams = [null, {}, { url: 5 }, { url: 'magnet:x', behaviorHints: { filename: NAME } }];
+  assert.equal(await find(v, { filename: NAME }), null);
+});
+
+await test('which track: not forced, English text, English picture, Chinese text, Chinese picture, then any full one', () => {
+  const film = { imdbId: 'tt1', season: null, episode: null };
+  const all = [
+    track({ forced: true }), track({ name: 'Commentary' }), track({ events: events(99) }),
+    track({ lang: 'fr' }), track({ lang: 'zh', kind: 'picture' }), track({ lang: 'zh' }), track({ kind: 'picture' }), track(),
+  ];
+  for (const want of [7, 6, 5, 4, 3]) {
+    assert.equal(chooseTrack(all, film, 5_400_000), all[want]);
+    all[want] = track({ events: [] });
+  }
+  assert.equal(chooseTrack(all, film, 5_400_000), null);
+  const short = [track({ events: events(60) })];
+  assert.ok(chooseTrack(short, { ...film, season: 1, episode: 1 }, 1_400_000));
+  assert.equal(chooseTrack(short, film, 1_400_000), null);
+});
+
+await test('the remembered file: numbers only, no address, at most 200, oldest out; other languages keep no events', async () => {
+  const v = fresh();
+  add('own', NAME, { info: media({ tracks: [track(), track({ lang: 'fr' })] }) });
+  const r = await find(v, { filename: NAME });
+  assert.equal(r.tracks.length, 2);
+  assert.equal(r.tracks[1].events.length, 0);
+  for (let i = 0; i < 205; i++) {
+    const w = fresh();
+    add('own', NAME, { body: Buffer.from('mp4') });
+    await find(w, { filename: NAME });
+  }
+  const file = path.join(process.env.LOGS_DIR, 'rulers.json');
+  const text = readFileSync(file, 'utf8');
+  assert.equal(JSON.parse(text).length, 200);
+  assert.ok(!text.includes(v.imdbId), 'oldest out');
+  assert.ok(!text.includes(SECRET) && !/https?:|127\.0\.0\.1/.test(text));
+  assert.ok(!existsSync(`${file}.tmp`));
+  assert.ok(lines.length > 10);
+  assert.ok(!lines.join('\n').includes(SECRET) && !/https?:|127\.0\.0\.1/.test(lines.join('\n')), 'nothing private logged');
+});
+
+server.closeAllConnections();
+server.close();
+console.log(`${passed} passed`);

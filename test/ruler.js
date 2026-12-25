@@ -1,7 +1,8 @@
 // Finding the copy being played and reading its times (src/ruler.js), against a
 // local server, with a stand-in for readMkv. Run: node test/ruler.js
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -136,7 +137,7 @@ await test('remembered: the same result with no request at all', async () => {
   assert.equal(requests.length, 0);
 });
 
-await test('after a restart the times come from rulers.json and only the list is asked for the address', async () => {
+await test('after a restart the times come from the title file and only the list is asked for the address', async () => {
   const again = await import('../src/ruler.js?restart');
   const v = { imdbId: `tt${String(title).padStart(7, '0')}`, season: null, episode: null };
   requests = [];
@@ -318,25 +319,70 @@ await test('which track: not forced, English text, English picture, Chinese text
   assert.equal(chooseTrack(short, film, 1_400_000), null);
 });
 
-await test('the remembered file: numbers only, no address, at most 200, oldest out; other languages keep no events', async () => {
+const RULERS = path.join(process.env.LOGS_DIR, 'rulers');
+const fileOfTitle = (v, filename = NAME) => path.join(RULERS, `${createHash('sha256').update(`${v.imdbId}|${filename}|${SIZE}`).digest('hex').slice(0, 32)}.json`);
+const ours = () => readdirSync(RULERS).filter((f) => /^[0-9a-f]{32}\.json$/.test(f));
+
+await test('a remembered title: its own file with the key, numbers only, no address; other languages keep no events', async () => {
   const v = fresh();
   add('own', NAME, { info: media({ tracks: [track(), track({ lang: 'fr' })] }) });
   const r = await find(v, { filename: NAME });
   assert.equal(r.tracks.length, 2);
   assert.equal(r.tracks[1].events.length, 0);
-  for (let i = 0; i < 205; i++) {
-    const w = fresh();
-    add('own', NAME, { body: Buffer.from('mp4') });
-    await find(w, { filename: NAME });
-  }
-  const file = path.join(process.env.LOGS_DIR, 'rulers.json');
-  const text = readFileSync(file, 'utf8');
-  assert.equal(JSON.parse(text).length, 200);
-  assert.ok(!text.includes(v.imdbId), 'oldest out');
+  const text = readFileSync(fileOfTitle(v), 'utf8');
+  assert.equal(JSON.parse(text).key, `${v.imdbId}|${NAME}|${SIZE}`);
   assert.ok(!text.includes(SECRET) && !/https?:|127\.0\.0\.1/.test(text));
-  assert.ok(!existsSync(`${file}.tmp`));
+});
+
+await test('a save touches only its own title\'s file', async () => {
+  const before = new Map(ours().map((f) => [f, [statSync(path.join(RULERS, f)).mtimeMs, readFileSync(path.join(RULERS, f), 'utf8')]]));
+  const v = fresh();
+  add('own', NAME);
+  await find(v, { filename: NAME });
+  assert.deepEqual(ours().filter((f) => !before.has(f)), [path.basename(fileOfTitle(v))]);
+  for (const [f, was] of before) assert.deepEqual([statSync(path.join(RULERS, f)).mtimeMs, readFileSync(path.join(RULERS, f), 'utf8')], was);
+  assert.deepEqual(readdirSync(RULERS).filter((f) => f.endsWith('.tmp')), []);
+});
+
+await test('a damaged file, or one for another key, is read again from the copy', async () => {
+  const v = fresh();
+  add('own', NAME);
+  await find(v, { filename: NAME });
+  const file = fileOfTitle(v);
+  const good = JSON.parse(readFileSync(file, 'utf8'));
+  for (const bad of ['{"key":', 'null', JSON.stringify({ ...good, tracks: 5 }), JSON.stringify({ ...good, chosen: 9 }), JSON.stringify({ ...good, key: 'other' })]) {
+    writeFileSync(file, bad);
+    requests = [];
+    const r = await find(v, { filename: NAME });
+    assert.deepEqual(r?.track.events, events(200), bad.slice(0, 40));
+    assert.ok(read('own') > 0, bad.slice(0, 40));
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).key, good.key);
+  }
+});
+
+await test('at most 200 files, the oldest by time out; other files in the folder are left alone', async () => {
+  const foreign = ['notes.txt', 'settings.json', `${'a'.repeat(32)}.json.bak`, `${'A'.repeat(32)}.json`];
+  for (const f of foreign) {
+    writeFileSync(path.join(RULERS, f), 'mine');
+    utimesSync(path.join(RULERS, f), 1, 1);
+  }
+  const first = fresh();
+  add('own', NAME, { body: Buffer.from('mp4') });
+  await find(first, { filename: NAME });
+  utimesSync(fileOfTitle(first), 1000, 1000);
+  for (let i = 0; i < 205; i++) {
+    const v = fresh();
+    add('own', NAME, { body: Buffer.from('mp4') });
+    await find(v, { filename: NAME });
+  }
+  assert.equal(ours().length, 200);
+  assert.ok(!ours().includes(path.basename(fileOfTitle(first))), 'oldest out');
+  for (const f of foreign) assert.equal(readFileSync(path.join(RULERS, f), 'utf8'), 'mine', f);
+});
+
+await test('nothing private is logged', () => {
   assert.ok(lines.length > 10);
-  assert.ok(!lines.join('\n').includes(SECRET) && !/https?:|127\.0\.0\.1/.test(lines.join('\n')), 'nothing private logged');
+  assert.ok(!lines.join('\n').includes(SECRET) && !/https?:|127\.0\.0\.1/.test(lines.join('\n')));
 });
 
 server.closeAllConnections();

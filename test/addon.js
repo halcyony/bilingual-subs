@@ -119,15 +119,17 @@ await test('the link follows the address the player used', async () => {
   assert.ok(res.subtitles[0].url.startsWith('http://192.168.1.5:7000/tok/sub/'));
 });
 
-await test('a remembered failure gives an empty answer the player may keep for 1 to 60 minutes', async () => {
+await test('nothing exists: an empty answer the player may keep an hour; failed for now: the usual entry, not kept', async () => {
   save('tt0000001', null, { fail: 6 * 3600 * 1000 });
   let res = await ask('movie', 'tt0000001');
   assert.deepEqual(res.subtitles, []);
   assert.equal(res.cacheMaxAge, 3600, 'capped at an hour');
+  // Not empty: Nuvio's TV app hides its CC button then (owner, 2026-12-25).
   save('tt0000002', null, { fail: 5 * 60 * 1000 });
   res = await ask('movie', 'tt0000002');
-  assert.deepEqual(res.subtitles, []);
-  assert.ok(res.cacheMaxAge >= 60 && res.cacheMaxAge <= 5 * 60, `cacheMaxAge ${res.cacheMaxAge}`);
+  assert.deepEqual(res.subtitles.map((x) => x.id), ['bilingual-tt0000002']);
+  assert.equal(res.noStore, true);
+  assert.equal(res.cacheMaxAge, undefined);
 });
 
 await test('the wrong kind of id for the type, and unreadable ids, get nothing', async () => {

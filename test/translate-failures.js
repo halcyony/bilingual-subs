@@ -119,6 +119,22 @@ await test('an empty Chinese line for a line without words is accepted', async (
   assert.equal(requests.length, 1);
 });
 
+// ---- An English subtitle read by OCR ----
+
+await test('l read as I, and a typo the model corrects, are not taken for a slipped line', async () => {
+  const ocr = ['The officiaIs onIy cared', 'WouId a citizen have a name?', 'We\'II talk about it.', "l'm from an honourabIe home.", 'Recieve him kindIy.', 'l0 men | sent.'];
+  const read = ['The officials only', 'Would a citizen', "We'll talk about", "I'm from an", 'Receive him kindly.', '10 men I'];
+  fault = (items, good) => good.map((l) => ({ ...l, en_start: read[l.i] }));
+  const t = await tr.translateCues({ hash: 'ocr', cues: ocr.map((text) => ({ text })) }, { log });
+  assert.deepEqual(t.lines, zh(6), logs.join('\n'));
+  assert.equal(requests.length, 1);
+  // A slipped line is still caught: every start is the next line's.
+  reset();
+  fault = (items, good) => good.map((l) => ({ ...l, en_start: read[Math.min(l.i + 1, 5)] }));
+  await tr.translateCues({ hash: 'ocr2', cues: ocr.map((text) => ({ text })) }, { log }).catch(() => {});
+  assert.ok(logs.some((l) => /line 1 answered for/.test(l)), logs.join('\n'));
+});
+
 // ---- A failed request ----
 
 for (const [what, failure, pause] of [

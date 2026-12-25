@@ -77,6 +77,7 @@ routes.use((req, res, next) => {
 const placeholder = (zh, en) => `1\n00:00:00,000 --> 99:59:59,000\n${zh}\n${en}\n`;
 const PREPARING = placeholder('中英字幕准备中…请稍后重新选择', 'Bilingual subtitles are being prepared. Select them again in a few seconds.');
 const TRANSLATING = placeholder('无中文字幕，正在用AI翻译（会产生少量费用）…请稍后重新选择', 'No Chinese subtitle exists, so it is being translated with AI (a small cost). Select it again in a minute.');
+const FAILED_FOR_NOW = placeholder('字幕暂时无法制作，请一分钟后重新选择', 'The subtitles could not be made just now. Select them again in a minute.');
 const NOT_FOUND = placeholder('未找到中文字幕', 'No Chinese subtitles were found for this title.');
 
 const NO_OTHER = placeholder('没有其他中文字幕', 'No other Chinese subtitles were found.');
@@ -207,7 +208,7 @@ const serveSub = (ass) => async (req, res) => {
     return send(other);
   }
   if (!result) log(`  placeholder for ${imdbId}: search still running`);
-  send(result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
+  send(result?.forNow ? FAILED_FOR_NOW : result ? NOT_FOUND : isTranslating(jobKey(video, filename)) ? TRANSLATING : PREPARING);
 };
 // Express 4 does not catch what an async handler throws: it would end the
 // whole server, and every search with it.

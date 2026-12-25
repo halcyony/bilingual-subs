@@ -120,6 +120,35 @@ await test('the weekly report lists it as a problem, once, even after a later cl
   assert.equal(rep.titles, 1);
 });
 
+await test('a title that failed for now keeps its entry in the list; one without subtitles does not', async () => {
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const list = async (n) => {
+    const r = await fetch(`${base}/subtitles/movie/${imdb(n)}.json`, { headers: { 'user-agent': 'Nuvio/1.1.1' } });
+    return { kept: r.headers.get('cache-control'), ...(await r.json()) };
+  };
+  const text = async (l) => (await fetch(`${base}${new URL(l.subtitles[0].url).pathname}`, { headers: { 'user-agent': 'okhttp/5.3.2' } })).text();
+  try {
+    m.titles.set(70, ['A']);
+    m.failing = true;
+    for (const when of ['searched just now', 'remembered']) {
+      const l = await list(70);
+      assert.equal(l.subtitles.length, 1, when);
+      assert.equal(l.subtitles[0].label, config.subtitleLabel);
+      assert.match(l.kept, /no-store/);
+      assert.match(await text(l), /could not be made just now/, when);
+    }
+    m.failing = false;
+    m.titles.set(71, []);
+    assert.deepEqual((await list(71)).subtitles, [], 'nothing exists');
+    assert.deepEqual((await list(71)).subtitles, [], 'nothing exists, remembered');
+  } finally {
+    m.failing = false;
+    server.close();
+  }
+});
+
 await test('a title left empty by a failing site: searched again after a minute, then 10 minutes', async () => {
   const failFile = file(60, 'fail.json');
   const failed = () => JSON.parse(read(failFile));

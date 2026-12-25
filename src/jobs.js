@@ -291,6 +291,9 @@ async function save(key, result, video, filename) {
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
 }
 
+// A failure that is searched again within minutes: something did not work, which
+// is not the same as "no subtitle exists".
+const isForNow = (f) => f.ttlMs <= RETRY_TTL_MS;
 // Current state without starting anything: 'ready' | 'failed' | 'running' | 'none'.
 // `own`: asked by the job for this key itself, which is in inFlight by then.
 export async function status(key, { own = false } = {}) {
@@ -302,7 +305,7 @@ export async function status(key, { own = false } = {}) {
   try {
     const f = JSON.parse(await readFile(failPath(key), 'utf8'));
     const left = (f.ttlMs ?? FAIL_TTL_MS) - (Date.now() - f.at);
-    if (left > 0) return { state: 'failed', error: f.error, retryInMs: left };
+    if (left > 0) return { state: 'failed', error: f.error, retryInMs: left, forNow: isForNow(f) };
   } catch {}
   return { state: 'none' };
 }
@@ -416,7 +419,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       if (goOn) prefetchNext(video, filename, log);
       return { ok: true, file: s.file, altFile: s.altFile };
     }
-    if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs };
+    if (s.state === 'failed') return { ok: false, error: s.error, retryInMs: s.retryInMs, forNow: s.forNow };
     // No saved track: nothing to search, and no failure to remember.
     if (isYouTube(video) && !(await hasTrack(video, log))) return { ok: false, error: 'no saved track', retryInMs: 3600000 };
     if (!quiet) note();
@@ -462,7 +465,7 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       } catch (w) {
         log(`${labelOf(video, filename)}: the failure could not be saved: ${w.message}`);
       }
-      return { ok: false, error: e.message, retryInMs: ttlMs };
+      return { ok: false, error: e.message, retryInMs: ttlMs, forNow: isForNow({ ttlMs }) };
     } finally {
       release();
     }

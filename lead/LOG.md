@@ -185,3 +185,4 @@ Process notes for the next lead
 - 2026-12-25 · Claude (cloud manager chat) · v0.19.0 · PR #38 brought up to main (suite exit 0); waits for the owner: it changes which subtitle is picked
 - 2026-12-25 · Claude (cloud manager chat) · v0.18.3 · PR #41 merged as 74f79c4, live (deploy run 51678495146 green). Codex: no findings. A stress run of the real server (11,000 requests, 12 restarts) found no crash; three slow recoveries after a site's hiccup were fixed
 - 2026-12-25 · Claude (cloud manager chat) · v0.19.0 · PR #38 merged as 8e0a33b on the owner's yes, live (deploy run 51706664305 green). Way back: v0.18.3 is 74f79c4
+- 2026-12-25 · Claude (cloud manager chat) · v0.19.1 · from the owner's TV test: a scanned English subtitle made the translation check reject good answers, and the failed title then hid Nuvio's CC button. Both fixed with tests

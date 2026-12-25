@@ -70,7 +70,7 @@ const SCALES = [1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24];
 
 // Best single (scale, shift) of `cues` against the reference, by how much
 // subtitle-on time overlaps.
-function bestShift(refCues, cues, { scales = [1], maxShiftMs = 120000, step = 2 } = {}) {
+export function bestShift(refCues, cues, { scales = [1], maxShiftMs = 120000, step = 2 } = {}) {
   const len = Math.ceil(Math.max(...refCues.map((c) => c.end), ...cues.map((c) => c.end)) * 1.1 / BIN) + 4000;
   const prefix = new Int32Array(len + 1);
   const occ = new Uint8Array(len);

@@ -52,7 +52,7 @@ ${body}
 const hidden = (fields) => Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
 const form = (action, fields, button, extra = '') => `<form method="post" action="${esc(action)}">${hidden(fields)}${extra}<button>${esc(button)}</button></form>`;
 
-const SOURCES = { opensubtitles: 'OpenSubtitles', subdl: 'SubDL', assrt: 'assrt', wyzie: 'Wyzie', subsource: 'SubSource', zhsub: 'Zimuku & SubHD' };
+const SOURCES = { opensubtitles: 'OpenSubtitles', subdl: 'SubDL', assrt: 'assrt', wyzie: 'Wyzie', subsource: 'SubSource', zhsub: 'Zimuku & SubHD', builtin: 'inside the video' };
 const sourceOf = (id) => {
   const name = String(id).split(':')[0];
   return SOURCES[name] || name;

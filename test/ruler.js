@@ -433,6 +433,25 @@ await test('which track: not forced, English text, English picture, Chinese text
 
 const RULERS = path.join(process.env.LOGS_DIR, 'rulers');
 const fileOfTitle = (v, filename = NAME) => path.join(RULERS, `${createHash('sha256').update(`${v.imdbId}|${filename}|${SIZE}`).digest('hex').slice(0, 32)}.json`);
+
+await test('a track of animated signs is no ruler: the dialogue in another language is, also for a title remembered before', async () => {
+  const film = { imdbId: 'tt1', season: null, episode: null };
+  const signs = track({ events: events(27268) });
+  const zh = track({ lang: 'zh', events: events(345) });
+  assert.ok(chooseTrack([signs, zh], film, 1_440_000) === zh, 'the Chinese dialogue');
+  assert.ok(chooseTrack([signs], film, 1_440_000) === null);
+  assert.equal(chooseTrack([track({ events: events(2643) })], film, 7_560_000)?.events.length, 2643, 'pictures of a film: shows and clears');
+  const v = fresh();
+  add('own', NAME);
+  assert.ok(await find(v, { filename: NAME }));
+  const f = fileOfTitle(v);
+  const saved = JSON.parse(readFileSync(f, 'utf8'));
+  const one = saved.tracks[saved.chosen];
+  saved.tracks = [{ ...one, events: Array.from({ length: 27268 }, (_, n) => [n * 40, n * 40 + 40, 1, 1]) }, { ...one, lang: 'zh', events: Array.from({ length: 345 }, (_, n) => [n * 4000, n * 4000 + 2000, 1, 1]) }];
+  saved.chosen = 0;
+  writeFileSync(f, JSON.stringify(saved));
+  assert.equal((await find(v, { filename: NAME })).track.events.length, 345);
+});
 const ours = () => readdirSync(RULERS).filter((f) => /^[0-9a-f]{32}\.json$/.test(f));
 
 await test('a remembered title: its own file with the key, numbers only, no address; other languages keep no events', async () => {

@@ -125,8 +125,15 @@ How it behaves:
   them, and those still unfinished (noted in `logs/searching.json`) are
   started again on the next start, once, if less than 30 minutes old.
 * The first entry, `Chinese-English (large Chinese)`, is the same subtitle as an
-  ASS file with a larger Chinese line, for players that honour ASS sizes. It is
-  not listed on Nuvio's TV app, which turns its own subtitle options off for ASS.
+  ASS file with a larger Chinese line, for players that honour ASS sizes. On
+  Nuvio's TV app it is the second entry, `Chinese-English (smaller English)`,
+  since that app takes every size out of an SRT. Picking it reloads the video
+  once and greys out the app's own subtitle options. It does not wait for the
+  search as the other links there do, so pick it once the subtitle is done.
+* A finished subtitle's label says `timing not checked` when it was not compared
+  with the video's own subtitle times, and `timing may be off` when the
+  comparison did not fit. A subtitle that passed says neither, and is not called
+  a guess. YouTube dramas have no such note.
 * A search does not wait for the slowest site once a Chinese and an English file
   are there. What was left behind still loads, and the subtitle is built once
   more in the background with everything; the better one is kept.
@@ -275,7 +282,9 @@ the list get no entry, and the log says so.
 ## Status and settings pages
 
 `PUBLIC_URL/<ADDON_TOKEN>/status` shows the last 30 searched titles: what was
-used, warnings, lines without Chinese and whether the timing is a guess. **This
+used, warnings, lines without Chinese, how the timing was checked (against the
+video, against another copy of the same length, not checked, or off by up to so
+many seconds) and whether the timing is a guess. **This
 one was wrong** records that Chinese file in `logs/verdicts.json` and rebuilds
 the title without it, never machine-translating; the old subtitle stays if
 nothing else is found. Later builds of the title leave the file out under any

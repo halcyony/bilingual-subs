@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, VERSION } from './config.js';
-import { ensure, status, jobKey, refreshIfStale, prefetchNext, stillImproving } from './jobs.js';
+import { ensure, status, jobKey, refreshIfStale, prefetchNext, savedMode, stillImproving } from './jobs.js';
 import { noteName, realNameOf, tellsVersion } from './names.js';
 import { parseVideoId, isEpisode, isYouTube, videoKey, videoLabel } from './episode.js';
 import { hasTrack } from './youtube.js';
@@ -155,17 +155,25 @@ export function buildAddon(log = console.log) {
     // A name that does not say which version this is: the labels say so, and the
     // second entry is made for the next likely version (otherVersion, pipeline.js).
     const guess = Boolean(filename) && !tellsVersion(filename) && !(await realNameOf(video, filename, file.videoSize));
+    // How the saved result sits on the video's own subtitle times (null: not
+    // checked). Not known while the search runs, and never said of YouTube.
+    const timing = ready && !youtube ? (await savedMode(video, filename)).timing ?? null : null;
+    const checked = ready && !youtube && !timing?.ok && (timing ? 'timing may be off' : 'timing not checked');
     const label = (...notes) => {
-      const said = [...notes, guess && 'timing is a guess'].filter(Boolean).join(', ');
+      // Measured and found right, it is not a guess whatever the name says.
+      const said = [...notes, checked, guess && !timing?.ok && 'timing is a guess'].filter(Boolean).join(', ');
       return said ? `${config.subtitleLabel} (${said})` : config.subtitleLabel;
     };
     const entries = [{ id: `bilingual-${videoKey(video)}`, url: subtitleUrl(video, filename), lang: config.subtitleLang, label: label() }];
     // First, as the owner prefers it (2026-12-23): the same subtitle as ASS with
     // a larger Chinese line. The plain one follows, for players that ignore ASS sizes.
-    // Not on Nuvio's TV app: it greys out its subtitle options for an ASS file, and
-    // reloads the video to show one (owner, 2026-12-25).
-    const large = config.largeChinese && !isNuvioTv(userAgent());
-    if (large) entries.unshift({ id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: label('large Chinese') });
+    // On Nuvio's TV app it is second, never first: picking an ASS file there
+    // reloads the video once and greys out the app's own subtitle options. It is
+    // listed at all because the app takes every size out of an SRT, so this is
+    // the one way to a smaller English there (owner, 2026-12-25).
+    const tv = isNuvioTv(userAgent());
+    const large = config.largeChinese && !tv;
+    if (config.largeChinese) entries.splice(tv ? 1 : 0, 0, { id: `bilingual-large-${videoKey(video)}`, url: subtitleUrl(video, filename, LARGE_FILE_NAME), lang: config.subtitleLang, label: label(tv ? 'smaller English' : 'large Chinese') });
     // Next entry: the same subtitle in the other timing group's timing,
     // labelled "... (alt timing)" where the player shows labels. Nuvio only
     // asks once per playback, so while the search is still running the entry

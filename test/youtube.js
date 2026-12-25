@@ -287,7 +287,7 @@ await test('the file link serves it, the status page names what was translated, 
   }
 });
 
-await test("Nuvio's TV app: normal entries only, whose links wait for the translation over 3 tries", async () => {
+await test("Nuvio's TV app: the normal entry first, whose link waits for the translation over 3 tries", async () => {
   const { isNuvioTv } = await import('../src/stats.js');
   for (const [ua, want] of [['Nuvio/1.1.1', true], ['NuvioTV/1.2.0', true], ['NuvioMobile/1.1.0', false], ['Nuvio/1 CFNetwork/1568 Darwin/24', false], ['okhttp/4.12.0', false], ['', false]]) assert.equal(isNuvioTv(ua), want, ua);
   importTracks({ 'huayu-tv': show({ '1:1': episode(fitting), '1:2': episode(fitting), '1:3': episode(fitting) }, null) });
@@ -300,7 +300,7 @@ await test("Nuvio's TV app: normal entries only, whose links wait for the transl
   [config.subWaitMs, config.subHoldMs, config.answerWaitMobileMs] = [50, 250, 50];
   try {
     const list = await requestContext.run({ baseUrl: 'https://s.test', userAgent: 'Nuvio/1.1.1' }, () => addon.get('subtitles', 'series', 'huayu-tv:1:1', {}));
-    assert.deepEqual(list.subtitles.map((s) => s.url), ['https://s.test/sub/huayu-tv_1_1/_/Chinese-English.wait.zh.srt']);
+    assert.deepEqual(list.subtitles.map((s) => s.url), ['https://s.test/sub/huayu-tv_1_1/_/Chinese-English.wait.zh.srt', 'https://s.test/sub/huayu-tv_1_1/_/Chinese-English.large.zh.ass']);
     const wait = link(1, 'Chinese-English.wait.zh.srt');
     // Any other player: at once, the Chinese alone with a note.
     const [, usualCache, usual] = await get(link(1, 'Chinese-English.zh.srt'));

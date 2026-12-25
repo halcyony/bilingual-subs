@@ -413,19 +413,25 @@ async function otherReference({ reference, english, chinese, log }) {
 // reference (God of Gamblers, 1989: the English file named after a remux was
 // timed for 23.976, the video and all other files for 24).
 //  - Two different Chinese files must say so, and none may side with the
-//    reference. The same file in Simplified and Traditional counts once.
+//    reference. The same file in Simplified and Traditional counts once, also
+//    when one of them is shifted. A file that needs a shift of more than 10 s
+//    is for another version of the video and has no say.
 //  - A reference tied to this very video (its hash or its release group) stays.
 const FILM_SPEED = 24 / 23.976;
 const SAME_SPEED = 0.0003;
-async function otherSpeedReference({ reference, english, chinese, log }) {
+const OWN_VERSION_MS = 10000;
+async function otherSpeedReference({ reference, english, chinese, alignRest, log }) {
   if (reference.release.hashMatch || reference.release.why?.some((w) => w.startsWith('group='))) return null;
-  const fits = (a) => a?.timing.fixed && a.timing.kind !== 'drift';
+  const fits = (a) => a?.timing.fixed && a.timing.kind !== 'drift' && Math.abs(a.medianShiftMs) <= OWN_VERSION_MS;
   const near = (ratio, wanted) => Math.abs(ratio / wanted - 1) < SAME_SPEED;
-  const human = chinese.filter((c) => !c.ai && fits(c.alignment));
+  const at = (speed) => chinese.filter((c) => !c.ai && fits(c.alignment) && near(c.alignment.timing.fpsRatio, speed));
+  const files = (list) => new Set(list.map((c) => `${c.cues.length}:${Math.round((c.cues.at(-1).start - c.cues[0].start) / 2000)}`)).size;
   for (const speed of [FILM_SPEED, 1 / FILM_SPEED]) {
-    const agree = human.filter((c) => near(c.alignment.timing.fpsRatio, speed));
-    const votes = new Set(agree.map((c) => `${c.cues.length}:${Math.round(c.cues[0].start)}`)).size;
-    if (votes < 2 || human.some((c) => near(c.alignment.timing.fpsRatio, 1))) continue;
+    if (files(at(speed)) < 2 || at(1).length) continue;
+    // Only the most promising files were measured so far; the rest may disagree.
+    await alignRest();
+    const agree = at(speed);
+    if (at(1).length) return null;
     let left = english.filter((c) => c !== reference && !c.ai && !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
     for (let i = 0; i < MAX_OTHER_REFERENCES && left.length; i++) {
       const other = pickEnglishReference(left);
@@ -437,7 +443,7 @@ async function otherSpeedReference({ reference, english, chinese, log }) {
         log(`  align failed ${other.id}: ${e.message}`);
         continue;
       }
-      log(`\n== English reference changed to ${other.id} (${other.cues.length} cues): ${votes} Chinese files run at its speed, ${reference.id} is timed for ${speed > 1 ? '23.976' : '24'} pictures a second`);
+      log(`\n== English reference changed to ${other.id} (${other.cues.length} cues): ${files(agree)} Chinese files run at its speed, ${reference.id} is timed for ${speed > 1 ? '23.976' : '24'} pictures a second`);
       return other;
     }
   }
@@ -931,7 +937,13 @@ export async function run(options) {
     }
   };
   if (refCues) await alignBest();
-  const speedReference = reference && await otherSpeedReference({ reference, english, chinese, log });
+  const speedReference = reference && await otherSpeedReference({
+    reference,
+    english,
+    chinese,
+    alignRest: () => Promise.all(chinese.filter((c) => !c.aligned && !c.ai).map(alignOne)),
+    log,
+  });
   if (speedReference) {
     reference = speedReference;
     refCues = reference.cues;
@@ -941,7 +953,7 @@ export async function run(options) {
     chinese.forEach(rescore);
     settle();
     await alignBest();
-  }
+  } else settle();
   if (!chinese.length && reference) {
     const other = await otherReference({ reference, english, chinese: rejected, log });
     if (other) {

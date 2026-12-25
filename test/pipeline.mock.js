@@ -1443,7 +1443,7 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     listed = ['es', 'ef', 'zf'];
     r = await go(video);
     assert.equal(r.reference.id, 'opensubtitles:es');
-    files.zt = zhFilm.map((c) => ({ ...c, text: `${c.text}呀` }));
+    files.zt = shifted(zhFilm, 300).map((c) => ({ ...c, text: `${c.text}呀` }));
     names.zt = 'film';
     listed = ['es', 'ef', 'zf', 'zt'];
     r = await go(video);
@@ -1452,6 +1452,23 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     listed = ['es', 'ef', 'zf', 'zg', 'zs'];
     r = await go(video);
     assert.equal(r.reference.id, 'opensubtitles:es', out.join('\n'));
+    // also when it scores too low to be measured first
+    const more = ['zh1', 'zh2', 'zh3'];
+    more.forEach((k, j) => {
+      files[k] = shifted(zhFilm.filter((_, i) => i % 50 !== j), 100 * j).map((c) => ({ ...c, text: `${c.text}${'啊吧呢'[j]}` }));
+      names[k] = 'Film.1994.720p.BluRay';
+    });
+    files.zs = files.zs.filter((_, i) => i % 3);
+    const perSite = config.maxOpenSubtitlesDownloads;
+    config.maxOpenSubtitlesDownloads = 8;
+    listed = ['es', 'ef', 'zf', 'zg', ...more, 'zs'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es', out.join('\n'));
+    // but not one for another version of the film (22 s off)
+    files.zs = shifted(files.zs, 22000);
+    r = await go(video);
+    config.maxOpenSubtitlesDownloads = perSite;
+    assert.equal(r.reference.id, 'opensubtitles:ef', out.join('\n'));
     // no other English file at that speed
     listed = ['es', 'zf', 'zg'];
     r = await go(video);

@@ -71,15 +71,21 @@ async function load(log) {
   return index(list);
 }
 
+// Re-read the list after a week so new shows get mapped, in the background:
+// the list in memory is used meanwhile, so no request waits for the download.
+function refreshLater(log) {
+  setTimeout(() => {
+    load(log)
+      .then((m) => { maps = m; }, (e) => log(`[anime] ${e.message}`))
+      .finally(() => refreshLater(log));
+  }, MAX_AGE_MS).unref();
+}
+
 async function getMaps(log) {
   if (maps) return maps;
   loading ??= load(log).then((m) => {
     maps = m;
-    // Re-read the list after a week so new shows get mapped.
-    setTimeout(() => {
-      maps = null;
-      loading = null;
-    }, MAX_AGE_MS).unref();
+    refreshLater(log);
     return m;
   }).catch((e) => {
     loading = null;

@@ -124,11 +124,22 @@ export function jobRecord(video, filename, { result, error, seen = {}, another =
 }
 
 // Appends one record. Never throws: the report must not break a job.
+// Appends and the rewrite in pruneRecords take turns: a line appended while
+// the rewrite runs would be lost.
+let recordsQueue = Promise.resolve();
+const inTurn = (fn) => {
+  const done = recordsQueue.then(fn);
+  recordsQueue = done.catch(() => {});
+  return done;
+};
+
 export async function recordJob(video, filename, outcome, now = Date.now()) {
   try {
     const rec = jobRecord(video, filename, outcome, now);
-    await mkdir(config.logsDir, { recursive: true });
-    await appendFile(recordsFile(), `${JSON.stringify(rec)}\n`);
+    await inTurn(async () => {
+      await mkdir(config.logsDir, { recursive: true });
+      await appendFile(recordsFile(), `${JSON.stringify(rec)}\n`);
+    });
     return rec;
   } catch {
     return null;
@@ -155,7 +166,11 @@ export async function readRecords() {
 }
 
 // Drops records older than 8 weeks. Returns how many were dropped.
-export async function pruneRecords(now = Date.now()) {
+export function pruneRecords(now = Date.now()) {
+  return inTurn(() => prune(now));
+}
+
+async function prune(now) {
   const all = await readRecords();
   const keep = all.filter((r) => Number.isFinite(r.at) && now - r.at <= KEEP_MS);
   if (keep.length === all.length) return 0;
@@ -376,7 +391,8 @@ export async function reportTick(log = () => {}, now = Date.now()) {
     await saveState(now);
     return null;
   }
-  if (now - since < WEEK_MS) return null;
+  // A date ahead of the clock was written while the clock was wrong.
+  if (now - since < WEEK_MS && now >= since) return null;
   const rep = await reportFor(now - WEEK_MS, now + 1, log);
   const name = `report-${localDate(now)}`;
   await writeFile(path.join(config.logsDir, `${name}.md`), formatReport(rep));

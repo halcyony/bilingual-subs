@@ -32,7 +32,10 @@ async function pruneCache(maxAgeMs) {
   for (const e of entries) {
     if (!e.isDirectory()) continue; // the anime id list lives here too; it refreshes itself
     const dir = path.join(config.cacheDir, e.name);
-    if (await olderThan(path.join(dir, 'index.json'), maxAgeMs)) {
+    const index = path.join(dir, 'index.json');
+    // An entry never finished (no index) goes by the folder's own date.
+    const finished = await stat(index).then(() => true, () => false);
+    if (await olderThan(finished ? index : dir, maxAgeMs)) {
       await rm(dir, { recursive: true, force: true });
       removed++;
     }

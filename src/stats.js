@@ -93,7 +93,8 @@ export async function currentStats() {
 // starts a new day. Returns the stats lines (none if the day is not over).
 export async function statsTick(log = () => {}, now = Date.now()) {
   const s = await load();
-  if (now - s.since < DAY_MS) return [];
+  // A date ahead of the clock was written while the clock was wrong.
+  if (now - s.since < DAY_MS && now >= s.since) return [];
   const lines = APPS.map((a) => {
     const c = s.counts[a];
     return `stats 24h ${a}: ${c.ready} ready, ${c.pending} pending, ${c.empty} empty`;

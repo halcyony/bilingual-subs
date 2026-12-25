@@ -160,7 +160,8 @@ export async function runRecheck({ findRuler, measure, rulerCues = cuesOfTrack, 
   try {
     const started = now();
     const state = await readSync();
-    if (started - state.lastRun < EVERY_MS) return null;
+    // A lastRun ahead of the clock was written while the clock was wrong.
+    if (started - state.lastRun < EVERY_MS && started >= state.lastRun) return null;
     // Saved first, so a restart does not start the week again.
     state.lastRun = started;
     await writeSync(state);

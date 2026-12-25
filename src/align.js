@@ -122,7 +122,14 @@ export function overlapShare(refCues, cues) {
 }
 
 function alignFallback(refCues, cues) {
-  const { scale, shiftMs } = bestShift(refCues, cues, { scales: SCALES });
+  const { scale, shiftMs: first } = bestShift(refCues, cues, { scales: SCALES });
+  // bestShift takes the first of equally good shifts, which leans early when
+  // the reference's lines are longer. On mirrored times it finds the last one;
+  // the middle of the two is taken (as measure.js does).
+  const top = Math.ceil(Math.max(...refCues.map((c) => c.end), ...cues.map((c) => c.end * scale)) / BIN) * BIN;
+  const mirror = (list, k) => list.map((c) => ({ start: top - c.end * k, end: top - c.start * k }));
+  const last = -bestShift(mirror(refCues, 1), mirror(cues, scale)).shiftMs;
+  const shiftMs = last >= first && last - first <= 2000 ? (first + last) / 2 : first;
   return cues.map((c) => ({ ...c, start: c.start * scale + shiftMs, end: c.end * scale + shiftMs }));
 }
 
@@ -154,6 +161,7 @@ function linearResiduals(times, shifts) {
 function residualChunks(refCues, aligned, checkWide, chunks = 6) {
   const size = Math.ceil(aligned.length / chunks);
   const out = [];
+  const silent = [];
   for (let i = 0; i < aligned.length; i += size) {
     const part = aligned.slice(i, i + size);
     if (part.length < 15) continue;
@@ -161,9 +169,14 @@ function residualChunks(refCues, aligned, checkWide, chunks = 6) {
     // A large fallback transform can land on unrelated local dialogue. Check
     // for stronger evidence outside the local window before accepting it.
     const wide = checkWide ? bestShift(refCues, part, { maxShiftMs: FALLBACK_SEARCH_MS, step: 1 }) : local;
-    out.push(wide.overlap > 1.25 * local.overlap ? wide.shiftMs : local.shiftMs);
+    // No overlap at any shift: nothing to compare, so no shift to report
+    // (bestShift would name the first one tried, the most negative).
+    const shiftMs = wide.overlap > 1.25 * local.overlap ? wide.shiftMs : local.shiftMs;
+    (wide.overlap || local.overlap ? out : silent).push(shiftMs);
   }
-  return out;
+  // A song or the credits is a piece or two. With more of the file off the
+  // reference, it is probably another cut, and that counts against it.
+  return silent.length * 2 <= out.length ? out : [...out, ...silent];
 }
 
 function analyseTiming(refCues, allCues, allAligned, fallback) {
@@ -237,9 +250,17 @@ export async function align(refCues, cues, { useAlass = true } = {}) {
   let aligned;
   let method;
   if (bin) {
-    aligned = await alignAlass(bin, refCues, cues);
-    method = 'alass';
-    if (aligned.length !== cues.length) {
+    try {
+      aligned = await alignAlass(bin, refCues, cues);
+      method = 'alass';
+    } catch {
+      // alass crashed or hung on this file: the built-in aligner still can.
+      aligned = null;
+    }
+    if (!aligned) {
+      aligned = alignFallback(refCues, cues);
+      method = 'fallback(alass failed)';
+    } else if (aligned.length !== cues.length) {
       // alass shouldn't drop cues; if it did, our shift stats would be wrong.
       aligned = alignFallback(refCues, cues);
       method = 'fallback(alass cue mismatch)';

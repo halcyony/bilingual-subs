@@ -379,6 +379,7 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
   async function walk({ items }) {
     const start = items[0].event.clusterPos;
     const wanted = new Set(items);
+    const near = events.filter((e) => e.clusterPos === start);
     let buf = await request(start, WALK_BYTES);
     let bufPos = start;
     const head = buf && clusterHead(buf);
@@ -399,7 +400,11 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
         }
         if (!el || el.end == null || el.id === CLUSTER) break;
         const who = el.id === SIMPLE_BLOCK || el.id === BLOCK_GROUP ? peek(buf, at, el) : null;
-        const item = who?.track === track.n && [...wanted].find(({ event }) => Math.abs(head.time + who.rel - event.startMs) <= NEAR_MS);
+        // The nearest line of the cluster, so that a line read before is not
+        // taken for a neighbour still wanted.
+        const t = who?.track === track.n ? head.time + who.rel : null;
+        const d = t == null ? Infinity : Math.min(...near.map((e) => Math.abs(e.startMs - t)));
+        const item = d <= NEAR_MS && [...wanted].find(({ event }) => Math.abs(event.startMs - t) === d);
         if (item) {
           wanted.delete(item);
           const block = await fetchBlock(pos, buf, bufPos, 0);

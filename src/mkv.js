@@ -48,8 +48,9 @@ function unknownEnd(buf, from) {
   let at = from;
   while (at < buf.length) {
     const h = header(buf, at);
-    if (!h || h.size === null) break;
+    if (!h) break;
     if (TOP.has(h.id)) return { end: at, closed: true };
+    if (h.size === null) break;
     if (h.data + h.size > buf.length) break;
     at = h.data + h.size;
   }

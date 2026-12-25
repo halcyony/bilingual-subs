@@ -376,7 +376,8 @@ async function search(video, { filename, videoSize, log, key, readMkv, signal, d
 
   if (out.result) {
     // Remembered times; only the address is new (for reading the words).
-    const e = entries.find((x) => x.name === saved.file && x.size === saved.size);
+    // A usenet copy is listed under its new name and size by now (ownEntry).
+    const e = entries.find((x) => x.name === saved.file && x.size === saved.size) || ownEntry(entries, saved.file, saved.size);
     if (e) {
       // The listed size can differ a little from the file's own, so none is set.
       const copy = { url: e.url, headers: e.headers, size: null };

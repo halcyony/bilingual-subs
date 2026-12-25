@@ -195,6 +195,18 @@ await test('a renamed usenet copy: the three real cases, both ways round', async
   }
 });
 
+await test('a remembered usenet copy that is renamed since still gets its address', async () => {
+  const restarted = await import('../src/ruler.js?restarted');
+  const v = fresh();
+  add('first', 'A.Film.1999-GRP', { type: 'usenet' });
+  assert.ok(await find(v, { filename: 'A.Film.1999-GRP' }));
+  streams = [];
+  add('later', 'A.Film.1999-GRP.mkv', { type: 'usenet', size: Math.round(SIZE * 0.91) });
+  // A restart: nothing in memory, the times on disk.
+  const r = await restarted.findRuler(v, { filename: 'A.Film.1999-GRP', videoSize: SIZE });
+  assert.equal(r?.copy?.url, `${BASE}/play/later`);
+});
+
 await test('a renamed copy: a near miss of each rule', async () => {
   const [name, posted, real] = RENAMED[0];
   const own = (e, played = name, size = posted) => ownEntry([e], played, size);

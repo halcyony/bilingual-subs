@@ -1420,6 +1420,69 @@ console.log('\n### Scenario 31: no Chinese fits the first English file → the o
     r = await go();
     assert.equal(r.reference.id, 'opensubtitles:eb');
     assert.ok(!/reference changed/.test(out.join('\n')));
+    // The best-named English file is timed for 23.976 pictures a second, the
+    // Chinese files and the other English one for 24 (God of Gamblers, 1989).
+    const slower = (list) => list.map((c) => ({ ...c, start: c.start * (24 / 23.976), end: c.end * (24 / 23.976) }));
+    const film = cut(en, 99, 1500);
+    const zhFilm = cut(zhLines, 99, 1500);
+    files.es = slower(film);
+    files.ef = film;
+    files.zf = zhFilm;
+    files.zg = shifted(zhFilm.filter((_, i) => i % 50 !== 7), 300);
+    files.zs = slower(zhFilm.filter((_, i) => i % 60 !== 9));
+    Object.assign(names, { es: 'Film.1994.1080p.BluRay.REMUX', ef: 'film', zf: 'Film.1994.720p.BluRay', zg: 'film', zs: 'film' });
+    const video = 'Film.1994.1080p.BluRay.REMUX.DTS-HD.MA.5.1-XYZ.mkv';
+    const speedChanged = () => /English reference changed to opensubtitles:ef .*timed for 23\.976/.test(out.join('\n'));
+    listed = ['es', 'ef', 'zf', 'zg'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:ef', out.join('\n'));
+    assert.ok(speedChanged(), out.join('\n'));
+    const lastStart = (srt) => srt.match(/(\d\d):(\d\d):(\d\d),(\d+) -->/g).map((x) => x.match(/\d+/g).map(Number)).map(([h, m, sec, ms]) => ((h * 60 + m) * 60 + sec) * 1000 + ms).pop();
+    assert.ok(Math.abs(lastStart(r.srt) - film.at(-1).start) < 500, 'the end of the film is in time');
+    // one Chinese file is not enough, nor the same one in two scripts
+    listed = ['es', 'ef', 'zf'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es');
+    files.zt = shifted(zhFilm, 300).map((c) => ({ ...c, text: `${c.text}呀` }));
+    names.zt = 'film';
+    listed = ['es', 'ef', 'zf', 'zt'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es');
+    // a Chinese file that sides with the reference
+    listed = ['es', 'ef', 'zf', 'zg', 'zs'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es', out.join('\n'));
+    // also when it scores too low to be measured first
+    const more = ['zh1', 'zh2', 'zh3'];
+    more.forEach((k, j) => {
+      files[k] = shifted(zhFilm.filter((_, i) => i % 50 !== j), 100 * j).map((c) => ({ ...c, text: `${c.text}${'啊吧呢'[j]}` }));
+      names[k] = 'Film.1994.720p.BluRay';
+    });
+    files.zs = files.zs.filter((_, i) => i % 3);
+    const perSite = config.maxOpenSubtitlesDownloads;
+    config.maxOpenSubtitlesDownloads = 8;
+    listed = ['es', 'ef', 'zf', 'zg', ...more, 'zs'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es', out.join('\n'));
+    // but not one for another version of the film (22 s off)
+    files.zs = shifted(files.zs, 22000);
+    r = await go(video);
+    config.maxOpenSubtitlesDownloads = perSite;
+    assert.equal(r.reference.id, 'opensubtitles:ef', out.join('\n'));
+    // no other English file at that speed
+    listed = ['es', 'zf', 'zg'];
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es');
+    // a reference made for this very video
+    listed = ['es', 'ef', 'zf', 'zg'];
+    names.es = 'Film.1994.1080p.BluRay.REMUX.DTS-HD.MA.5.1-XYZ';
+    r = await go(video);
+    assert.equal(r.reference.id, 'opensubtitles:es');
+    names.es = 'film';
+    hash = ['es'];
+    r = await go(video, { videoHash: '8e245d9679d31e12', videoSize: 1234567 });
+    assert.equal(r.reference.id, 'opensubtitles:es');
+    hash = [];
   } finally {
     globalThis.fetch = realFetch;
     withSubdl = true;

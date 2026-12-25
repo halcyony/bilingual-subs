@@ -521,6 +521,71 @@ function finishTranslation(cues, log) {
   return readable(out, log);
 }
 
+// ---- the words inside the video (v0.21, src/builtin.js, read by jobs.js) ----
+
+// A bilingual file from the sites goes before the video's own two languages
+// when it is right on the video and has this share of their lines.
+const ENOUGH_LINES = 0.95;
+// The video's own Chinese gives way to a site's file that covers clearly more.
+const CLEARLY_MORE_LINES = 1.05;
+
+// `text`: { en?: { cues }, zh?: { cues } }, as files like the downloaded ones:
+// { en?, zh? }. A side reported as wrong is left out like any file.
+function insideFiles(text, exclude, log) {
+  const out = {};
+  for (const side of ['zh', 'en']) {
+    const cues = (text[side]?.cues || []).map((c) => ({ ...c }));
+    if (cues.length < MIN_CUES) continue;
+    const id = `builtin:${side}`;
+    const cls = classify(cues);
+    const hash = createHash('sha1').update(cues.map((c) => c.text).join('\n')).digest('hex');
+    if (exclude.includes(id) || exclude.includes(hash)) {
+      log(`  exclude ${id}`);
+      continue;
+    }
+    if (side === 'en' ? cls.lang !== 'en' : cls.lang !== 'zh' && cls.lang !== 'bilingual') continue;
+    const script = side === 'zh' ? scriptOf(cues.map((c) => c.text).join('\n')) : { script: null, t2sRatio: 0 };
+    out[side] = {
+      id, provider: 'builtin', side, labelLang: side === 'en' ? 'en' : 'zh', byId: true,
+      flags: {}, releases: [], downloads: 0, ai: null, hash, cues,
+      lang: cls.lang, langStats: cls, script: script.script, t2sRatio: script.t2sRatio,
+      release: { score: 1, why: ['inside the video'], hashMatch: true },
+    };
+    log(`  keep    ${id} [inside the video]: ${cues.length} cues, lang=${cls.lang}`);
+  }
+  return out;
+}
+
+// The file is taken at its own times: it needs no aligning.
+const asItStands = (c) => ({
+  ...c,
+  aligned: true,
+  alignment: { cues: c.cues, timing: { kind: 'in-sync', fixed: true, fpsRatio: 1, driftShare: 0 }, medianShiftMs: 0, method: 'its own times' },
+});
+
+// How many of `lines` have Chinese of this file on screen.
+function chineseOn(lines, cues) {
+  const chinese = cues.filter((c) => /\p{Script=Han}/u.test(c.text)).sort((a, b) => a.start - b.start);
+  let from = 0;
+  let n = 0;
+  for (const l of lines) {
+    while (from < chinese.length && chinese[from].end <= l.start) from++;
+    if (from < chinese.length && chinese[from].start < l.end) n++;
+  }
+  return n;
+}
+
+// The first human bilingual file from the sites that is right on the video as
+// it is and has nearly as many lines as the video's own Chinese.
+async function bilingualOnVideo(chinese, lines, count, view) {
+  for (const c of chinese) {
+    if (c.lang !== 'bilingual' || c.ai || c.flags?.foreignPartsOnly || c.flags?.multiPart || c.cues.length < count * ENOUGH_LINES) continue;
+    await turn();
+    if ((await measureOnVideo(lines, view(c.cues))).ok) return c;
+  }
+  return null;
+}
+
 // The ruler came after the result was made: what to do about it (jobs.js).
 // { rebuild, ruler, timing }. A translation (`translation`: its cues before the
 // layout) is never rebuilt, as a rebuild does not translate: it is corrected
@@ -1077,6 +1142,40 @@ export async function run(options) {
     log(`  English was only found by name search (${english.length} file(s)): not used as the timing reference`);
     english = [];
   }
+  // Text read from inside this copy (options.builtin) has the video's own
+  // times, so it joins only when those are known.
+  let inside = {};
+  let offered = null; // the sides there were, for the saved result
+  let videoLines = null;
+  let preferred = null; // the Chinese file that goes first because of it
+  let englishFits = null; // a downloaded English file belongs to the video
+  // Timed as it will be served (adverts out, lines held longer).
+  const view = (cues) => readable(config.cleanLines ? cleanCues(cues).cues : cues, () => {}, easyReading);
+  if (options.builtin) {
+    // Chinese from inside the video saves a translation: worth the wait.
+    if (!chinese.length && options.builtin.zh && rulerState) await rulerState.promise;
+    const { ruler } = await waitRuler();
+    videoLines = ruler?.source === 'own' ? linesOf(ruler, () => {}) : null;
+    if (videoLines) {
+      offered = Object.keys(options.builtin).sort().join('+');
+      inside = insideFiles(options.builtin, exclude, log);
+    }
+    if (inside.zh?.lang === 'zh' && inside.en) {
+      const site = await bilingualOnVideo(chinese, videoLines, inside.zh.cues.length, view);
+      if (site) {
+        log(`== Inside the video: not used, ${site.id} has both languages and is right on the video`);
+        inside = {};
+        preferred = asItStands(site);
+        chinese = [preferred, ...chinese.filter((c) => c !== site)];
+      }
+    }
+    if (inside.zh) {
+      preferred = asItStands(inside.zh);
+      chinese = [preferred, ...chinese];
+    }
+    candidates.push(...Object.values(inside));
+  }
+
   // Before translating or giving up, what was left behind is waited for and
   // the search run again with everything.
   const lastResort = async () => {
@@ -1125,7 +1224,17 @@ export async function run(options) {
   };
   // False when the video's lines are not to be believed: nothing changes then.
   const referenceByRuler = async () => {
-    const { best } = await chooseByRuler(english, lines);
+    const useInside = (why) => {
+      reference = referenceFile = inside.en;
+      alignTo = refCues = reference.cues;
+      log(`\n== English reference: ${reference.id} (${reference.cues.length} cues), ${why}`);
+      return true;
+    };
+    // Both languages are inside the video: they are put together.
+    if (inside.en && inside.zh?.lang === 'zh') return useInside('the English inside the video, beside its Chinese');
+    const { best, measured } = await chooseByRuler(english, lines);
+    englishFits = measured.some((x) => x.m.share >= MIN_SHARE);
+    if (inside.en && !inside.zh && !englishFits) return useInside('the English inside the video: no downloaded English fits');
     if (best) {
       referenceFile = best.file;
       reference = { ...best.file, cues: moved(best.file.cues, best.m.speed, best.m.shiftMs) };
@@ -1204,6 +1313,26 @@ export async function run(options) {
     chinese.forEach(rescore);
     settle();
   };
+  // Of the video's own Chinese and the sites' files: theirs when it covers
+  // clearly more of the lines.
+  const putFirst = async () => {
+    if (!preferred || !chinese.includes(preferred)) return;
+    let first = preferred;
+    // With both languages inside the video, they stay together.
+    if (inside.zh && !(inside.en && inside.zh.lang === 'zh')) {
+      const against = refCues || lines;
+      const least = chineseOn(against, preferred.cues) * CLEARLY_MORE_LINES;
+      for (const c of chinese.filter((x) => x !== preferred && !x.ai)) {
+        if (!c.aligned) await alignOne(c);
+        if (c.rejected || chineseOn(against, c.alignment?.cues || c.cues) < least) continue;
+        log(`  ${c.id} covers clearly more lines than the Chinese inside the video`);
+        first = c;
+        break;
+      }
+      settle();
+    }
+    chinese = [first, ...chinese.filter((c) => c !== first)];
+  };
   const scoreAll = async () => {
     chinese.forEach(rescore);
     chinese.sort((a, b) => b.score - a.score || hashFirst(a, b));
@@ -1211,6 +1340,13 @@ export async function run(options) {
   };
 
   if (ruled) ruled = await referenceByRuler();
+  // The video's lines were not believed: nothing from inside it is used.
+  if (!ruled && (inside.zh || inside.en)) {
+    chinese = chinese.filter((c) => c.provider !== 'builtin');
+    inside = {};
+    preferred = null;
+    if (!chinese.length) return lastResort();
+  }
   if (!ruled) referenceByName();
   log('\n== Score');
   await scoreAll();
@@ -1247,6 +1383,7 @@ export async function run(options) {
     settle();
   }
   chinese = sameSeason.prefer(chinese, log);
+  await putFirst();
   for (const c of chinese) {
     const b = c.breakdown;
     log(`  ${String(c.score).padStart(5)}  ${c.id}`);
@@ -1299,8 +1436,6 @@ export async function run(options) {
   let timing = null;
   if (!lines) built = await build(chinese[0]);
   else {
-    // Timed as it will be served (adverts out, lines held longer).
-    const view = (cues) => readable(config.cleanLines ? cleanCues(cues).cues : cues, () => {}, easyReading);
     const tried = [];
     let rounds = 0;
     for (const c of chinese) {
@@ -1322,6 +1457,11 @@ export async function run(options) {
   }
   const { best, mode, out, outOffsetMs } = built;
   log(`\n== Result: ${mode} from ${best.id}${mode === 'merged' && reference ? ` + ${reference.id}` : ''} (${out.length} cues)${best.ai ? ' — contains AI/MT translation' : ''}`);
+
+  if (inside.zh || inside.en) {
+    const used = [best.id === 'builtin:zh' && 'Chinese', reference?.id === 'builtin:en' && mode === 'merged' && 'English'].filter(Boolean);
+    log(`== Inside the video: ${used.length ? `${used.join(' and ')} used` : 'not used'}`);
+  }
 
   const alt = alternateTiming(chinese, outOffsetMs);
   const guess = Boolean(release) && !tellsVersion(release) && Boolean(reference) && !reference.release.hashMatch;
@@ -1365,6 +1505,8 @@ export async function run(options) {
     degraded: trouble.length > 0,
     trouble,
     ...(after ? { late: after } : {}),
+    ...(offered ? { builtin: offered } : {}),
+    ...(englishFits === null ? {} : { englishFits }),
   };
 }
 

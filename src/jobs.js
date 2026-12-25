@@ -301,7 +301,8 @@ async function sideText(lang, ruler, video, filename, size, log) {
       ...state,
       cues: got.cues,
       missing: got.missing,
-      complete: got.complete,
+      // Every line was tried, but some requests failed: worth another try.
+      complete: got.complete && (!failed || usable(got, track)),
       usable: usable(got, track),
       // Nothing read though nothing was refused: times this reader can't use.
       never: !got.complete && !failed && !got.cues.length && got.missing === total,

@@ -104,7 +104,7 @@ const insideZh = (i) => `内${zh[i % 4]}`;
 const insideEn = (i) => `${en[i % 4]} Inside.`;
 
 // A made-up MKV with subtitle tracks, and its ruler as src/ruler.js returns it.
-async function copy({ zhLines = null, enLines = null, source = 'own' } = {}) {
+async function copy({ zhLines = null, enLines = null, source = 'own', relative = true } = {}) {
   const tracks = [];
   const events = [];
   const add = (n, language, times, text) => {
@@ -113,7 +113,7 @@ async function copy({ zhLines = null, enLines = null, source = 'own' } = {}) {
   };
   if (enLines) add(2, 'eng', enLines, insideEn);
   if (zhLines) add(3, 'chi', zhLines, insideZh);
-  const { buffer } = makeMkv({ durationMs: VIDEO.at(-1).end + 5000, tracks, events });
+  const { buffer } = makeMkv({ durationMs: VIDEO.at(-1).end + 5000, tracks, events, relative });
   const info = await readMkv(readFrom(buffer), buffer.length);
   // The times of the video: a track of pictures when it has no text track.
   const track = info.tracks.find((t) => t.kind === 'text')
@@ -373,6 +373,24 @@ await test('an unfinished read goes on at the next play, at most 3 tries', async
   await ensure(16);
   assert.equal(reader.requests, 0);
   assert.equal(state(16, 'zh').tries, 3);
+});
+
+await test('every line tried but some requests failed: read again at the next play', async () => {
+  titles.set(54, siteFiles());
+  const made = await copy({ zhLines: VIDEO, relative: false });
+  const places = [...new Set(made.ruler.tracks.find((t) => t.lang === 'zh').events.map((e) => e.clusterPos))];
+  const lost = places.filter((_, i) => i % 8 === 4);
+  const flaky = (read) => async (o, l) => {
+    if (lost.includes(o)) throw new Error('timed out');
+    return read(o, l);
+  };
+  play(made, { make: (n, read) => flaky(read) });
+  await ensure(54);
+  assert.deepEqual([state(54, 'zh').usable, state(54, 'zh').complete, state(54, 'zh').never], [false, false, false]);
+  play(made);
+  await ensure(54);
+  assert.equal(state(54, 'zh').tries, 2);
+  assert.equal(meta(54).zh, 'builtin:zh');
 });
 
 await test('nothing read though nothing was refused (another time scale): never again for that copy', async () => {

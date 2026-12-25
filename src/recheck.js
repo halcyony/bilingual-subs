@@ -1,8 +1,9 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
-import { videoLabel } from './episode.js';
-import { jobKey, prefetchSettled, rebuildsSettled, searchesSettled } from './jobs.js';
+import { videoKey, videoLabel } from './episode.js';
+import { jobKey, neverTranslate, nothingRuns } from './jobs.js';
+import { rulerCues as cuesOfTrack } from './measure.js';
 import { readRecords } from './report.js';
 import { parse } from './subtitle.js';
 import { notify as sendAlert } from './watch.js';
@@ -11,7 +12,9 @@ import { notify as sendAlert } from './watch.js';
 // the last 7 days (at most PER_RUN, one at a time, a minute apart, only while
 // nothing else runs) are measured against the video's own subtitle times. One
 // that is off is noted and handed to `redo`; the saved file is never changed
-// here. Nothing is searched, downloaded from a subtitle site or translated.
+// here. Nothing is searched, downloaded from a subtitle site or translated by
+// this file: `redo` does the searching (without machine translation), and what
+// it saved is measured once more. Titles in `neverTranslate` are left out.
 // logs/sync.json: { lastRun, results: the last KEEP measurements, newest last }.
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PLAYED_WITHIN_MS = 7 * DAY_MS;
@@ -24,6 +27,12 @@ const OFF_MS = 500;
 const OFF_POINTS = 2;
 // As many points as `measure` needs before it calls a file fine.
 const TRUSTED_POINTS = 3;
+// Another title's subtitle leaves measure() a low share. On real files (server,
+// 25 Dec 2026) files that belong had 0.86 and more, other titles' files 0.51 to
+// 0.72, mostly with no point placed. Under this share, against a full ruler of
+// the video itself, a file "does not match".
+export const OTHER_TITLE_SHARE = 0.75;
+const FULL_RULER_EVENTS = 100;
 const CHECK_EVERY_MS = 60 * 60 * 1000;
 // After a start: the searches a restart resumes get going first.
 const FIRST_AFTER_MS = 10 * 60 * 1000;
@@ -60,6 +69,7 @@ async function played(now) {
   const out = [];
   for (const item of recent) {
     if (out.length >= PER_RUN) break;
+    if (neverTranslate.has(item.video.imdbId) || neverTranslate.has(videoKey(item.video))) continue;
     if ((await savedSrt(item.video, item.filename)) !== null) out.push(item);
   }
   return out;
@@ -71,34 +81,31 @@ const titleOf = (video, names) => {
   return names.has(video.imdbId) ? `${names.get(video.imdbId)}${episode}` : videoLabel(video);
 };
 
-// Resolves when no search, prefetch or rebuild asked for on the status page is
-// running. TODO(lead): jobs.js does not export its own "nothing runs" wait, so
-// background rebuilds and the daily search are not seen here.
-async function quiet() {
-  for (let s = searchesSettled(); s; s = searchesSettled()) await s;
-  await prefetchSettled();
-  await rebuildsSettled();
-}
-
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// One title: the measurement, or null when it could not be checked.
-async function check(item, { findRuler, measure, rulerCues, log }) {
+// One title: the measurement, or null when it could not be checked. `ruler`
+// is the one found before, when the file is measured a second time.
+async function check(item, { findRuler, measure, rulerCues, log }, ruler = null) {
   const { video, filename } = item;
   try {
-    const ruler = await findRuler(video, { filename, videoSize: item.videoSize, log });
+    ruler ??= await findRuler(video, { filename, videoSize: item.videoSize, log });
     if (!ruler?.track) return null;
     // Read after the wait: it may have been rebuilt or deleted meanwhile.
     const srt = await savedSrt(video, filename);
     const cues = srt === null ? [] : parse(srt);
     if (!cues.length) return null;
-    const cuesOfRuler = (rulerCues ?? (await import('./measure.js')).rulerCues)(ruler.track);
-    const m = await measure(cuesOfRuler, cues);
+    const m = await measure(rulerCues(ruler.track), cues);
     const trusted = m.points.filter((p) => Number.isFinite(p.offMs));
     const far = trusted.filter((p) => Math.abs(p.offMs) > OFF_MS);
-    const off = far.length >= OFF_POINTS;
+    // Never from a sibling; 'none' means there was too little to measure.
+    const low = ruler.source === 'own' && (ruler.track.events?.length ?? 0) >= FULL_RULER_EVENTS && m.method !== 'none' && m.share < OTHER_TITLE_SHARE;
+    // A low share alone says it only when too few points could be placed; with
+    // points off as well, it replaces the number of seconds.
+    const mismatch = low && (trusted.length < TRUSTED_POINTS || far.length >= OFF_POINTS);
+    const off = mismatch || far.length >= OFF_POINTS;
     if (!off && trusted.length < TRUSTED_POINTS) return null;
-    return { off, farMs: off ? Math.max(...far.map((p) => Math.abs(p.offMs))) : 0, points: m.points, share: m.share, source: ruler.source };
+    const farMs = far.length >= OFF_POINTS ? Math.max(...far.map((p) => Math.abs(p.offMs))) : 0;
+    return { ruler, mismatch, farMs, kept: { off, points: m.points, share: m.share, source: ruler.source } };
   } catch (e) {
     // Not the message: it may hold a private address.
     log(`weekly sync check: ${videoLabel(video)} could not be measured (${e.name})`);
@@ -106,13 +113,48 @@ async function check(item, { findRuler, measure, rulerCues, log }) {
   }
 }
 
+// What was done about a file that is off, as the alert says it.
+const REPLACED = 'replaced';
+const NOTHING_BETTER = 'nothing better found';
+const NOT_SEARCHED = 'not searched again';
+
+async function redoAndMeasure(item, ruler, redo, options) {
+  let r;
+  try {
+    r = await redo?.(item.video, item.filename, { videoHash: item.videoHash, videoSize: item.videoSize });
+  } catch (e) {
+    options.log(`weekly sync check: ${videoLabel(item.video)} could not be redone (${e.name})`);
+    return NOT_SEARCHED;
+  }
+  // searchAgain answers null when it did not search.
+  if (r === null) return NOT_SEARCHED;
+  if (!r?.saved) return NOTHING_BETTER;
+  const again = await check(item, options, ruler);
+  return again && !again.kept.off ? REPLACED : NOTHING_BETTER;
+}
+
+// One line per title. With two files of one title: the larger offset, and
+// "replaced" only when both were.
+function addLine(lines, title, { mismatch, farMs }, done) {
+  const old = lines.get(title);
+  lines.set(title, {
+    mismatch: mismatch || Boolean(old?.mismatch),
+    farMs: Math.max(farMs, old?.farMs || 0),
+    done: old && old.done !== REPLACED ? old.done : done,
+  });
+}
+const lineText = ([title, { mismatch, farMs, done }]) =>
+  `${title}: ${mismatch ? 'does not match the video' : `off by up to ${(farMs / 1000).toFixed(1)} s`}, ${done}`;
+
 let running = false;
 
 // Returns { checked, off, notChecked }, or null when it is not due (or already
 // under way). `findRuler` and `measure` are those of src/ruler.js and
-// src/measure.js; `redo(video, filename)` gets each file that is off; `notify`
-// is (text, log); `now` is a clock; `idle` resolves when nothing else runs.
-export async function runRecheck({ findRuler, measure, rulerCues, redo, notify = sendAlert, now = Date.now, idle = quiet, sleep = pause, log = () => {} }) {
+// src/measure.js; `redo(video, filename, { videoHash, videoSize })` gets each
+// file that is off and answers like searchAgain in src/jobs.js; `notify` is
+// (text, log); `now` is a clock; `idle` resolves when nothing else runs;
+// `stopped` says the server is shutting down.
+export async function runRecheck({ findRuler, measure, rulerCues = cuesOfTrack, redo, notify = sendAlert, now = Date.now, idle = nothingRuns, sleep = pause, log = () => {}, stopped = () => false }) {
   if (running) return null;
   running = true;
   try {
@@ -124,11 +166,14 @@ export async function runRecheck({ findRuler, measure, rulerCues, redo, notify =
     await writeSync(state);
     const names = new Map((await readRecords()).filter((r) => r.title).map((r) => [r.imdbId, r.title]));
     const done = { checked: 0, off: 0, notChecked: 0 };
-    const far = new Map(); // title -> how far off, ms
+    const lines = new Map(); // title -> what the alert says about it
+    const options = { findRuler, measure, rulerCues, log };
     for (const [n, item] of (await played(started)).entries()) {
+      if (stopped()) break;
       if (n) await sleep(APART_MS);
       await idle();
-      const result = await check(item, { findRuler, measure, rulerCues, log });
+      if (stopped()) break;
+      const result = await check(item, options);
       if (!result) {
         done.notChecked++;
         continue;
@@ -136,23 +181,16 @@ export async function runRecheck({ findRuler, measure, rulerCues, redo, notify =
       done.checked++;
       const title = titleOf(item.video, names);
       const at = now();
-      const { farMs, ...kept } = result;
-      state.results = [...state.results, { date: new Date(at).toLocaleString('sv-SE').slice(0, 10), title, ...kept }].slice(-KEEP);
+      state.results = [...state.results, { date: new Date(at).toLocaleString('sv-SE').slice(0, 10), title, ...result.kept }].slice(-KEEP);
       await writeSync(state);
-      if (!result.off) continue;
+      if (!result.kept.off) continue;
       done.off++;
-      far.set(title, Math.max(farMs, far.get(title) || 0));
-      try {
-        await redo?.(item.video, item.filename);
-      } catch (e) {
-        log(`weekly sync check: ${videoLabel(item.video)} could not be redone (${e.name})`);
-      }
+      if (stopped()) break;
+      addLine(lines, title, result, await redoAndMeasure(item, result.ruler, redo, options));
     }
+    if (stopped()) return done;
     log(`weekly sync check: ${done.checked} checked, ${done.off} off, ${done.notChecked} not checked`);
-    if (far.size) {
-      const lines = [...far].map(([title, ms]) => `${title}: off by up to ${(ms / 1000).toFixed(1)} s`);
-      await notify(['Subtitle timing is off', ...lines].join('\n'), log);
-    }
+    if (lines.size) await notify(['Subtitle timing is off', ...[...lines].map(lineText)].join('\n'), log);
     return done;
   } finally {
     running = false;
@@ -160,10 +198,11 @@ export async function runRecheck({ findRuler, measure, rulerCues, redo, notify =
 }
 
 // Checks every hour whether the week's run is due. `options`: see runRecheck.
-// Returns { stop }.
+// Returns { stop }, which also ends a run under way before its next title.
 export function startRecheck({ firstAfterMs = FIRST_AFTER_MS, everyMs = CHECK_EVERY_MS, ...options }) {
   const log = options.log || (() => {});
-  const tick = () => runRecheck(options).catch((e) => log(`weekly sync check failed (${e.code || e.name})`));
+  let ended = false;
+  const tick = () => runRecheck({ ...options, stopped: () => ended }).catch((e) => log(`weekly sync check failed (${e.code || e.name})`));
   let interval = null;
   const first = setTimeout(() => {
     tick();
@@ -173,6 +212,7 @@ export function startRecheck({ firstAfterMs = FIRST_AFTER_MS, everyMs = CHECK_EV
   first.unref();
   return {
     stop: () => {
+      ended = true;
       clearTimeout(first);
       clearInterval(interval);
     },

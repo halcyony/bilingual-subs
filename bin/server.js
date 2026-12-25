@@ -8,7 +8,7 @@ import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
-import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchesSettled, stillImproving } from '../src/jobs.js';
+import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchAgain, searchesSettled, stillImproving } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { isYouTube, parseVideoId, videoLabel } from '../src/episode.js';
 import { chineseCues } from '../src/youtube.js';
@@ -17,6 +17,9 @@ import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
 import { latestReport } from '../src/report.js';
+import { findRuler } from '../src/ruler.js';
+import { measure } from '../src/measure.js';
+import { startRecheck } from '../src/recheck.js';
 import { runSelfCheck, selfCheckLine } from '../src/selfcheck.js';
 import { pagesRouter } from '../src/pages.js';
 import { loadSettings } from '../src/settings.js';
@@ -253,6 +256,7 @@ const runDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 if (runDirectly) start();
 
 function start() {
+  let recheck = null;
   const server = app.listen(config.port, config.host, () => {
     const lan = config.host === '127.0.0.1' ? [] : Object.values(os.networkInterfaces())
       .flat()
@@ -267,6 +271,14 @@ function start() {
     // Fetch the anime id list now, not inside the first anime request.
     preloadAnimeList(log);
     startHousekeeping(log);
+    // Once a week: are the subtitles watched lately still on the video's times?
+    recheck = startRecheck({
+      // No one is waiting here, so a slow copy is given longer.
+      findRuler: (video, opts) => findRuler(video, { ...opts, budgetMs: 30_000 }),
+      measure,
+      redo: (video, filename, file) => searchAgain(video, filename, log, file),
+      log,
+    });
     if (config.selfCheck) runSelfCheck({ log }).catch((e) => log(`self-check stopped: ${e.message}`));
     // After the self-check has marked its title as never translated.
     resumeSearches(log).catch((e) => log(`resume failed: ${e.message}`));
@@ -281,6 +293,7 @@ function start() {
     process.on(signal, () => {
       if (stopping) return;
       stopping = true;
+      recheck?.stop();
       const exit = () => process.exit(0);
       const closed = new Promise((r) => server.close(r));
       const searches = searchesSettled();

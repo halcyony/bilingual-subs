@@ -338,6 +338,32 @@ await test('status: titles played from a saved subtitle are listed, the latest f
   assert.deepEqual(after.split('<section>').slice(1).map((s) => /tt\d{7}/.exec(s)[0]), [32, 31, 30, 33].map(imdb));
 });
 
+await test('status: each title says how its timing was checked', async () => {
+  const points = (...off) => off.map((offMs, i) => ({ atMs: i * 1000, offMs, share: 0.8 }));
+  const cases = [
+    [40, null, 'not checked'],
+    [41, undefined, 'not checked'],
+    [42, { ruler: 'own', ok: true, share: 0.9, points: points(20, -40), speed: 1 }, 'checked against the video'],
+    [43, { ruler: 'sibling', ok: true, share: 0.9, points: points(20), speed: 1 }, 'checked against another copy of the same length'],
+    [44, { ruler: 'own', ok: false, share: 0.6, points: points(200, -1430, null, 900), speed: 1 }, 'off by up to 1.4 s'],
+    [45, { ruler: 'sibling', ok: false, share: 0.1, points: points(null, null), speed: 1 }, 'may be off'],
+    [46, { ruler: 'own', ok: false, share: 0.1, points: points(100, -200), speed: 1 }, 'may be off'],
+  ];
+  writeFileSync(path.join(process.env.LOGS_DIR, 'watch.json'), JSON.stringify({ items: {} }));
+  writeFileSync(path.join(process.env.LOGS_DIR, 'jobs.jsonl'), cases.map(([n]) => `${JSON.stringify({ at: Date.now() - n * 1000, id: imdb(n), imdbId: imdb(n), season: null, episode: null, file: 'S01E01.mkv', title: `Film ${n}`, outcome: 'merged', zh: 'subdl:1', en: null, engine: null, warnings: [] })}\n`).join(''));
+  for (const [n, timing] of cases) {
+    writeFileSync(file(n, 'S01E01.mkv'), '1\n00:00:01,000 --> 00:00:02,000\n甲\nHi\n');
+    writeFileSync(file(n, 'S01E01.mkv', 'meta.json'), JSON.stringify({ at: Date.now(), mode: 'merged', zh: 'subdl:1', timing }));
+  }
+  const sections = (await get('/status')).text.split('<section>').slice(1);
+  for (const [n, timing, want] of cases) {
+    const s = sections.find((x) => x.includes(imdb(n)));
+    assert.deepEqual(s.match(/<p>Timing: [^<]*<\/p>/g), [`<p>Timing: ${want}</p>`], imdb(n));
+    // A name that says no version is a guess only while not checked as right.
+    assert.match(s, timing?.ok ? /Timing is a guess: no/ : /Timing is a guess: yes/, imdb(n));
+  }
+});
+
 srv.close();
 m.restore();
 console.log(`\n${passed} tests passed`);

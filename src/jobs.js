@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile, stat, utimes } from 'n
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
-import { run, seriesMeta } from './pipeline.js';
+import { run, seriesMeta, RULER_WAIT_MS } from './pipeline.js';
 import { episodeTitleOf, episodeTitlesMatch, videoKey, videoLabel, isEpisode, isYouTube, nextEpisodeOf, nextEpisodeFilename, YOUTUBE_ID } from './episode.js';
 import { hasTrack, nextTrack, runYouTube } from './youtube.js';
 import { recordJob, watchLine } from './report.js';
@@ -191,6 +191,12 @@ export const isTranslating = (key) => translating.has(key);
 // start a next-episode prefetch either.
 export const neverTranslate = new Set();
 const heldBack = (video) => neverTranslate.has(video.imdbId) || neverTranslate.has(videoKey(video));
+// Another search for the video's own subtitle times than src/ruler.js: for tests.
+let rulerSearch = null;
+export const useRuler = (find) => {
+  rulerSearch = find;
+};
+
 // `file`: { videoHash, videoSize } of the video, when the player sent them.
 // `extra`: more run() options (a prefetch passes translate: false).
 // `seen` collects what the weekly report needs from the log (see report.js).
@@ -220,6 +226,9 @@ const runPipeline = async (video, filename, log, file = {}, extra = {}, seen = {
     const result = await run({
       ...video,
       release: real || filename || null,
+      // The ruler is looked up by the name the player has.
+      filename: filename || null,
+      ...(rulerSearch ? { findRuler: rulerSearch } : {}),
       videoHash: file.videoHash || null,
       videoSize: file.videoSize || null,
       log: runLog,
@@ -285,7 +294,7 @@ async function save(key, result, video, filename) {
   if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
   else await rm(altPath(key), { force: true });
   await writeAtomic(srtPath(key), result.srt);
-  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null });
+  await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null });
   await rm(failPath(key), { force: true });
   if (result.mode !== 'translated' && !isYouTube(video)) await noteEpisode(video, result.chosen);
   return { ok: true, file: srtPath(key), altFile: result.altSrt ? altPath(key) : null, mode: result.mode };
@@ -443,11 +452,11 @@ export function ensure(video, filename, log = console.log, file = {}, opts = {})
       // "Try next" (quiet) keeps waiting for everything.
       const result = await runPipeline(video, filename, log, file, { mayLeave: !quiet }, seen, noTranslate || quiet);
       const saved = await save(key, result, video, filename);
-      // Built without the slowest: marked for an early rebuild in case the
-      // follow-up is lost (a restart).
+      // Built without the slowest, or before the ruler came: marked for an early
+      // rebuild in case the follow-up is lost (a restart).
       // Not `clean` either: the follow-up may replace it even if another site
-      // fails meanwhile.
-      if (result.late) await writeMeta(key, { degraded: true, clean: false });
+      // fails meanwhile. `failed`: something did fail on the way.
+      if (result.late) await writeMeta(key, { degraded: true, clean: false, failed: Boolean(result.degraded) });
       await recordJob(video, filename, { result, seen });
       if (result.late) refreshIfStale(video, filename, log, file, result.late);
       if (goOn) prefetchNext(video, filename, log);
@@ -597,6 +606,8 @@ export function searchesSettled() {
 function whyKeep(result, saved) {
   if (!result?.srt || result.mode === 'would-translate') return 'the rebuild found nothing without a machine translation';
   if (RANK[result.mode] < RANK[saved.mode]) return `the new one is ${result.mode}, the saved one ${saved.mode}`;
+  // A better kind of subtitle still replaces it.
+  if (saved.timing?.ok && !result.timing?.ok && !(RANK[result.mode] > RANK[saved.mode])) return "the saved one is right on the video's own times, the new one is not known to be";
   if (saved.clean && result.degraded) return 'something failed while building the new one';
   return null;
 }
@@ -612,7 +623,11 @@ const followUps = new Set();
 export const stillImproving = (video, filename) => followUps.has(jobKey(video, filename));
 
 // `after`: the follow-up of a search that left something behind (pipeline.js):
-// rebuilt whatever its age, as soon as this promise resolves.
+// rebuilt whatever its age, as soon as this promise resolves. When it resolves
+// to { rebuild: false }, nothing is searched: the timing is written, and `srt`
+// (a translation corrected to the video's times) replaces the saved subtitle. A
+// translation has no alt file (save() removed any). Its `ruler` is used by the
+// rebuild.
 export function refreshIfStale(video, filename, log = console.log, file = {}, after = null) {
   const key = jobKey(video, filename);
   // The follow-up is asked for by the job still in flight.
@@ -621,9 +636,37 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
   // take that one away, and could bring the rejected file back.
   const rejected = async () => Boolean(after) && (nextInFlight.has(key) || exists(nextPath(key)));
   if (after) followUps.add(key);
+  const build = builds.get(key);
   const job = (async () => {
-    await after;
+    const left = await after;
+    if (left?.rebuild === false) {
+      // Replaced meanwhile: the timing would be another file's.
+      if (builds.get(key) === build) {
+        const meta = await readFile(metaPath(key), 'utf8').then(JSON.parse).catch(() => null);
+        // Only the mark set for this follow-up is taken back.
+        const degraded = Boolean(meta?.failed);
+        try {
+          if (left.srt) {
+            const tmp = `${srtPath(key)}.late.tmp`;
+            await writeFile(tmp, left.srt, 'utf8');
+            // Looked at again: a save may have come while it was written.
+            if (builds.get(key) !== build) {
+              await rm(tmp, { force: true });
+              return false;
+            }
+            await rename(tmp, srtPath(key));
+            log(`${labelOf(video, filename)} saved subtitle moved to the video's own times`);
+          }
+          if (meta) await writeMeta(key, { timing: left.timing, degraded, clean: !degraded });
+        } catch (e) {
+          log(`${labelOf(video, filename)} the late timing could not be saved: ${e.code || e.name}`);
+        }
+      }
+      return false;
+    }
     if (await rejected()) return false;
+    // What the ruler said about the saved subtitle, kept when it stays.
+    const measured = left?.timing ? { timing: left.timing } : {};
     let builtAt;
     let degraded = false;
     let mode;
@@ -631,8 +674,9 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
     let matchedAs = null;
     let zh;
     let zhHash;
+    let timing;
     try {
-      ({ at: builtAt, degraded = false, mode, clean, matchedAs = null, zh, zhHash } = JSON.parse(await readFile(metaPath(key), 'utf8')));
+      ({ at: builtAt, degraded = false, mode, clean, matchedAs = null, zh, zhHash, timing } = JSON.parse(await readFile(metaPath(key), 'utf8')));
     } catch {
       // Saved before build details were recorded: go by the file's date.
       try {
@@ -656,13 +700,14 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
       // A YouTube drama saved without English: its translation failed or was over
       // the limit when it was asked for, so this play may try it once more.
       const noEnglish = isYouTube(video) && mode === 'chinese-only';
-      const result = await runPipeline(video, filename, log, file, noEnglish ? {} : { translate: false }, seen);
-      const why = whyKeep(result, reported || noEnglish ? {} : { mode, clean });
+      const found = left?.ruler !== undefined ? { ruler: left.ruler } : {};
+      const result = await runPipeline(video, filename, log, file, noEnglish ? found : { translate: false, ...found }, seen);
+      const why = whyKeep(result, reported || noEnglish ? {} : { mode, clean, timing: measured.timing ?? timing });
       if (why) {
         if (result?.mode !== 'would-translate') await recordJob(video, filename, { result, seen });
         log(`${labelOf(video, filename)} keeping the saved subtitle: ${why}`);
         // Tried again soon; mode and clean still describe the saved one.
-        await writeMeta(key, { degraded: true, mode, clean, matchedAs: real || matchedAs });
+        await writeMeta(key, { degraded: true, mode, clean, matchedAs: real || matchedAs, ...measured });
         await touch(key);
         return false;
       }
@@ -676,7 +721,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
       log(`${labelOf(video, filename)} rebuild failed, keeping the saved subtitle: ${e.message}`);
       // Note the attempt so it isn't repeated on every play.
       const again = e.code !== 'NO_SUBTITLES' || Boolean(e.transient);
-      await writeMeta(key, { degraded: again, mode, clean, matchedAs: real || matchedAs }).catch(() => {});
+      await writeMeta(key, { degraded: again, mode, clean, matchedAs: real || matchedAs, ...measured }).catch(() => {});
       await touch(key);
       return false;
     } finally {
@@ -834,12 +879,18 @@ export function prefetchNext(video, filename, log = console.log) {
       if (await taken()) return false;
       state.key = key;
       log(`${tag} searching ${videoLabel(next)}${name ? ` (${name})` : ''} in the background`);
-      const result = await runPipeline(next, name, (l) => log(l.replace(/^\[/gm, '[prefetch ')), {}, { translate: false, askNames: true });
+      const result = await runPipeline(next, name, (l) => log(l.replace(/^\[/gm, '[prefetch ')), {}, { translate: false, askNames: true, rulerWaitMs: RULER_WAIT_MS });
       if (!result?.srt || result.mode === 'would-translate') {
         log(`${tag} ${videoLabel(next)} has no ${youtube ? 'fitting English' : 'Chinese'} subtitle, nothing saved (no translation ahead of time)`);
         return false;
       }
       await save(key, result, next, name);
+      // A viewer may join a prefetch, so it does not wait for the ruler longer
+      // than a viewer's own search does (rulerWaitMs above).
+      if (result.late) {
+        await writeMeta(key, { degraded: true, clean: false, failed: Boolean(result.degraded) });
+        refreshIfStale(next, name, log, {}, result.late);
+      }
       log(`${tag} ${videoLabel(next)} ready`);
       return true;
     } catch (e) {
@@ -861,15 +912,27 @@ export const prefetchSettled = () => (prefetch ? prefetch.job : Promise.resolve(
 // not searched, else { saved, mode, title, trouble }.
 let upgrading = null; // { key, job } while one is under way
 
-// The saved result's { mode, clean }, or {} when there is none.
+// The saved result's { mode, clean, timing }, or {} when there is none.
+// `timing`: how it sits on the video's own subtitle times (null: not checked).
 export async function savedMode(video, filename) {
   const key = jobKey(video, filename);
   if (!(await exists(srtPath(key)))) return {};
   try {
-    const { mode, clean, degraded = false } = JSON.parse(await readFile(metaPath(key), 'utf8'));
-    return { mode, clean: clean ?? !degraded };
+    const { mode, clean, degraded = false, timing = null } = JSON.parse(await readFile(metaPath(key), 'utf8'));
+    return { mode, clean: clean ?? !degraded, timing };
   } catch {
     return { mode: 'unknown' };
+  }
+}
+
+// Resolves when nothing at all is under way: no search, prefetch, rebuild or
+// search for a better subtitle (the weekly timing check waits for this).
+export async function nothingRuns() {
+  while (prefetch || upgrading || running || waiting.length || rebuildRunning || inFlight.size || nextInFlight.size || refreshing.size) {
+    await prefetch?.job;
+    await upgrading?.job;
+    await idle();
+    await Promise.allSettled([...inFlight.values(), ...nextInFlight.values(), ...refreshing.values()]);
   }
 }
 

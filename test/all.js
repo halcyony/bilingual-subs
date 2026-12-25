@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 // These run first, in this order; any other follows by name.
 const FIRST = ['selftest', 'pipeline.mock', 'robustness', 'addon', 'opensubtitles', 'spend', 'translate-en', 'ass', 'fill', 'next', 'names', 'clean', 'learn', 'watch', 'pages', 'restart'].map((n) => `${n}.js`);
 // Not tests: this file, mocks, baselines and comparison tools.
-const NOT_TESTS = new Set(['all.js', 'mock-subs.js', 'restart-mock.js', 'subtitle-quality.js', 'subtitle-quality-baseline.js', 'compare-ffsubsync.js']);
+const NOT_TESTS = new Set(['all.js', 'mock-subs.js', 'restart-mock.js', 'subtitle-quality.js', 'subtitle-quality-baseline.js', 'compare-ffsubsync.js', 'make-mkv.js']);
 
 const dir = new URL('./', import.meta.url);
 const found = readdirSync(dir).filter((f) => f.endsWith('.js') && !NOT_TESTS.has(f)).sort();

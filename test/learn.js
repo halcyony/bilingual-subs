@@ -67,9 +67,9 @@ await test('each switch adds its entry, read when the list is asked for', async 
   config.entryTraditional = config.entryPinyin = config.entryJyutping = true;
   const subs = await ask('tt0000010');
   assert.deepEqual(subs.slice(1).map((s) => [s.url.split('/').at(-1), s.label]), [
-    ['Chinese-English.traditional.zh.ass', 'Chinese-English (Traditional)'],
-    ['Chinese-English.pinyin.zh.ass', 'Chinese-English (pinyin)'],
-    ['Chinese-English.jyutping.zh.ass', 'Chinese-English (Jyutping)'],
+    ['Chinese-English.traditional.zh.ass', 'Chinese-English (Traditional, timing not checked)'],
+    ['Chinese-English.pinyin.zh.ass', 'Chinese-English (pinyin, timing not checked)'],
+    ['Chinese-English.jyutping.zh.ass', 'Chinese-English (Jyutping, timing not checked)'],
   ]);
   assert.equal(new Set(subs.map((s) => s.id)).size, 4);
   for (const [v, want] of [['true', true], ['1', true], ['false', false], ['', false]]) {

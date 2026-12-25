@@ -130,6 +130,16 @@ async function recent(records) {
   return [...rows.values()].sort((a, b) => when(b) - when(a)).slice(0, TITLES);
 }
 
+// How the saved subtitle sits on the video's own subtitle times (jobs.js).
+function timingText(timing) {
+  if (!timing) return 'not checked';
+  if (timing.ok) return timing.ruler === 'own' ? 'checked against the video' : 'checked against another copy of the same length';
+  // A point with no lines to compare has no offMs. When none is over half a
+  // second off, it failed on the fit as a whole: no figure to give.
+  const worst = Math.max(0, ...(timing.points || []).map((p) => Math.abs(p.offMs ?? 0)));
+  return worst > 500 ? `off by up to ${(worst / 1000).toFixed(1)} s` : 'may be off';
+}
+
 const videoOf = (r) => ({ imdbId: r.imdbId, season: r.season ?? null, episode: r.episode ?? null });
 
 const time = (ms) => new Date(ms).toLocaleString('sv-SE').slice(0, 16);
@@ -160,7 +170,8 @@ async function row(r, verdicts, aiFiles) {
   } else {
     lines.push('<p class="small">No subtitle is saved for this file now.</p>');
   }
-  const guess = Boolean(r.file) && !tellsVersion(r.file) && !(await realNameOf(video, r.file));
+  const guess = !saved?.timing?.ok && Boolean(r.file) && !tellsVersion(r.file) && !(await realNameOf(video, r.file));
+  if (saved) lines.push(`<p>Timing: ${esc(timingText(saved.timing))}</p>`);
   if (saved) lines.push(`<p>Timing is a guess: ${guess ? 'yes, the file name does not say which version this is' : 'no'}</p>`);
   for (const w of r.warnings) lines.push(`<p>Warning: ${esc(warningText(w))}</p>`);
   const list = verdicts[vk] || [];

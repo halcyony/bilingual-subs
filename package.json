@@ -1,6 +1,6 @@
 {
   "name": "stremio-bilingual-subs",
-  "version": "0.19.2",
+  "version": "0.20.0",
   "main": "index.js",
   "scripts": {
     "test": "node test/all.js",

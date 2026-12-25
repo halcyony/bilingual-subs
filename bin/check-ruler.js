@@ -4,7 +4,8 @@
 //   node bin/check-ruler.js [how many, 8]
 // Prints file names, counts and times only, never an address. No downloads from
 // subtitle sites and no translation; a few small reads per title.
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { config } from '../src/config.js';
 import { isYouTube } from '../src/episode.js';
@@ -17,7 +18,9 @@ if (!config.aiostreamsUrl) {
   process.exit(1);
 }
 
-const watch = JSON.parse(await readFile(process.env.WATCH_FILE || path.join(config.logsDir, 'watch.json'), 'utf8'));
+const watch = JSON.parse(await readFile(path.join(config.logsDir, 'watch.json'), 'utf8'));
+// What the ruler remembers goes to a folder of its own, not to the real one.
+config.logsDir = await mkdtemp(path.join(os.tmpdir(), 'check-ruler-'));
 const items = Object.values(watch.items || {})
   .filter((i) => i?.video && !isYouTube(i.video))
   .sort((a, b) => b.playedAt - a.playedAt)

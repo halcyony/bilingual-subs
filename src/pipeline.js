@@ -406,6 +406,44 @@ async function otherReference({ reference, english, chinese, log }) {
   return null;
 }
 
+// Films and Blu-rays run at 24 or 23.976 pictures a second. A file made for the
+// other speed drifts by 3.6 s an hour, and its name does not tell. When the
+// Chinese files agree with each other that the reference runs at the other
+// speed, and another human English file runs at theirs, that file becomes the
+// reference (God of Gamblers, 1989: the English file named after a remux was
+// timed for 23.976, the video and all other files for 24).
+//  - Two different Chinese files must say so, and none may side with the
+//    reference. The same file in Simplified and Traditional counts once.
+//  - A reference tied to this very video (its hash or its release group) stays.
+const FILM_SPEED = 24 / 23.976;
+const SAME_SPEED = 0.0003;
+async function otherSpeedReference({ reference, english, chinese, log }) {
+  if (reference.release.hashMatch || reference.release.why?.some((w) => w.startsWith('group='))) return null;
+  const fits = (a) => a?.timing.fixed && a.timing.kind !== 'drift';
+  const near = (ratio, wanted) => Math.abs(ratio / wanted - 1) < SAME_SPEED;
+  const human = chinese.filter((c) => !c.ai && fits(c.alignment));
+  for (const speed of [FILM_SPEED, 1 / FILM_SPEED]) {
+    const agree = human.filter((c) => near(c.alignment.timing.fpsRatio, speed));
+    const votes = new Set(agree.map((c) => `${c.cues.length}:${Math.round(c.cues[0].start)}`)).size;
+    if (votes < 2 || human.some((c) => near(c.alignment.timing.fpsRatio, 1))) continue;
+    let left = english.filter((c) => c !== reference && !c.ai && !c.flags?.foreignPartsOnly && !c.flags?.multiPart);
+    for (let i = 0; i < MAX_OTHER_REFERENCES && left.length; i++) {
+      const other = pickEnglishReference(left);
+      left = left.filter((c) => c !== other);
+      try {
+        const a = await align(other.cues, agree[0].cues);
+        if (!fits(a) || !near(a.timing.fpsRatio, 1)) continue;
+      } catch (e) {
+        log(`  align failed ${other.id}: ${e.message}`);
+        continue;
+      }
+      log(`\n== English reference changed to ${other.id} (${other.cues.length} cues): ${votes} Chinese files run at its speed, ${reference.id} is timed for ${speed > 1 ? '23.976' : '24'} pictures a second`);
+      return other;
+    }
+  }
+  return null;
+}
+
 // English lines the chosen Chinese file left out, filled from the other human
 // Chinese files already downloaded (fill.js). Only files whose timing fits the
 // reference are used; one that was not aligned yet is aligned first.
@@ -776,11 +814,14 @@ export async function run(options) {
       log(`  exclude ${tag}: ${desc}`);
       continue;
     }
-    if (seen.has(c.hash)) {
+    // The same English text timed for another speed is not the same file: it may
+    // be the one that fits the video (otherSpeedReference).
+    const same = c.lang === 'en' ? `${c.hash}:${Math.round((c.cues.at(-1).start - c.cues[0].start) / 2000)}` : c.hash;
+    if (seen.has(same)) {
       log(`  dup     ${tag}: ${desc}`);
       continue;
     }
-    seen.add(c.hash);
+    seen.add(same);
     if (c.lang === 'other') {
       const why = c.langStats.garbled
         ? `not real Chinese — only ${pct(c.langStats.commonShare)} common characters (wrong encoding or mislabeled language)`
@@ -881,13 +922,25 @@ export async function run(options) {
   // if an unaligned one still ends up on top, it gets aligned before it wins.
   chinese.forEach(rescore);
   chinese.sort((a, b) => b.score - a.score || hashFirst(a, b));
-  if (refCues) {
+  const alignBest = async () => {
     await Promise.all(chinese.slice(0, ALIGN_TOP).map(alignOne));
     settle();
     while (chinese.length && !chinese[0].aligned) {
       await alignOne(chinese[0]);
       settle();
     }
+  };
+  if (refCues) await alignBest();
+  const speedReference = reference && await otherSpeedReference({ reference, english, chinese, log });
+  if (speedReference) {
+    reference = speedReference;
+    refCues = reference.cues;
+    // Everything is measured again, files the first reference refused too.
+    chinese = [...chinese, ...rejected.splice(0)];
+    for (const c of chinese) Object.assign(c, { aligned: false, alignment: undefined, rejected: false });
+    chinese.forEach(rescore);
+    settle();
+    await alignBest();
   }
   if (!chinese.length && reference) {
     const other = await otherReference({ reference, english, chinese: rejected, log });

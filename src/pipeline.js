@@ -511,16 +511,34 @@ const betterOnRuler = (a, b) => Number(b.m.ok) - Number(a.m.ok) || pointsRight(b
 const timingOf = (ruler, m) => ({ ruler: ruler.source, ok: m.ok, share: m.share, points: m.points, speed: m.speed });
 const describeRuler = (t) => `ruler ${t.ruler}, share ${pct(t.share)}, points ${t.points.map((p) => (p.offMs === null ? '?' : (p.offMs / 1000).toFixed(2))).join(' ')} s: ${t.ok ? 'right' : 'NOT right'}`;
 
+// A translation as it is served: the note that says so once, at the start, then
+// the reading layout. `cues` is left as it is.
+function finishTranslation(cues, log) {
+  const out = [...cues];
+  const note = '【机器翻译】';
+  if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
+  else if (out.length) out[0] = { ...out[0], text: `${note}${out[0].text}` };
+  return readable(out, log);
+}
+
 // The ruler came after the result was made: what to do about it (jobs.js).
-// { rebuild, ruler, timing }. `reference` and `english` are left out for a
-// translation, which a rebuild would not make again.
-async function judgeLate(state, { served, reference = null, english = [], log }) {
+// { rebuild, ruler, timing }. A translation (`translation`: its cues before the
+// layout) is never rebuilt, as a rebuild does not translate: it is corrected
+// here, and `srt` is then what to save instead.
+async function judgeLate(state, { served, reference = null, english = [], translation = null, easyReading, log }) {
   try {
     const ruler = await state.promise;
     const lines = linesOf(ruler, log);
     if (!lines) {
       log('== Timing: ruler none');
       return { rebuild: false, ruler, timing: null };
+    }
+    if (translation) {
+      const view = (cues) => readable(cues, () => {}, easyReading);
+      const winner = (await onRuler(translation, lines, view, true)).sort(betterOnRuler)[0];
+      const timing = timingOf(ruler, winner.m);
+      log(`== Timing: ${describeRuler(timing)}`);
+      return { rebuild: false, ruler, timing, ...(winner.altered ? { srt: toSrt(finishTranslation(winner.cues, log)) } : {}) };
     }
     const timing = timingOf(ruler, await measureOnVideo(lines, served));
     log(`== Timing: ${describeRuler(timing)}`);
@@ -868,15 +886,10 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     timing = timingOf(ruler, winner.m);
     log(`== Timing: ${describeRuler(timing)}`);
   } else if (!late && ruler !== undefined) log('== Timing: ruler none');
-  // Say once, at the start, that the Chinese is machine-made.
-  const note = '【机器翻译】';
-  if (out.length && out[0].start >= 3000) out.unshift({ start: 0, end: 2500, text: note });
-  else if (out.length) out[0] = { ...out[0], text: `${note}${out[0].text}` };
   log(`\n== Result: translated from ${reference.id} by ${t.engine} (${out.length} cues)`);
-  const shown = readable(out, log);
   return {
-    srt: toSrt(shown),
-    shown,
+    srt: toSrt(finishTranslation(out, log)),
+    cues: out,
     rulerLate: late,
     timing,
     altSrt: null,
@@ -1075,8 +1088,8 @@ export async function run(options) {
     const translated = await machineTranslated({ english, orig, meta, candidates, trouble, log, onTranslate, translate, soundTags, video, waitRuler, easyReading });
     if (!translated) throw noSubtitles(trouble);
     if (!translated.srt) return translated;
-    const { shown, rulerLate, ...result } = translated;
-    if (rulerLate) result.late = judgeLate(rulerState, { served: shown, log });
+    const { cues, rulerLate, ...result } = translated;
+    if (rulerLate) result.late = judgeLate(rulerState, { translation: cues, easyReading, log });
     return result;
   };
   if (!chinese.length) return lastResort();

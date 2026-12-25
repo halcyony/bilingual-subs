@@ -624,8 +624,9 @@ export const stillImproving = (video, filename) => followUps.has(jobKey(video, f
 
 // `after`: the follow-up of a search that left something behind (pipeline.js):
 // rebuilt whatever its age, as soon as this promise resolves. When it resolves
-// to { rebuild: false } (the ruler came late and the saved subtitle is right,
-// or there is none), only the timing is written. Its `ruler` is used by the
+// to { rebuild: false }, nothing is searched: the timing is written, and `srt`
+// (a translation corrected to the video's times) replaces the saved subtitle. A
+// translation has no alt file (save() removed any). Its `ruler` is used by the
 // rebuild.
 export function refreshIfStale(video, filename, log = console.log, file = {}, after = null) {
   const key = jobKey(video, filename);
@@ -644,7 +645,22 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
         const meta = await readFile(metaPath(key), 'utf8').then(JSON.parse).catch(() => null);
         // Only the mark set for this follow-up is taken back.
         const degraded = Boolean(meta?.failed);
-        if (meta) await writeMeta(key, { timing: left.timing, degraded, clean: !degraded }).catch(() => {});
+        try {
+          if (left.srt) {
+            const tmp = `${srtPath(key)}.late.tmp`;
+            await writeFile(tmp, left.srt, 'utf8');
+            // Looked at again: a save may have come while it was written.
+            if (builds.get(key) !== build) {
+              await rm(tmp, { force: true });
+              return false;
+            }
+            await rename(tmp, srtPath(key));
+            log(`${labelOf(video, filename)} saved subtitle moved to the video's own times`);
+          }
+          if (meta) await writeMeta(key, { timing: left.timing, degraded, clean: !degraded });
+        } catch (e) {
+          log(`${labelOf(video, filename)} the late timing could not be saved: ${e.code || e.name}`);
+        }
       }
       return false;
     }

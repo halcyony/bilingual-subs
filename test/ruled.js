@@ -3,7 +3,7 @@
 // late, and nothingRuns(). Stand-ins for findRuler, the real src/measure.js,
 // mock sites, no network. Run: node test/ruled.js
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -58,6 +58,7 @@ const RELEASE = 'Mock.Film.1999.1080p.BluRay.x264-GRP';
 const PLAIN = 'Mock.Film.1999';
 // imdb number -> [{ lang: 'en' | 'zh-cn', body, release, hold }]
 const titles = new Map();
+const calls = { downloads: 0, translator: 0 };
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (url, opts = {}) => {
   const u = new URL(url);
@@ -76,12 +77,14 @@ globalThis.fetch = async (url, opts = {}) => {
   if (u.host === 'dl.mock') {
     const id = Number(u.pathname.slice(1));
     const f = titles.get(Math.floor(id / 100))[id % 100];
+    calls.downloads++;
     await f.hold;
     return new Response(f.body);
   }
   if (/deepl/.test(u.host)) {
     if (u.pathname.endsWith('/usage')) return json({ character_count: 0, character_limit: 1e9 });
     const body = JSON.parse(opts.body);
+    calls.translator++;
     // Each line comes back in its own tag (src/translate.js).
     return json({ translations: body.text.map((t) => ({ text: t.replace(/\/>.*$/s, `/>${zh[0]}`) })) });
   }
@@ -408,6 +411,76 @@ await test('jobs: a prefetched episode with a late ruler gets its timing afterwa
   held.open();
   await within(jobs.nothingRuns());
   assert.equal((await jobs.savedMode(next, name)).timing.ok, true);
+});
+
+// A translation saved before the ruler came; `after` runs once the ruler has
+// arrived and the follow-up has ended.
+const lateTranslation = async (n, englishTimes, rulerTimes = VIDEO) => {
+  titles.set(n, [{ lang: 'en', body: english(englishTimes), release: RELEASE }]);
+  const held = gate();
+  jobs.useRuler(finder(ruler(rulerTimes), held.wait));
+  config.translate.deeplKey = 'test:fx';
+  Object.assign(calls, { downloads: 0, translator: 0 });
+  const lines = [];
+  assert.equal((await jobs.ensure(id(n), RELEASE, (l) => lines.push(l))).mode, 'translated');
+  const before = readFileSync(file(n), 'utf8');
+  // One translation (DeepL takes it in batches) and one download.
+  assert.ok(calls.translator > 0);
+  assert.equal(calls.downloads, 1);
+  const early = { ...calls };
+  held.open();
+  await settled(n);
+  config.translate.deeplKey = '';
+  // Nothing is translated or downloaded after the ruler came.
+  assert.deepEqual(calls, early);
+  return { before, saved: readFileSync(file(n), 'utf8'), log: lines.join('\n') };
+};
+
+for (const [n, what, times] of [[40, 'a shift', at(VIDEO, 1, 3000)], [41, 'the speed', at(VIDEO, 25 / 24)]]) {
+  await test(`jobs: a translation off by ${what} is corrected when the ruler comes late, without translating again`, async () => {
+    const r = await lateTranslation(n, times);
+    assert.ok(off(r.before) > 0.7);
+    assert.ok(off(r.saved) < 0.02, `off ${off(r.saved)}`);
+    assert.match(r.saved, /机器翻译/);
+    const m = meta(n);
+    assert.deepEqual([m.timing.ok, m.mode, m.degraded, m.clean], [true, 'translated', true, false]);
+    assert.equal(existsSync(file(n, 'alt.srt')), false);
+    // The same file as when the ruler is there in time.
+    config.translate.deeplKey = 'test:fx';
+    assert.equal(r.saved, (await go(n, finder(ruler()), { translate: true })).srt);
+    config.translate.deeplKey = '';
+  });
+}
+
+await test('jobs: a late translation that cannot be helped stays as it is, marked not right', async () => {
+  const r = await lateTranslation(42, VIDEO, otherTitle());
+  assert.equal(r.saved, r.before);
+  assert.equal(meta(42).timing.ok, false);
+  assert.doesNotMatch(r.log, /keeping the saved subtitle|moved to the video/);
+});
+
+await test('jobs: a late translation does not touch a subtitle saved meanwhile', async () => {
+  const episode = { ...id(43), season: 1, episode: 2 };
+  const name = 'Mock.Film.S01E02.mkv';
+  const saved = () => readFileSync(path.join(process.env.RESULTS_DIR, `${jobs.jobKey(episode, name)}.srt`), 'utf8');
+  titles.set(43, [{ lang: 'en', body: english(at(VIDEO, 1, 3000)) }]);
+  const held = gate();
+  jobs.useRuler(finder(ruler(), held.wait));
+  config.translate.deeplKey = 'test:fx';
+  assert.equal((await jobs.ensure(episode, name, quiet)).mode, 'translated');
+  config.translate.deeplKey = '';
+  // Gone (housekeeping), and made anew by a prefetch once there is Chinese.
+  rmSync(path.join(process.env.RESULTS_DIR, `${jobs.jobKey(episode, name)}.srt`));
+  titles.get(43).push({ lang: 'zh-cn', body: chinese(at(VIDEO, 1, 3000)) });
+  jobs.useRuler(finder(null));
+  config.prefetchNextEpisode = true;
+  assert.equal(await within(jobs.prefetchNext({ ...episode, episode: 1 }, 'Mock.Film.S01E01.mkv', quiet)), true);
+  config.prefetchNextEpisode = false;
+  const after = saved();
+  held.open();
+  await within(jobs.nothingRuns());
+  assert.equal(saved(), after);
+  assert.equal((await jobs.savedMode(episode, name)).timing, null);
 });
 
 await test('jobs: nothingRuns() waits for a search, a prefetch and a rebuild under way', async () => {

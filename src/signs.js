@@ -233,11 +233,48 @@ export function retime(signs, from, to) {
 
 const overlap = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
 
-// The signs of one result: the Chinese ones, then those English ones no Chinese
-// sign covers (same time and spot). At most MAX_AT_ONCE on screen and
+const HAN = /\p{Script=Han}/u;
+const length = (s) => s.end - s.start;
+
+// The Chinese signs that say what the English one `e` says: at the same time
+// and spot (several when they follow each other), or, as files place signs
+// differently, the only one at that time when `e` is the only English one too.
+function twinsOf(e, zh, en) {
+  const away = (z) => Math.hypot(z.x - e.x, z.y - e.y);
+  const spot = zh.filter((z) => overlap(z, e) >= 0.5 * Math.min(length(z), length(e)) && near(z, e, SAME_SPOT_PX));
+  const twins = [];
+  for (const z of spot.sort((p, q) => away(p) - away(q))) if (!twins.some((t) => overlap(t, z) > 0)) twins.push(z);
+  if (twins.length) return twins;
+  const same = (p, q) => overlap(p, q) >= 0.6 * Math.max(length(p), length(q));
+  const z = zh.filter((x) => overlap(x, e) > 0);
+  return z.length === 1 && same(z[0], e) && en.filter((x) => overlap(x, z[0]) > 0).length === 1 ? z : [];
+}
+
+// A Chinese sign with its English under it: once for each English one when
+// several follow each other while it stays.
+function withEnglish(z, list) {
+  if (!list.length || !z.text.split('\n').every((l) => HAN.test(l))) return [z];
+  const parts = [];
+  for (const e of [...list].sort((p, q) => p.start - q.start)) {
+    const last = parts.at(-1);
+    if (last && e.start < last.from + MIN_SRT_MS) last.texts.push(e.text);
+    else parts.push({ from: last ? e.start : z.start, texts: [e.text] });
+  }
+  return parts.map((p, i) => ({ ...z, start: p.from, end: parts[i + 1]?.from ?? z.end, text: [z.text, ...new Set(p.texts)].join('\n') }));
+}
+
+// The signs of one result, Chinese above English in one sign where both files
+// have it (owner, 26 Dec 2026), else the language there is. A Chinese sign that
+// brings its own English keeps that. At most MAX_AT_ONCE on screen and
 // MAX_SIGNS in all; the shortest go first.
-export function combineSigns(zh = [], en = []) {
-  const others = en.filter((e) => !zh.some((z) => overlap(z, e) >= 0.5 * Math.min(z.end - z.start, e.end - e.start) && near(z, e, SAME_SPOT_PX)));
+export function combineSigns(chinese = [], en = []) {
+  const english = new Map(chinese.map((z) => [z, []]));
+  const others = en.filter((e) => {
+    const twins = twinsOf(e, chinese, en);
+    for (const z of twins) english.get(z).push(e);
+    return !twins.length;
+  });
+  const zh = chinese.flatMap((z) => withEnglish(z, english.get(z)));
   const kept = [];
   for (const s of [...zh, ...others].sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start)) {
     if (kept.length === MAX_SIGNS) break;

@@ -117,14 +117,39 @@ await test('at most 4 signs at once and 400 per file, the shortest dropped', () 
   assert.equal(kept[0].text, 'n50');
 });
 
-await test('a Chinese sign goes before an English one of the same time and spot', () => {
+await test('a Chinese sign and the English one of the same time and spot are one sign (owner, 26 Dec 2026)', () => {
   const zh = [{ start: 1000, end: 4000, text: '招牌', an: 5, x: 500, y: 300 }];
   const en = [
     { start: 1200, end: 4000, text: 'Signboard', an: 5, x: 540, y: 320 },
     { start: 1200, end: 4000, text: 'Elsewhere', an: 5, x: 1500, y: 900 },
     { start: 9000, end: 10000, text: 'Later', an: 5, x: 500, y: 300 },
   ];
-  assert.deepEqual(words(combineSigns(zh, en)), ['招牌', 'Elsewhere', 'Later']);
+  assert.deepEqual(words(combineSigns(zh, en)), ['招牌\nSignboard', 'Elsewhere', 'Later']);
+  assert.deepEqual(words(zh), ['招牌'], 'the lists given are not changed');
+  // A sign with English of its own keeps that.
+  assert.deepEqual(words(combineSigns([{ ...zh[0], text: '招牌\nSign' }], [en[0]])), ['招牌\nSign']);
+  // One Chinese sign over two English ones that follow each other, and the
+  // other way round: each part shows what belongs to it (Codex).
+  const at = (start, end, text) => ({ start, end, text, an: 5, x: 500, y: 300 });
+  assert.deepEqual(combineSigns([at(1000, 5000, '禁止入内，请走侧门')], [at(1000, 3000, 'No entry'), at(3000, 5000, 'Use side entrance')]), [
+    at(1000, 3000, '禁止入内，请走侧门\nNo entry'),
+    at(3000, 5000, '禁止入内，请走侧门\nUse side entrance'),
+  ]);
+  assert.deepEqual(words(combineSigns([at(1000, 3000, '禁止入内'), at(3000, 5000, '请走侧门')], [at(1000, 5000, 'No entry, use side entrance')])), ['禁止入内\nNo entry, use side entrance', '请走侧门\nNo entry, use side entrance']);
+  // Placed elsewhere by the other file: still one sign when there is no other.
+  const far = { start: 1100, end: 4100, text: 'Signboard', an: 8, x: 1500, y: 900 };
+  assert.deepEqual(words(combineSigns(zh, [far])), ['招牌\nSignboard']);
+  assert.deepEqual(words(combineSigns(zh, [far, { ...far, y: 100, text: 'Other' }])).sort(), ['Other', 'Signboard', '招牌']);
+});
+
+await test('a few words are shown larger than a long sign, both languages on the picture', () => {
+  const size = (text) => Number(toAss('', { signs: [{ start: 0, end: 2000, an: 5, x: 960, y: 300, text }] }).match(/Arial\\b0\}\{\\fs(\d+)/)[1]);
+  const few = size('未接来电\nMissed call');
+  const more = size('今晚七点在车站北口见，别迟到了\nMeet me at the north exit of the station at seven tonight');
+  const letter = size('亲爱的由纪，当你读到这封信的时候，我已经离开了这座城市，请不要来找我，也不要告诉任何人\nDear Yuki, by the time you read this letter I will have left this city. Please do not come looking for me, and do not tell anyone about it.');
+  assert.ok(few > more && more > letter, `${few} ${more} ${letter}`);
+  // The dialogue is laid out as ever: a short line stays one line.
+  assert.match(toAss('1\n00:00:00,000 --> 00:00:02,000\n她为什么还没给我回电话？\nWhy?\n'), /她为什么还没给我回电话？\\N\{/);
 });
 
 await test('signs get the correction their file\'s lines got', () => {
@@ -166,10 +191,10 @@ await test('in SRT a sign shows only where no dialogue is, for 700 ms or more', 
 await test('in ASS each sign is drawn at its spot, inside the picture', () => {
   const ass = toAss(SRT, { signs: [sign(1000, 2000, '商店', { an: 5, x: 300, y: 450 }), sign(1000, 2000, 'A rather long sign at the very edge', { an: 5, x: 1920, y: 1080 }), sign(1000, 2000, 'Corner {\\b1}', { an: 7, x: 0, y: 0 })] });
   assert.ok(ass.startsWith(toAss(SRT)), 'the dialogue is as without signs');
-  assert.ok(ass.includes('Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(300,450)}{\\fnMicrosoft YaHei\\b0}{\\fs44}商店\n'));
-  assert.ok(ass.includes('{\\an7\\pos(0,0)}{\\fnArial\\b0}{\\fs44}Corner b1\n'));
+  assert.ok(ass.includes('Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(300,450)}{\\fnMicrosoft YaHei\\b0}{\\fs57}商店\n'));
+  assert.ok(ass.includes('{\\an7\\pos(0,0)}{\\fnArial\\b0}{\\fs38}Corner b1\n'));
   const [, x, y] = ass.match(/\\pos\((\d+),(\d+)\)\}[^\n]*edge/);
-  assert.ok(+x < 1920 - 400 && +y <= 1080 - 27, `${x},${y}`);
+  assert.ok(+x < 1920 - 300 && +y <= 1080 - 19, `${x},${y}`);
 });
 
 // What the code before this change wrote for the same file (run on df8fe65).
@@ -323,9 +348,9 @@ await test('signs stay out of the dialogue, are saved, and every entry has them 
   assert.ok(!/STATION|Platform|board|车站/.test(onDisk), 'no sign in the saved dialogue');
   assert.match(onDisk, /你好，我们走吧。\nHello, let us go\./);
   const signs = JSON.parse(readFileSync(signsFileOf(saved('tt0000001')), 'utf8'));
-  // The Chinese file's sign got its file's correction (2 s earlier) and takes
-  // the place of the English one.
-  assert.deepEqual(words(signs), ['欢迎来到车站', 'Platform nine', 'Departures board']);
+  // The Chinese file's sign got its file's correction (2 s earlier), with
+  // the English one under it.
+  assert.deepEqual(words(signs), ['欢迎来到车站\nWELCOME TO THE STATION', 'Platform nine', 'Departures board']);
   assert.ok(Math.abs(signs[0].start - 2000) <= 150, `${signs[0].start}`);
   assert.equal(signs[1].start, 8000);
 
@@ -337,7 +362,7 @@ await test('signs stay out of the dialogue, are saved, and every entry has them 
   assert.equal(await link('tt0000001', 'Chinese-English.zh.srt'), first);
   for (const name of ['large.zh.ass', 'traditional.zh.ass', 'pinyin.zh.ass', 'jyutping.zh.ass']) {
     const ass = await link('tt0000001', `Chinese-English.${name}`);
-    assert.ok(ass.includes('{\\an7\\pos(150,150)}{\\fnArial\\b0}{\\fs44}Platform nine'), name);
+    assert.ok(ass.includes('{\\an7\\pos(150,150)}{\\fnArial\\b0}{\\fs38}Platform nine'), name);
     assert.ok(ass.includes('{\\an9\\pos(1800,150)}'), name);
     assert.ok(ass.includes(name === 'traditional.zh.ass' ? '歡迎來到車站' : '欢迎来到车站'), name);
   }

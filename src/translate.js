@@ -909,7 +909,7 @@ export async function translateChineseCues(cues, { title = null, log = console.l
 const SIGN_MAX_TEXTS = 150;
 const SIGN_MAX_CHARS = 6000;
 const SIGN_MAX_TOKENS = 16000;
-export const SIGN_TIMEOUT = { ms: 20000 }; // the tests shorten it
+export const SIGN_TIMEOUT = { ms: 10000 }; // the tests shorten it
 
 const signsSystem = (dir, title) =>
   [

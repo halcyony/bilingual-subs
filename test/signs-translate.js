@@ -247,8 +247,8 @@ await test('the limit reached in a search: the subtitle is served, nothing asked
 });
 
 await test('a search that never translates asks nothing; a real one pays once, then it is saved', async () => {
-  // As a prefetch and a rebuild search.
-  const never = () => search(1, { translate: false, askNames: true });
+  // As a rebuild search.
+  const never = () => search(1, { translate: false });
   assert.deepEqual(words((await never()).signs), ['欢迎来到车站\nWELCOME TO THE STATION', 'Platform nine', '找John']);
   assert.equal(signRequests.length, 0);
   const both = ['欢迎来到车站\nWELCOME TO THE STATION', '九号站台\nPlatform nine', '找John\nFind John'];
@@ -281,14 +281,14 @@ await test('a machine-translated subtitle gets Chinese on its signs too', async 
   assert.equal(signRequests.length, 1);
 });
 
-await test('a prefetched next episode pays for nothing', async () => {
+await test('a prefetched next episode has its signs translated, and nothing else', async () => {
   const video = { imdbId: 'tt0000005', season: 1, episode: 1 };
   assert.equal(await jobs.prefetchNext(video, null, log), true, logs.join('\n'));
   const key = jobs.jobKey({ ...video, episode: 2 }, null);
   const saved = JSON.parse(readFileSync(path.join(config.resultsDir, `${key}.signs.json`), 'utf8'));
-  assert.deepEqual(words(saved), ['No entry']);
-  assert.equal(signRequests.length + others.length, 0);
-  assert.ok(logs.some((l) => /signs not translated into Chinese: this search never translates/.test(l)), logs.join('\n'));
+  assert.deepEqual(words(saved), ['禁止入内\nNo entry']);
+  assert.equal(signRequests.length, 1);
+  assert.equal(others.length, 0);
 });
 
 console.log(`signs-translate: ${passed} tests passed`);

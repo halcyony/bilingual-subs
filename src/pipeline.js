@@ -721,8 +721,7 @@ function signsOf(own = [], english = [], script = null) {
 }
 
 // Signs only one language has get the other one, in both lists with one request
-// per direction. `pay: false` (a search that never translates, such as a
-// prefetch or a rebuild) only uses what is saved.
+// per direction. `pay: false` (a rebuild) only uses what is saved.
 async function bothLanguages(lists, { title, log, pay }) {
   const texts = textsToTranslate(lists.flat());
   const [zh, en] = await Promise.all(['zh', 'en'].map((to) => translateSigns(texts[to], { to, title, log, cachedOnly: !pay })));
@@ -1532,7 +1531,7 @@ export async function run(options) {
   const shownSecond = second && readable(await consistentNames(tidy(second.cues), { ...names, ask: false }), undefined, easyReading);
   // Adverts and credits come as signs too.
   const tidySigns = (list) => (config.cleanLines && list.length ? cleanCues(list).cues : list);
-  const [signs, secondSigns] = await bothLanguages([tidySigns(built.signs), second ? tidySigns(second.signs) : []], { title: meta.title, log, pay: translate && !cacheOnly });
+  const [signs, secondSigns] = await bothLanguages([tidySigns(built.signs), second ? tidySigns(second.signs) : []], { title: meta.title, log, pay: askNames && !cacheOnly }); // also for the next episode prepared ahead: a tenth of a cent, and it will be played from there
   const altSigns = second ? secondSigns : alt ? shiftSigns(signs, alt.shiftMs) : [];
   if (signs.length) log(`== Signs: ${signs.length} kept apart from the dialogue`);
   // Built once more when a site left behind has answered, or when the ruler,

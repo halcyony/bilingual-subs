@@ -135,7 +135,8 @@ How it behaves:
   apart from the dialogue. The ASS entries draw each at its own spot, smaller
   than the dialogue. SRT has no positions, so there a sign shows only while
   nobody speaks, for at least 0.7 s, and is left out otherwise. Fonts, colours
-  and rotation are not kept, and signs are not translated.
+  and rotation are not kept. A sign shows Chinese above English; one that only
+  one file has is translated (`TRANSLATE_SIGNS`).
 * A finished subtitle's label says `timing not checked` when it was not compared
   with the video's own subtitle times, and `timing may be off` when the
   comparison did not fit. A subtitle that passed says neither, and is not called

@@ -285,6 +285,47 @@ export function combineSigns(chinese = [], en = []) {
   return kept.sort((a, b) => a.start - b.start || a.y - b.y);
 }
 
+// Signs in one language only get the other one (v0.25-M1, translate.js). A line
+// is Chinese with a Han character in it, English with Latin letters and none;
+// with kana or Hangul it is neither. So a name in Latin letters inside a
+// Chinese line is not English.
+const OTHER_SCRIPT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const LATIN = /\p{Script=Latin}/u;
+
+// What a sign lacks, and the text to translate it from: { to: 'zh' | 'en',
+// source }, or null (it has both, or neither).
+function lacking(text) {
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && !OTHER_SCRIPT.test(l));
+  const zh = lines.filter((l) => HAN.test(l));
+  const en = lines.filter((l) => !HAN.test(l) && LATIN.test(l));
+  if (zh.length && !en.length) return { to: 'en', source: zh.join(' ') };
+  if (en.length && !zh.length) return { to: 'zh', source: en.join(' ') };
+  return null;
+}
+
+// The distinct texts to translate into each language, the longest on screen
+// (all showings together) first.
+export function textsToTranslate(signs) {
+  const shown = { zh: new Map(), en: new Map() };
+  for (const s of signs) {
+    const need = lacking(s.text);
+    if (need) shown[need.to].set(need.source, (shown[need.to].get(need.source) || 0) + s.end - s.start);
+  }
+  const ordered = (map) => [...map].sort((a, b) => b[1] - a[1]).map(([text]) => text);
+  return { zh: ordered(shown.zh), en: ordered(shown.en) };
+}
+
+// The signs with their translations ({ zh, en }: Map of source to
+// translation), Chinese above English. The sign's own text stays as it is.
+export function addTranslations(signs, translations) {
+  return signs.map((s) => {
+    const need = lacking(s.text);
+    const added = need && translations[need.to].get(need.source);
+    if (!added) return s;
+    return { ...s, text: need.to === 'zh' ? `${added}\n${s.text}` : `${s.text}\n${added}` };
+  });
+}
+
 const TIMING = /(\d+):(\d\d):(\d\d),(\d{3}) --> (\d+):(\d\d):(\d\d),(\d{3})/;
 const ms = (h, m, s, f) => ((+h * 60 + +m) * 60 + +s) * 1000 + +f;
 const clock = (t) => {

@@ -24,10 +24,10 @@ import { cleanCues } from './clean.js';
 import { readable } from './layout.js';
 import { consistentNames } from './characters.js';
 import { chineseLines, mergeBilingual, normaliseBilingual } from './merge.js';
-import { combineSigns, retime, shiftSigns } from './signs.js';
+import { addTranslations, combineSigns, retime, shiftSigns, textsToTranslate } from './signs.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, isYouTube, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
-import { translateCues, translationConfigured, LIMIT_REACHED } from './translate.js';
+import { translateCues, translateSigns, translationConfigured, LIMIT_REACHED } from './translate.js';
 
 const PROVIDERS = { opensubtitles, subdl, assrt, wyzie, subsource, zhsubtitle };
 const MIN_CUES = 20;
@@ -720,6 +720,15 @@ function signsOf(own = [], english = [], script = null) {
   return combineSigns(zh, en);
 }
 
+// Signs only one language has get the other one, in both lists with one request
+// per direction. `pay: false` (a search that never translates, such as a
+// prefetch or a rebuild) only uses what is saved.
+async function bothLanguages(lists, { title, log, pay }) {
+  const texts = textsToTranslate(lists.flat());
+  const [zh, en] = await Promise.all(['zh', 'en'].map((to) => translateSigns(texts[to], { to, title, log, cachedOnly: !pay })));
+  return lists.map((list) => addTranslations(list, { zh, en }));
+}
+
 // English lines the chosen Chinese file left out, filled from the other human
 // Chinese files already downloaded (fill.js). Only files whose timing fits the
 // reference are used; one that was not aligned yet is aligned first.
@@ -982,6 +991,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
     timing = timingOf(ruler, winner.m);
     log(`== Timing: ${describeRuler(timing)}`);
   } else if (!late && ruler !== undefined) log('== Timing: ruler none');
+  [signs] = await bothLanguages([signs], { title: meta.title, log, pay: true });
   log(`\n== Result: translated from ${reference.id} by ${t.engine} (${out.length} cues)`);
   return {
     srt: toSrt(finishTranslation(out, log)),
@@ -1522,8 +1532,8 @@ export async function run(options) {
   const shownSecond = second && readable(await consistentNames(tidy(second.cues), { ...names, ask: false }), undefined, easyReading);
   // Adverts and credits come as signs too.
   const tidySigns = (list) => (config.cleanLines && list.length ? cleanCues(list).cues : list);
-  const signs = tidySigns(built.signs);
-  const altSigns = second ? tidySigns(second.signs) : alt ? shiftSigns(signs, alt.shiftMs) : [];
+  const [signs, secondSigns] = await bothLanguages([tidySigns(built.signs), second ? tidySigns(second.signs) : []], { title: meta.title, log, pay: translate && !cacheOnly });
+  const altSigns = second ? secondSigns : alt ? shiftSigns(signs, alt.shiftMs) : [];
   if (signs.length) log(`== Signs: ${signs.length} kept apart from the dialogue`);
   // Built once more when a site left behind has answered, or when the ruler,
   // come late, says so.

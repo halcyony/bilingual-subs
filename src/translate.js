@@ -200,13 +200,19 @@ const DEEPL_BATCH = 50; // DeepL takes at most 50 texts per request
 // Each text goes with a numbered tag that DeepL hands back untouched, so an
 // answer that came back short or in another order is caught, never shifted.
 const xmlEscape = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+// Named and numeric entities, in one pass so "&amp;#39;" stays "&#39;".
 const xmlUnescape = (t) =>
-  t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  t.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(lt|gt|quot|apos|amp));/g, (all, hex, dec, name) => {
+    if (name) return ENTITIES[name];
+    const code = parseInt(hex ?? dec, hex ? 16 : 10);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
 const tagged = (line, n) => `<x n="${n}"/>${xmlEscape(line || ' ')}`;
-const TAG = /<x n="(\d+)"\s*\/>/g;
+const TAG = /<x n=(["'])(\d+)\1\s*\/>/g;
 function untag(text, n) {
   const tags = [...String(text).matchAll(TAG)];
-  if (tags.length !== 1 || Number(tags[0][1]) !== n) return null;
+  if (tags.length !== 1 || Number(tags[0][2]) !== n) return null;
   return xmlUnescape(String(text).replace(TAG, '')).trim();
 }
 
@@ -429,7 +435,12 @@ async function tryClaude(lines, from, count, title, notes, dir) {
 }
 
 // What one try at a title has so far. out: a translation per line (null: none).
-// Once more than 5% of the lines are given up on, the title has failed and no
+// More than 5% of the lines that have text left untranslated fails a title.
+// Cues with nothing to translate (music, sound descriptions) don't count.
+const textLines = (lines) => lines.filter(Boolean).length;
+const tooManyMissing = (missing, lines) => missing > textLines(lines) * 0.05;
+
+// Once more than 5% of the lines with text are given up on, the title has failed and no
 // new request is started.
 function newRun(lines, saved) {
   const run = {
@@ -449,7 +460,7 @@ function newRun(lines, saved) {
           run.lost.delete(from + k);
         } else if (final) run.lost.add(from + k);
       });
-      if (run.lost.size > lines.length * 0.05) run.stopped = true;
+      if (tooManyMissing(run.lost.size, lines)) run.stopped = true;
     },
   };
   return run;
@@ -709,7 +720,7 @@ const ZH_EN = {
   checkDeepl: (source, out) => {
     const done = out.map((t, k) => (!source[k] || (t && !leftInChinese(t)) ? t : null));
     const missing = done.filter((t) => t === null).length;
-    if (missing > source.length * 0.05) throw new Error(`DeepL left ${missing} of ${source.length} lines untranslated`);
+    if (tooManyMissing(missing, source)) throw new Error(`DeepL left ${missing} of ${textLines(source)} lines untranslated`);
     return done.map((t) => t ?? '');
   },
   tokens: (chars) => chars * 1.2,
@@ -806,10 +817,10 @@ async function claude(key, lines, title, log, dir, show, part) {
   }
   await saving; // nothing is written after the title is saved and the file dropped
   const missing = run.out.filter((l) => l === null).length;
-  if (run.error || missing > lines.length * 0.05) {
+  if (run.error || tooManyMissing(missing, lines)) {
     await save(true);
     const why = run.lastError ? `; last error: ${run.lastError.message}` : '';
-    throw run.error ?? new Error(`Claude left ${missing} of ${lines.length} lines untranslated${why}`);
+    throw run.error ?? new Error(`Claude left ${missing} of ${textLines(lines)} lines untranslated${why}`);
   }
   return { lines: run.out.map((l) => l ?? ''), notes };
 }

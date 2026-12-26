@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Imports the saved YouTube subtitle tracks (see src/youtube.js).
-// Usage: node bin/import-tracks.js <tracks.json.gz> [--dry]
+// Usage: node bin/import-tracks.js <tracks.json.gz> [--dry] [--force]
 // Writes one <show id>.json.gz per show to TRACKS_DIR. Importing again merges
-// by episode: an episode with cues replaces the old one, an empty one never does.
+// by episode: an episode with cues replaces the old one, an empty one never does,
+// and one with under 80% of the saved lines only with --force.
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { config } from '../src/config.js';
@@ -11,12 +12,13 @@ import { trackCues, trackFile } from '../src/youtube.js';
 
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
-const files = args.filter((a) => a !== '--dry');
+const force = args.includes('--force');
+const files = args.filter((a) => a !== '--dry' && a !== '--force');
 const stop = (message) => {
   console.error(message);
   process.exit(1);
 };
-if (files.length !== 1 || files[0].startsWith('--')) stop('Usage: node bin/import-tracks.js <tracks.json.gz> [--dry]');
+if (files.length !== 1 || files[0].startsWith('--')) stop('Usage: node bin/import-tracks.js <tracks.json.gz> [--dry] [--force]');
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => (typeof v === 'string' ? v : null);
@@ -58,7 +60,6 @@ for (const [id, show] of Object.entries(data.shows)) {
     continue;
   }
   const episodes = {};
-  let cues = 0;
   for (const [key, episode] of Object.entries(show.episodes)) {
     if (!/^\d+:\d+$/.test(key)) {
       skipped.push(`${id} ${JSON.stringify(key)}: not an episode number`);
@@ -73,15 +74,22 @@ for (const [id, show] of Object.entries(data.shows)) {
     }
     // "01:04" and "1:4" are the same episode.
     episodes[key.split(':').map(Number).join(':')] = { video: text(episode.video), lang: text(episode.lang), cues: good };
-    cues += good.length;
   }
-  const count = Object.keys(episodes).length;
-  if (!count) {
+  if (!Object.keys(episodes).length) {
     skipped.push(`show ${id}: nothing to import`);
     continue;
   }
   try {
     const old = await saved(id);
+    // A much shorter copy of a saved episode is most likely a broken track.
+    for (const [key, episode] of Object.entries(episodes)) {
+      const had = old?.episodes[key]?.cues?.length ?? 0;
+      if (force || episode.cues.length >= had * 0.8) continue;
+      skipped.push(`${id} ${key}: ${episode.cues.length} lines, ${had} saved; kept the saved one (--force replaces it)`);
+      delete episodes[key];
+    }
+    const count = Object.keys(episodes).length;
+    const cues = Object.values(episodes).reduce((n, e) => n + e.cues.length, 0);
     const merged = {
       name: text(show.name) || old?.name || null,
       year: text(show.year) || old?.year || null,

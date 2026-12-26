@@ -207,7 +207,7 @@ export function retime(signs, from, to) {
   const last = pairs.at(-1);
   // Beyond the first and last line, a change of speed goes on.
   let slope = last.at > first.at ? (last.by - first.by) / (last.at - first.at) : 0;
-  if (pairs.some((p) => Math.abs(p.by - first.by - slope * (p.at - first.at)) > 300)) slope = 0;
+  if (pairs.some((p) => Math.abs(p.by - first.by - slope * (p.at - first.at)) > 50)) slope = 0;
   const byAt = (t) => {
     let low = 0;
     let high = pairs.length;

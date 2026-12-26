@@ -128,6 +128,14 @@ await test('a Chinese sign and the English one of the same time and spot are one
   assert.deepEqual(words(zh), ['招牌'], 'the lists given are not changed');
   // A sign with English of its own keeps that.
   assert.deepEqual(words(combineSigns([{ ...zh[0], text: '招牌\nSign' }], [en[0]])), ['招牌\nSign']);
+  // One Chinese sign over two English ones that follow each other, and the
+  // other way round: each part shows what belongs to it (Codex).
+  const at = (start, end, text) => ({ start, end, text, an: 5, x: 500, y: 300 });
+  assert.deepEqual(combineSigns([at(1000, 5000, '禁止入内，请走侧门')], [at(1000, 3000, 'No entry'), at(3000, 5000, 'Use side entrance')]), [
+    at(1000, 3000, '禁止入内，请走侧门\nNo entry'),
+    at(3000, 5000, '禁止入内，请走侧门\nUse side entrance'),
+  ]);
+  assert.deepEqual(words(combineSigns([at(1000, 3000, '禁止入内'), at(3000, 5000, '请走侧门')], [at(1000, 5000, 'No entry, use side entrance')])), ['禁止入内\nNo entry, use side entrance', '请走侧门\nNo entry, use side entrance']);
   // Placed elsewhere by the other file: still one sign when there is no other.
   const far = { start: 1100, end: 4100, text: 'Signboard', an: 8, x: 1500, y: 900 };
   assert.deepEqual(words(combineSigns(zh, [far])), ['招牌\nSignboard']);

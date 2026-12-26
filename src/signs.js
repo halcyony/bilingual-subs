@@ -236,15 +236,31 @@ const overlap = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
 const HAN = /\p{Script=Han}/u;
 const length = (s) => s.end - s.start;
 
-// The Chinese sign that says what the English one `e` says: at the same time
-// and spot, or, as files place signs differently, the only one at that time
-// when `e` is the only English one too.
-function twinOf(e, zh, en) {
+// The Chinese signs that say what the English one `e` says: at the same time
+// and spot (several when they follow each other), or, as files place signs
+// differently, the only one at that time when `e` is the only English one too.
+function twinsOf(e, zh, en) {
+  const away = (z) => Math.hypot(z.x - e.x, z.y - e.y);
   const spot = zh.filter((z) => overlap(z, e) >= 0.5 * Math.min(length(z), length(e)) && near(z, e, SAME_SPOT_PX));
-  if (spot.length) return spot.reduce((a, b) => (Math.hypot(b.x - e.x, b.y - e.y) < Math.hypot(a.x - e.x, a.y - e.y) ? b : a));
-  const same = (a, b) => overlap(a, b) >= 0.6 * Math.max(length(a), length(b));
+  const twins = [];
+  for (const z of spot.sort((p, q) => away(p) - away(q))) if (!twins.some((t) => overlap(t, z) > 0)) twins.push(z);
+  if (twins.length) return twins;
+  const same = (p, q) => overlap(p, q) >= 0.6 * Math.max(length(p), length(q));
   const z = zh.filter((x) => overlap(x, e) > 0);
-  return z.length === 1 && same(z[0], e) && en.filter((x) => overlap(x, z[0]) > 0).length === 1 ? z[0] : null;
+  return z.length === 1 && same(z[0], e) && en.filter((x) => overlap(x, z[0]) > 0).length === 1 ? z : [];
+}
+
+// A Chinese sign with its English under it: once for each English one when
+// several follow each other while it stays.
+function withEnglish(z, list) {
+  if (!list.length || !z.text.split('\n').every((l) => HAN.test(l))) return [z];
+  const parts = [];
+  for (const e of [...list].sort((p, q) => p.start - q.start)) {
+    const last = parts.at(-1);
+    if (last && e.start < last.from + MIN_SRT_MS) last.texts.push(e.text);
+    else parts.push({ from: last ? e.start : z.start, texts: [e.text] });
+  }
+  return parts.map((p, i) => ({ ...z, start: p.from, end: parts[i + 1]?.from ?? z.end, text: [z.text, ...new Set(p.texts)].join('\n') }));
 }
 
 // The signs of one result, Chinese above English in one sign where both files
@@ -252,13 +268,13 @@ function twinOf(e, zh, en) {
 // brings its own English keeps that. At most MAX_AT_ONCE on screen and
 // MAX_SIGNS in all; the shortest go first.
 export function combineSigns(chinese = [], en = []) {
-  const zh = chinese.map((z) => ({ ...z }));
+  const english = new Map(chinese.map((z) => [z, []]));
   const others = en.filter((e) => {
-    const z = twinOf(e, zh, en);
-    if (!z) return true;
-    if (z.text.split('\n').every((l) => HAN.test(l))) z.text += `\n${e.text}`;
-    return false;
+    const twins = twinsOf(e, chinese, en);
+    for (const z of twins) english.get(z).push(e);
+    return !twins.length;
   });
+  const zh = chinese.flatMap((z) => withEnglish(z, english.get(z)));
   const kept = [];
   for (const s of [...zh, ...others].sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start)) {
     if (kept.length === MAX_SIGNS) break;

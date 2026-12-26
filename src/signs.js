@@ -233,11 +233,32 @@ export function retime(signs, from, to) {
 
 const overlap = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
 
-// The signs of one result: the Chinese ones, then those English ones no Chinese
-// sign covers (same time and spot). At most MAX_AT_ONCE on screen and
+const HAN = /\p{Script=Han}/u;
+const length = (s) => s.end - s.start;
+
+// The Chinese sign that says what the English one `e` says: at the same time
+// and spot, or, as files place signs differently, the only one at that time
+// when `e` is the only English one too.
+function twinOf(e, zh, en) {
+  const spot = zh.filter((z) => overlap(z, e) >= 0.5 * Math.min(length(z), length(e)) && near(z, e, SAME_SPOT_PX));
+  if (spot.length) return spot.reduce((a, b) => (Math.hypot(b.x - e.x, b.y - e.y) < Math.hypot(a.x - e.x, a.y - e.y) ? b : a));
+  const same = (a, b) => overlap(a, b) >= 0.6 * Math.max(length(a), length(b));
+  const z = zh.filter((x) => overlap(x, e) > 0);
+  return z.length === 1 && same(z[0], e) && en.filter((x) => overlap(x, z[0]) > 0).length === 1 ? z[0] : null;
+}
+
+// The signs of one result, Chinese above English in one sign where both files
+// have it (owner, 26 Dec 2026), else the language there is. A Chinese sign that
+// brings its own English keeps that. At most MAX_AT_ONCE on screen and
 // MAX_SIGNS in all; the shortest go first.
-export function combineSigns(zh = [], en = []) {
-  const others = en.filter((e) => !zh.some((z) => overlap(z, e) >= 0.5 * Math.min(z.end - z.start, e.end - e.start) && near(z, e, SAME_SPOT_PX)));
+export function combineSigns(chinese = [], en = []) {
+  const zh = chinese.map((z) => ({ ...z }));
+  const others = en.filter((e) => {
+    const z = twinOf(e, zh, en);
+    if (!z) return true;
+    if (z.text.split('\n').every((l) => HAN.test(l))) z.text += `\n${e.text}`;
+    return false;
+  });
   const kept = [];
   for (const s of [...zh, ...others].sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start)) {
     if (kept.length === MAX_SIGNS) break;

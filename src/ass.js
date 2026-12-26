@@ -47,12 +47,12 @@ const TOKENS = /[\x21-\x7e]+|\s|./gu;
 const CLOSING = /^[，。、！？；：…”’」』）》]/;
 const widthOf = (t) => (/^[\x00-\x7f]+$/.test(t) ? t.length / 2 : 1);
 
-function wrap(line) {
+function wrap(line, max = MAX_WIDTH) {
   const out = [];
   let cur = '';
   let width = 0;
   for (const t of line.match(TOKENS)) {
-    if (cur && width + widthOf(t) > MAX_WIDTH && !CLOSING.test(t)) {
+    if (cur && width + widthOf(t) > max && !CLOSING.test(t)) {
       out.push(cur.trim());
       cur = '';
       width = 0;
@@ -67,20 +67,25 @@ function wrap(line) {
 // Chinese lines first, each with its own font and size.
 function textOf(text) {
   const lines = text.split('\n').map(clean).filter(Boolean);
-  const chinese = lines.filter((l) => HAN.test(l)).flatMap(wrap);
+  const chinese = lines.filter((l) => HAN.test(l)).flatMap((l) => wrap(l));
   const other = lines.filter((l) => !HAN.test(l));
   return [...chinese.map((l) => `${CHINESE}${l}`), ...other.map((l) => `${ENGLISH}${l}`)].join('\\N');
 }
 
 // On-screen signs (signs.js), each at its own spot, smaller than the dialogue,
-// with the same outline.
-const SIGN_SIZE = 44;
-const SIGN_LATIN_CHARS = 48;
+// with the same outline. A few words are shown at the first size; a sign that
+// takes more lines than `rows` for a language gets the next one, so that long
+// ones don't cover the picture. `zh` and `en` are the characters in a line.
+const SIGN_SIZES = [
+  { size: 44, zh: 14, en: 30, rows: 1 },
+  { size: 36, zh: 18, en: 38, rows: 2 },
+  { size: 30, zh: 24, en: 50, rows: Infinity },
+];
 
-function wrapWords(line) {
+function wrapWords(line, max) {
   const out = [''];
   for (const word of line.split(/\s+/)) {
-    if (out.at(-1) && out.at(-1).length + word.length >= SIGN_LATIN_CHARS) out.push('');
+    if (out.at(-1) && out.at(-1).length + word.length >= max) out.push('');
     out[out.length - 1] += out.at(-1) ? ` ${word}` : word;
   }
   return out;
@@ -88,10 +93,10 @@ function wrapWords(line) {
 
 // The spot, moved as far as needed for the whole text to be on the picture.
 // The text's size is estimated.
-function onPicture({ an, x, y }, lines) {
-  const em = (l) => [...l].reduce((w, c) => w + (c.codePointAt(0) < 0x2000 ? 0.6 : 1), 0);
-  const width = Math.min(1920, Math.ceil(Math.max(...lines.map(em)) * SIGN_SIZE));
-  const height = Math.min(1080, Math.ceil(lines.length * SIGN_SIZE * 1.25));
+function onPicture({ an, x, y }, lines, size) {
+  const em = (l) => [...l].reduce((w, c) => w + (c.codePointAt(0) < 0x2000 ? 0.6 : 1.2), 0);
+  const width = Math.min(1920, Math.ceil(Math.max(...lines.map(em)) * size));
+  const height = Math.min(1080, Math.ceil(lines.length * size * 1.25));
   const column = (an - 1) % 3; // left, centre, right
   const row = Math.floor((an - 1) / 3); // bottom, middle, top
   const within = (v, before, after, max) => Math.round(Math.min(max - after, Math.max(before, v)));
@@ -102,14 +107,23 @@ function onPicture({ an, x, y }, lines) {
 }
 
 function signEvent(s) {
-  const lines = s.text.split('\n').map(clean).filter(Boolean).flatMap((l) => (HAN.test(l) ? wrap(l) : wrapWords(l)));
-  if (!lines.length) return '';
+  const text = s.text.split('\n').map(clean).filter(Boolean);
+  if (!text.length) return '';
+  let lines;
+  let size;
+  for (const step of SIGN_SIZES) {
+    ({ size } = step);
+    lines = text.flatMap((l) => (HAN.test(l) ? wrap(l, step.zh) : wrapWords(l, step.en)));
+    const chinese = lines.filter((l) => HAN.test(l)).length;
+    if (Math.max(chinese, lines.length - chinese) <= Math.max(step.rows, 1)) break;
+  }
   const an = s.an >= 1 && s.an <= 9 ? s.an : 2;
-  const { x, y } = onPicture({ ...s, an }, lines);
-  const font = HAN.test(s.text) ? 'Microsoft YaHei' : 'Arial';
+  const { x, y } = onPicture({ ...s, an }, lines, size);
+  // Chinese is drawn a little larger: at one size it looks smaller than English.
+  const body = lines.map((l) => (HAN.test(l) ? `{\\fnMicrosoft YaHei\\b0}{\\fs${Math.round(size * 1.2)}}${l}` : `{\\fnArial\\b0}{\\fs${size}}${l}`)).join('\\N');
   const start = Math.min(MAX_CS - 1, Math.max(0, Math.round(s.start / 10)));
   const end = Math.min(MAX_CS, Math.max(start + 1, Math.round(s.end / 10)));
-  return `Dialogue: 0,${time(start)},${time(end)},Default,,0,0,0,,{\\an${an}\\pos(${x},${y})}{\\fn${font}\\b0}{\\fs${SIGN_SIZE}}${lines.join('\\N')}\n`;
+  return `Dialogue: 0,${time(start)},${time(end)},Default,,0,0,0,,{\\an${an}\\pos(${x},${y})}${body}\n`;
 }
 
 // `textOf` lays out one cue (src/learn.js has its own); `comment` goes into

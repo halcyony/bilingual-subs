@@ -712,7 +712,9 @@ async function otherSpeedReference({ reference, english, chinese, alignRest, log
 function signsOf(own = [], english = [], script = null) {
   const zh = own.flatMap((s) => {
     const text = chineseLines(s.text);
-    return text ? [{ ...s, text: config.toSimplified && script === 'traditional' ? toSimplified(text) : text }] : [];
+    if (!text) return [];
+    const own = s.text.split('\n').filter((l) => !chineseLines(l)).join('\n'); // its English, when it has both
+    return [{ ...s, text: [config.toSimplified && script === 'traditional' ? toSimplified(text) : text, own].filter(Boolean).join('\n') }];
   });
   const en = english.length ? english : own.filter((s) => !chineseLines(s.text));
   return combineSigns(zh, en);

@@ -77,10 +77,12 @@ function textOf(text) {
 // takes more lines than `rows` for a language gets the next one, so that long
 // ones don't cover the picture. `zh` and `en` are the characters in a line.
 const SIGN_SIZES = [
-  { size: 44, zh: 14, en: 30, rows: 1 },
-  { size: 36, zh: 18, en: 38, rows: 2 },
-  { size: 30, zh: 24, en: 50, rows: Infinity },
+  { size: 38, zh: 13, en: 34, rows: 1 },
+  { size: 31, zh: 16, en: 42, rows: 2 },
+  { size: 26, zh: 22, en: 56, rows: Infinity },
 ];
+// The Chinese on a sign, times the English (owner, 26 Dec 2026).
+const SIGN_CHINESE = 1.5;
 
 function wrapWords(line, max) {
   const out = [''];
@@ -94,9 +96,9 @@ function wrapWords(line, max) {
 // The spot, moved as far as needed for the whole text to be on the picture.
 // The text's size is estimated.
 function onPicture({ an, x, y }, lines, size) {
-  const em = (l) => [...l].reduce((w, c) => w + (c.codePointAt(0) < 0x2000 ? 0.6 : 1.2), 0);
+  const em = (l) => [...l].reduce((w, c) => w + (c.codePointAt(0) < 0x2000 ? 0.6 : SIGN_CHINESE), 0);
   const width = Math.min(1920, Math.ceil(Math.max(...lines.map(em)) * size));
-  const height = Math.min(1080, Math.ceil(lines.length * size * 1.25));
+  const height = Math.min(1080, Math.ceil(lines.reduce((h, l) => h + (HAN.test(l) ? SIGN_CHINESE : 1), 0) * size * 1.25));
   const column = (an - 1) % 3; // left, centre, right
   const row = Math.floor((an - 1) / 3); // bottom, middle, top
   const within = (v, before, after, max) => Math.round(Math.min(max - after, Math.max(before, v)));
@@ -119,8 +121,7 @@ function signEvent(s) {
   }
   const an = s.an >= 1 && s.an <= 9 ? s.an : 2;
   const { x, y } = onPicture({ ...s, an }, lines, size);
-  // Chinese is drawn a little larger: at one size it looks smaller than English.
-  const body = lines.map((l) => (HAN.test(l) ? `{\\fnMicrosoft YaHei\\b0}{\\fs${Math.round(size * 1.2)}}${l}` : `{\\fnArial\\b0}{\\fs${size}}${l}`)).join('\\N');
+  const body = lines.map((l) => (HAN.test(l) ? `{\\fnMicrosoft YaHei\\b0}{\\fs${Math.round(size * SIGN_CHINESE)}}${l}` : `{\\fnArial\\b0}{\\fs${size}}${l}`)).join('\\N');
   const start = Math.min(MAX_CS - 1, Math.max(0, Math.round(s.start / 10)));
   const end = Math.min(MAX_CS, Math.max(start + 1, Math.round(s.end / 10)));
   return `Dialogue: 0,${time(start)},${time(end)},Default,,0,0,0,,{\\an${an}\\pos(${x},${y})}${body}\n`;

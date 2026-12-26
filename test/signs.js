@@ -183,10 +183,10 @@ await test('in SRT a sign shows only where no dialogue is, for 700 ms or more', 
 await test('in ASS each sign is drawn at its spot, inside the picture', () => {
   const ass = toAss(SRT, { signs: [sign(1000, 2000, '商店', { an: 5, x: 300, y: 450 }), sign(1000, 2000, 'A rather long sign at the very edge', { an: 5, x: 1920, y: 1080 }), sign(1000, 2000, 'Corner {\\b1}', { an: 7, x: 0, y: 0 })] });
   assert.ok(ass.startsWith(toAss(SRT)), 'the dialogue is as without signs');
-  assert.ok(ass.includes('Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(300,450)}{\\fnMicrosoft YaHei\\b0}{\\fs53}商店\n'));
-  assert.ok(ass.includes('{\\an7\\pos(0,0)}{\\fnArial\\b0}{\\fs44}Corner b1\n'));
+  assert.ok(ass.includes('Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(300,450)}{\\fnMicrosoft YaHei\\b0}{\\fs57}商店\n'));
+  assert.ok(ass.includes('{\\an7\\pos(0,0)}{\\fnArial\\b0}{\\fs38}Corner b1\n'));
   const [, x, y] = ass.match(/\\pos\((\d+),(\d+)\)\}[^\n]*edge/);
-  assert.ok(+x < 1920 - 350 && +y <= 1080 - 22, `${x},${y}`);
+  assert.ok(+x < 1920 - 300 && +y <= 1080 - 19, `${x},${y}`);
 });
 
 // What the code before this change wrote for the same file (run on df8fe65).
@@ -340,9 +340,9 @@ await test('signs stay out of the dialogue, are saved, and every entry has them 
   assert.ok(!/STATION|Platform|board|车站/.test(onDisk), 'no sign in the saved dialogue');
   assert.match(onDisk, /你好，我们走吧。\nHello, let us go\./);
   const signs = JSON.parse(readFileSync(signsFileOf(saved('tt0000001')), 'utf8'));
-  // The Chinese file's sign got its file's correction (2 s earlier) and takes
-  // the place of the English one.
-  assert.deepEqual(words(signs), ['欢迎来到车站', 'Platform nine', 'Departures board']);
+  // The Chinese file's sign got its file's correction (2 s earlier), with
+  // the English one under it.
+  assert.deepEqual(words(signs), ['欢迎来到车站\nWELCOME TO THE STATION', 'Platform nine', 'Departures board']);
   assert.ok(Math.abs(signs[0].start - 2000) <= 150, `${signs[0].start}`);
   assert.equal(signs[1].start, 8000);
 
@@ -354,7 +354,7 @@ await test('signs stay out of the dialogue, are saved, and every entry has them 
   assert.equal(await link('tt0000001', 'Chinese-English.zh.srt'), first);
   for (const name of ['large.zh.ass', 'traditional.zh.ass', 'pinyin.zh.ass', 'jyutping.zh.ass']) {
     const ass = await link('tt0000001', `Chinese-English.${name}`);
-    assert.ok(ass.includes('{\\an7\\pos(150,150)}{\\fnArial\\b0}{\\fs44}Platform nine'), name);
+    assert.ok(ass.includes('{\\an7\\pos(150,150)}{\\fnArial\\b0}{\\fs38}Platform nine'), name);
     assert.ok(ass.includes('{\\an9\\pos(1800,150)}'), name);
     assert.ok(ass.includes(name === 'traditional.zh.ass' ? '歡迎來到車站' : '欢迎来到车站'), name);
   }

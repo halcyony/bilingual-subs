@@ -195,6 +195,15 @@ await test('the monthly limit reached: nothing asked, one log line', async () =>
   assert.match(problems()[0], /monthly translation limit reached/);
 });
 
+await test('a long text reserves for a long answer, a short one still fits', async () => {
+  setSpend(2 - 0.001);
+  assert.equal((await tr.translateSigns(['信'.repeat(6000)], { to: 'en', log })).size, 0);
+  assert.equal(signRequests.length, 0);
+  assert.match(problems()[0], /monthly translation limit reached/);
+  await tr.translateSigns(['短句'], { to: 'en', log });
+  assert.equal(signRequests.length, 1);
+});
+
 await test('not set up, switched off or limit 0: nothing asked, one log line', async () => {
   for (const [key, value] of [['anthropicKey', ''], ['signs', false], ['monthlyLimitUsd', 0]]) {
     const before = config.translate[key];

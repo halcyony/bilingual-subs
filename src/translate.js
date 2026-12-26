@@ -154,7 +154,13 @@ const running = new Set();
 async function checkLimit(lines, dir, jobs, withNotes, claudeOnly = false) {
   const limit = config.translate.monthlyLimitUsd;
   const estimate = estimateCost(lines, dir, jobs, withNotes);
-  if (claudeOnly) estimate.total = estimate.claude;
+  if (claudeOnly) {
+    // A sign can be a whole letter: its answer grows with its length, on top of
+    // the 65 tokens a line of dialogue takes. On the high side.
+    const more = Math.min(2 * dir.tokens(lines.reduce((n, l) => n + l.length, 0)), SIGN_MAX_TOKENS);
+    estimate.claude += (more * claudePrice().output) / 1e6;
+    estimate.total = estimate.claude;
+  }
   const next = { usd: estimate.total };
   const hold = (spent) => {
     const others = [...running].reduce((n, r) => n + r.usd, 0);

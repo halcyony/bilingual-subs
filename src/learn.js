@@ -155,9 +155,13 @@ const cueText = (read, map) => (text) => {
   ].filter(Boolean).join('\\N');
 };
 
-// The ASS for one of KINDS from the finished SRT.
-export async function learnAss(srt, kind, log = () => {}) {
-  if (kind === 'traditional') return toAss(isTraditional(srt) ? srt : toTaiwan(srt));
+// The ASS for one of KINDS from the finished SRT. `signs` (signs.js) are drawn
+// as in the usual ASS, without readings.
+export async function learnAss(srt, kind, log = () => {}, signs = []) {
+  if (kind === 'traditional') {
+    if (isTraditional(srt)) return toAss(srt, { signs });
+    return toAss(toTaiwan(srt), { signs: signs.map((s) => ({ ...s, text: toTaiwan(s.text) })) });
+  }
   const read = kind === 'pinyin' ? await pinyinReader() : await jyutpingReader(isTraditional(srt));
   let map = null;
   if (config.idiomNotes) {
@@ -168,6 +172,7 @@ export async function learnAss(srt, kind, log = () => {}) {
     });
   }
   return toAss(srt, {
+    signs,
     textOf: cueText(read, map),
     comment: map ? 'Idiom meanings: CC-CEDICT (cc-cedict.org), CC BY-SA 4.0, shortened.' : '',
   });

@@ -1,5 +1,9 @@
 // Minimal SRT / VTT / ASS parsing into a common cue list:
 //   [{ start, end, text }]  (milliseconds, text lines joined with \n)
+// The on-screen signs of an ASS file (signs.js) are not among the cues: they
+// come as `signs` on the list, when there are any.
+
+import { fromSsaAlignment, splitAss } from './signs.js';
 
 const TIME = /(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/;
 
@@ -109,19 +113,36 @@ function parseSrtLike(text) {
   return cues;
 }
 
+// "a, b, c" after "Format:" as field names.
+const fieldNames = (line) => line.replace(/^format\s*:/i, '').split(',').map((s) => s.trim().toLowerCase());
+
 function parseAss(text) {
-  const cues = [];
+  const lines = [];
+  const styles = new Map();
+  const res = {};
   let format = null;
-  let inEvents = false;
+  let styleFormat = null;
+  let section = '';
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (/^\[.*\]$/.test(line)) {
-      inEvents = /^\[events\]$/i.test(line);
+      section = line.toLowerCase();
       continue;
     }
-    if (!inEvents) continue;
+    const size = line.match(/^PlayRes([XY])\s*:\s*(\d+)/i);
+    if (size) res[size[1].toLowerCase()] = Number(size[2]);
+    if (/styles\]$/.test(section)) {
+      if (/^format\s*:/i.test(line)) styleFormat = fieldNames(line);
+      else if (/^style\s*:/i.test(line) && styleFormat) {
+        const parts = line.replace(/^style\s*:/i, '').split(',').map((s) => s.trim());
+        const get = (k) => Number(parts[styleFormat.indexOf(k)]) || 0;
+        const alignment = get('alignment');
+        styles.set(parts[styleFormat.indexOf('name')], { alignment: section === '[v4 styles]' ? fromSsaAlignment(alignment) : alignment, marginL: get('marginl'), marginR: get('marginr'), marginV: get('marginv') });
+      }
+    }
+    if (section !== '[events]') continue;
     if (/^format\s*:/i.test(line)) {
-      format = line.replace(/^format\s*:/i, '').split(',').map((s) => s.trim().toLowerCase());
+      format = fieldNames(line);
       continue;
     }
     if (!/^dialogue\s*:/i.test(line) || !format) continue;
@@ -136,16 +157,16 @@ function parseAss(text) {
     // ASS centiseconds: "0:00:01.50" → 1500ms. padEnd(3) above turns "50" into "500".
     const start = ts(get('start'));
     const end = ts(get('end'));
-    const style = (get('style') || '').toLowerCase();
     if (start == null || end == null) continue;
-    // Skip what is not dialogue: karaoke effect lines (one letter each) and
-    // drawings (\p1).
     const rawText = get('text') || '';
-    if ((get('effect') || '').toLowerCase() === 'fx' || /\\p[1-9]/.test(rawText)) continue;
     // ASS shows nothing in braces: override tags and translator's notes.
     const body = stripTags(rawText.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' '));
-    if (body) cues.push({ start, end, text: body, style });
+    if (body) lines.push({ start, end, style: get('style') || '', effect: get('effect') || '', raw: rawText, text: body, marginL: get('marginl'), marginR: get('marginr'), marginV: get('marginv') });
   }
+  // Signs, karaoke and drawings are not dialogue (signs.js).
+  const x = res.x || (res.y ? Math.round((res.y * 4) / 3) : 384);
+  const y = res.y || (res.x ? Math.round((res.x * 3) / 4) : 288);
+  const { dialogue: cues, signs } = splitAss(lines, { styles, res: { x, y } });
   // Bilingual ASS often puts each language in its own Dialogue line with the
   // same timing; fold those into one cue so detection sees both languages.
   cues.sort((x, y) => x.start - y.start || x.end - y.end);
@@ -157,13 +178,16 @@ function parseAss(text) {
       if (!`\n${prev.text}\n`.includes(`\n${c.text}\n`)) prev.text += `\n${c.text}`;
     } else merged.push({ start: c.start, end: c.end, text: c.text });
   }
-  return merged;
+  return withSigns(merged, signs);
 }
+
+// Not enumerable: the list stays a plain list of cues to all who do not ask.
+const withSigns = (cues, signs) => (signs?.length ? Object.defineProperty(cues, 'signs', { value: signs }) : cues);
 
 export function parse(text, name = '') {
   const isAss = /\.(ass|ssa)$/i.test(name) || /^\s*\[script info\]/im.test(text.slice(0, 500));
   const cues = isAss ? parseAss(text) : parseSrtLike(text);
-  return cues.filter((c) => c.end > c.start).sort((a, b) => a.start - b.start);
+  return withSigns(cues.filter((c) => c.end > c.start).sort((a, b) => a.start - b.start), cues.signs);
 }
 
 function fmt(ms) {

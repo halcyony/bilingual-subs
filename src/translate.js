@@ -150,9 +150,11 @@ const running = new Set();
 // Throws over the limit. Otherwise the estimate is held until release() is
 // called; paid(usd) takes off what is now in the spend file, and toClaude()
 // holds Claude's whole estimate again after DeepL gave up part way.
-async function checkLimit(lines, dir, jobs, withNotes) {
+// `claudeOnly`: DeepL is not asked, so its price does not count (signs).
+async function checkLimit(lines, dir, jobs, withNotes, claudeOnly = false) {
   const limit = config.translate.monthlyLimitUsd;
   const estimate = estimateCost(lines, dir, jobs, withNotes);
+  if (claudeOnly) estimate.total = estimate.claude;
   const next = { usd: estimate.total };
   const hold = (spent) => {
     const others = [...running].reduce((n, r) => n + r.usd, 0);
@@ -896,4 +898,112 @@ export async function translateChineseCues(cues, { title = null, log = console.l
   const hash = createHash('sha1').update(JSON.stringify(lines)).digest('hex');
   const t = await translateCached(`translate:en:v1:${hash}`, 'en.json', lines, title, log, spokenDirection(spoken), safeShow(show));
   return { lines: t.lines, engine: t.engine };
+}
+
+// ---- On-screen signs --------------------------------------------------------
+// Signs one language lacks (v0.25-M1): phone messages, signboards, captions.
+// Claude only, one request per direction, no retry and a short timeout, as the
+// play waits for it. Same monthly limit and number check as the lines above.
+// Nothing here fails a subtitle: a text without a translation stays as it is.
+
+const SIGN_MAX_TEXTS = 150;
+const SIGN_MAX_CHARS = 6000;
+const SIGN_MAX_TOKENS = 16000;
+export const SIGN_TIMEOUT = { ms: 20000 }; // the tests shorten it
+
+const signsSystem = (dir, title) =>
+  [
+    `These are on-screen signs from a film or series${title ? ` ("${title}")` : ''}: phone messages, signboards, captions.`,
+    `Translate each into ${dir === EN_ZH ? 'Simplified Chinese' : 'English'}, short and natural. Names as usual; song lyrics as lyrics.`,
+    'Translate every numbered text on its own, keeping the same numbers. Never merge, split or skip one.',
+    `With each return ${dir.startKey}: the first ${dir === EN_ZH ? 'three words' : 'four characters'} of that text, copied exactly.`,
+    ...(dir === ZH_EN ? ['Leave no Chinese characters in the English.'] : []),
+  ].join('\n');
+
+// What a translation must hold to be drawn as that language (src/ass.js).
+const inLanguage = (dir, t) =>
+  dir === EN_ZH ? /\p{Script=Han}/u.test(t) : /\p{Script=Latin}/u.test(t) && !/\p{Script=Han}/u.test(t);
+
+// The first texts that fit the caps (the caller puts the longest shown first).
+function withinCaps(texts) {
+  const out = [];
+  let chars = 0;
+  for (const t of new Set(texts)) {
+    if (out.length === SIGN_MAX_TEXTS) break;
+    if (chars + t.length > SIGN_MAX_CHARS) continue;
+    chars += t.length;
+    out.push(t);
+  }
+  return out;
+}
+
+// One request. Returns [[text, translation], ...] for those that came back right.
+async function askSigns(texts, dir, title, hold) {
+  const items = texts.map((t, i) => ({ i, [dir.src]: oneLine(t) }));
+  const abort = new AbortController();
+  let timer;
+  // Over the whole answer: the SDK's own timeout ends when the headers are in.
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(new Error(`no answer within ${SIGN_TIMEOUT.ms / 1000} s`));
+    }, SIGN_TIMEOUT.ms);
+  });
+  let res;
+  try {
+    res = await Promise.race([
+      late,
+      anthropic().messages.create({
+        model: config.translate.claudeModel,
+        max_tokens: SIGN_MAX_TOKENS,
+        system: signsSystem(dir, title),
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: dir.schema } },
+        messages: [{ role: 'user', content: `Translate:\n${JSON.stringify(items)}` }],
+      }, { maxRetries: 0, timeout: SIGN_TIMEOUT.ms, signal: abort.signal }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  const cost = claudeCost(res.usage);
+  await addSpend(cost, () => hold.paid(cost));
+  if (res.stop_reason !== 'end_turn') throw new Error(`Claude stopped early (${res.stop_reason})`);
+  const { out, bad } = checkLines(items, JSON.parse(res.content.find((b) => b.type === 'text')?.text).lines, dir);
+  const done = texts.flatMap((t, i) => (out[i] && inLanguage(dir, out[i]) ? [[t, oneLine(out[i])]] : []));
+  if (!done.length) throw new Error(bad || 'no usable translation in the answer');
+  return done;
+}
+
+/**
+ * Translate on-screen signs into 'zh' (from English) or 'en' (from Chinese).
+ * Returns a Map of text to translation, without the texts that got none. Never
+ * throws. Saved per set of texts, so the same set is paid for once.
+ * `cachedOnly` (a search that never translates): only what is saved.
+ */
+export async function translateSigns(texts, { to, title = null, log = console.log, cachedOnly = false } = {}) {
+  const dir = to === 'zh' ? EN_ZH : ZH_EN;
+  const wanted = withinCaps(texts).sort();
+  if (!wanted.length) return new Map();
+  const left = (why) => {
+    log(`  signs not translated into ${dir.language}: ${why}`);
+    return new Map();
+  };
+  const { signs, anthropicKey, monthlyLimitUsd } = config.translate;
+  if (!signs || !anthropicKey || monthlyLimitUsd === 0) return left('sign translation is off or not set up');
+  try {
+    const key = `translate:signs:v1:${to}:${sha1(JSON.stringify(wanted))}`;
+    const { files, hit } = await cached(key, async () => {
+      const hold = await checkLimit(wanted, dir, [[0, wanted.length]], false, true);
+      try {
+        const done = await askSigns(wanted, dir, title, hold);
+        return [{ name: 'signs.json', data: Buffer.from(JSON.stringify(done)) }];
+      } finally {
+        hold.release();
+      }
+    }, { cacheOnly: cachedOnly });
+    const done = new Map(JSON.parse(files[0].data.toString('utf8')));
+    log(`  signs: ${done.size} of ${wanted.length} translated into ${dir.language}${hit ? ' (cached)' : ''}`);
+    return done;
+  } catch (e) {
+    return left(e.code === 'NOT_CACHED' ? 'this search never translates' : e.message);
+  }
 }

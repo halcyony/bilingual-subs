@@ -11,10 +11,12 @@ import { getBuffer } from './http.js';
 
 const LIST_URL = 'https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json';
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const RETRY_AFTER_MS = 10 * 60 * 1000;
 const listFile = () => path.join(config.cacheDir || config.resultsDir, 'anime-list-full.json');
 
 let maps = null; // { kitsu: Map, mal: Map }
 let loading = null;
+let failed = null; // { at, error }: no list to be had, not tried again for a while
 
 function index(list) {
   const kitsu = new Map();
@@ -83,12 +85,14 @@ function refreshLater(log) {
 
 async function getMaps(log) {
   if (maps) return maps;
+  if (failed && Date.now() - failed.at < RETRY_AFTER_MS) throw failed.error;
   loading ??= load(log).then((m) => {
     maps = m;
     refreshLater(log);
     return m;
   }).catch((e) => {
     loading = null;
+    failed = { at: Date.now(), error: e };
     throw e;
   });
   return loading;

@@ -811,11 +811,20 @@ async function checkEpisodeTitle(results, { imdbId, season, episode, release, me
   if (!other) return null; // unknown: no evidence of a mismatch
   const label = (n) => `S${String(season).padStart(2, '0')}E${String(n).padStart(2, '0')}`;
   let season_ = [];
-  try {
-    season_ = await opensubtitles.seasonEpisodeTitles({ imdbId, season }, log);
-  } catch (e) {
-    trouble.push(`opensubtitles season search: ${e.message}`);
-    log(`[opensubtitles] season search failed: ${e.message}`);
+  // Without the season's list there is no subtitle at all, so it is asked for
+  // twice. The files at hand are not used instead: they are of another episode.
+  for (let last = false; ; last = true) {
+    try {
+      season_ = await opensubtitles.seasonEpisodeTitles({ imdbId, season }, log);
+      break;
+    } catch (e) {
+      log(`[opensubtitles] season search failed: ${e.message}`);
+      if (last) {
+        trouble.push(`opensubtitles season search: ${e.message}`);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, SEASON_RETRY_MS));
+    }
   }
   const hit = season_.find((s) => s.episode !== episode && episodeTitlesMatch(wanted, s.title, shows([...names, s.showTitle])) === true);
   if (hit) {
@@ -832,6 +841,7 @@ async function checkEpisodeTitle(results, { imdbId, season, episode, release, me
   return { notFound: true };
 }
 
+const SEASON_RETRY_MS = 2000;
 const DIALOGUE_DOWNLOADS = 3; // per job, for the dialogue check
 const DIALOGUE_SEARCHES = 2 * DIALOGUE_DOWNLOADS;
 

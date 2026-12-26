@@ -39,6 +39,36 @@ const POSITION = new RegExp(`\\\\(?:pos|move)\\s*\\(${NUMBER},${NUMBER}`);
 // SSA numbers the alignment differently: 1-3 bottom, 5-7 top, 9-11 middle.
 export const fromSsaAlignment = (a) => (a >= 9 ? a - 5 : a >= 5 ? a + 2 : a);
 
+// "a, b, c" after "Format:" as field names.
+export const fieldNames = (line) => line.replace(/^format\s*:/i, '').split(',').map((s) => s.trim().toLowerCase());
+
+// The picture size and styles an ASS file or track says it uses:
+// { res: { x, y }, styles: Map(name -> { alignment (1 to 9), marginL, marginR, marginV }) }.
+export function assHeader(text) {
+  const styles = new Map();
+  const size = {};
+  let format = null;
+  let section = '';
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^\[.*\]$/.test(line)) section = line.toLowerCase();
+    if (section === '[events]') continue;
+    const m = line.match(/^PlayRes([XY])\s*:\s*(\d+)/i);
+    if (m) size[m[1].toLowerCase()] = Number(m[2]);
+    if (!/styles\]$/.test(section)) continue;
+    if (/^format\s*:/i.test(line)) format = fieldNames(line);
+    else if (/^style\s*:/i.test(line) && format) {
+      const parts = line.replace(/^style\s*:/i, '').split(',').map((s) => s.trim());
+      const get = (k) => Number(parts[format.indexOf(k)]) || 0;
+      const alignment = get('alignment');
+      styles.set(parts[format.indexOf('name')], { alignment: section === '[v4 styles]' ? fromSsaAlignment(alignment) : alignment, marginL: get('marginl'), marginR: get('marginr'), marginV: get('marginv') });
+    }
+  }
+  const x = size.x || (size.y ? Math.round((size.y * 4) / 3) : DEFAULT_RES.x);
+  const y = size.y || (size.x ? Math.round((size.x * 3) / 4) : DEFAULT_RES.y);
+  return { res: { x, y }, styles };
+}
+
 function alignmentOf(raw, style) {
   const an = raw.match(/\\an([1-9])/);
   if (an) return Number(an[1]);

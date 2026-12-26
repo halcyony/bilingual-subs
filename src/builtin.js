@@ -478,13 +478,13 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
     net.done();
   }
 
-  // Which ASS lines are dialogue and which are signs, from all read so far. The
-  // track's header is not read, so the picture size is worked out from the
-  // positions. A cue of an earlier run that is among these lines is judged anew.
+  // Which ASS lines are dialogue and which are signs, from all read so far. Where
+  // the track's header is not known (mkv.js), the picture size is worked out
+  // from the positions. A cue of an earlier run that is among these lines is judged anew.
   let signs = [];
   let all = cues;
   if (ASS.has(track.codec)) {
-    const split = splitAss(assLines, { res: null });
+    const split = splitAss(assLines, { res: track.ass?.res ?? null, styles: new Map(track.ass?.styles) });
     signs = split.signs;
     const known = new Set(assLines.map((l) => `${l.start} ${l.text}`));
     all = [...cues.filter((c) => !known.has(`${c.start} ${c.text}`)), ...split.dialogue.map(({ start, end, text }) => ({ start, end, text }))];

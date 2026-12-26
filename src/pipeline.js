@@ -23,7 +23,8 @@ import { addParts } from './parts.js';
 import { cleanCues } from './clean.js';
 import { readable } from './layout.js';
 import { consistentNames } from './characters.js';
-import { mergeBilingual, normaliseBilingual } from './merge.js';
+import { chineseLines, mergeBilingual, normaliseBilingual } from './merge.js';
+import { combineSigns, retime, shiftSigns } from './signs.js';
 import { absoluteEpisodeOf, distinctiveWords, episodeTitleOf, episodeTitlesMatch, episodeTitleWords, isEpisode, isYouTube, wordCounts, pickEpisodeFiles, runningTotal, videoLabel } from './episode.js';
 import { looksLikeSubtitle } from './archive.js';
 import { translateCues, translationConfigured, LIMIT_REACHED } from './translate.js';
@@ -283,6 +284,7 @@ export async function downloadAndAnalyse(r, ctx) {
       fileName: f.name,
       encoding,
       cues,
+      ...(cues.signs ? { signs: cues.signs } : {}),
       lang: cls.lang,
       langStats: cls,
       script: script.script,
@@ -548,6 +550,7 @@ function insideFiles(text, exclude, log) {
     out[side] = {
       id, provider: 'builtin', side, labelLang: side === 'en' ? 'en' : 'zh', byId: true,
       flags: {}, releases: [], downloads: 0, ai: null, hash, cues,
+      ...(text[side].signs?.length ? { signs: text[side].signs } : {}),
       lang: cls.lang, langStats: cls, script: script.script, t2sRatio: script.t2sRatio,
       release: { score: 1, why: ['inside the video'], hashMatch: true },
     };
@@ -590,7 +593,7 @@ async function bilingualOnVideo(chinese, lines, count, view) {
 // { rebuild, ruler, timing }. A translation (`translation`: its cues before the
 // layout) is never rebuilt, as a rebuild does not translate: it is corrected
 // here, and `srt` is then what to save instead.
-async function judgeLate(state, { served, reference = null, english = [], translation = null, easyReading, log }) {
+async function judgeLate(state, { served, reference = null, english = [], translation = null, signs = [], easyReading, log }) {
   try {
     const ruler = await state.promise;
     const lines = linesOf(ruler, log);
@@ -603,7 +606,7 @@ async function judgeLate(state, { served, reference = null, english = [], transl
       const winner = (await onRuler(translation, lines, view, true)).sort(betterOnRuler)[0];
       const timing = timingOf(ruler, winner.m);
       log(`== Timing: ${describeRuler(timing)}`);
-      return { rebuild: false, ruler, timing, ...(winner.altered ? { srt: toSrt(finishTranslation(winner.cues, log)) } : {}) };
+      return { rebuild: false, ruler, timing, ...(winner.altered ? { srt: toSrt(finishTranslation(winner.cues, log)), signs: retime(signs, translation, winner.cues) } : {}) };
     }
     const timing = timingOf(ruler, await measureOnVideo(lines, served));
     log(`== Timing: ${describeRuler(timing)}`);
@@ -702,6 +705,19 @@ async function otherSpeedReference({ reference, english, chinese, alignRest, log
   return null;
 }
 
+// The signs of a result (signs.js), both lists already in its timing: `own`
+// from the Chinese file, `english` from the English one. Of the Chinese file's
+// only those in Chinese count as Chinese; its others stand in where there are
+// no English ones. `script` is the Chinese file's.
+function signsOf(own = [], english = [], script = null) {
+  const zh = own.flatMap((s) => {
+    const text = chineseLines(s.text);
+    return text ? [{ ...s, text: config.toSimplified && script === 'traditional' ? toSimplified(text) : text }] : [];
+  });
+  const en = english.length ? english : own.filter((s) => !chineseLines(s.text));
+  return combineSigns(zh, en);
+}
+
 // English lines the chosen Chinese file left out, filled from the other human
 // Chinese files already downloaded (fill.js). Only files whose timing fits the
 // reference are used; one that was not aligned yet is aligned first.
@@ -751,7 +767,8 @@ async function otherVersion({ out, skip, english, chinese, rejected, soundTags, 
         if (a.timing.kind === 'drift' && (!a.timing.fixed || rejected.includes(c))) continue;
         const cues = c.lang === 'bilingual' ? normaliseBilingual(a.cues) : mergeBilingual(a.cues, other.cues, { soundTags });
         log(`== Second entry: the version of ${other.id} (${other.cues.length} cues) with ${c.id}`);
-        return config.toSimplified && c.script === 'traditional' ? cues.map((q) => ({ ...q, text: toSimplified(q.text) })) : cues;
+        const signs = signsOf(retime(c.signs, c.cues, a.cues), other.signs, c.script);
+        return { cues: config.toSimplified && c.script === 'traditional' ? cues.map((q) => ({ ...q, text: toSimplified(q.text) })) : cues, signs };
       }
     } catch (e) {
       log(`  no second version from ${other.id}: ${e.message}`);
@@ -794,11 +811,20 @@ async function checkEpisodeTitle(results, { imdbId, season, episode, release, me
   if (!other) return null; // unknown: no evidence of a mismatch
   const label = (n) => `S${String(season).padStart(2, '0')}E${String(n).padStart(2, '0')}`;
   let season_ = [];
-  try {
-    season_ = await opensubtitles.seasonEpisodeTitles({ imdbId, season }, log);
-  } catch (e) {
-    trouble.push(`opensubtitles season search: ${e.message}`);
-    log(`[opensubtitles] season search failed: ${e.message}`);
+  // Without the season's list there is no subtitle at all, so it is asked for
+  // twice. The files at hand are not used instead: they are of another episode.
+  for (let last = false; ; last = true) {
+    try {
+      season_ = await opensubtitles.seasonEpisodeTitles({ imdbId, season }, log);
+      break;
+    } catch (e) {
+      log(`[opensubtitles] season search failed: ${e.message}`);
+      if (last) {
+        trouble.push(`opensubtitles season search: ${e.message}`);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, SEASON_RETRY_MS));
+    }
   }
   const hit = season_.find((s) => s.episode !== episode && episodeTitlesMatch(wanted, s.title, shows([...names, s.showTitle])) === true);
   if (hit) {
@@ -815,6 +841,7 @@ async function checkEpisodeTitle(results, { imdbId, season, episode, release, me
   return { notFound: true };
 }
 
+const SEASON_RETRY_MS = 2000;
 const DIALOGUE_DOWNLOADS = 3; // per job, for the dialogue check
 const DIALOGUE_SEARCHES = 2 * DIALOGUE_DOWNLOADS;
 
@@ -945,8 +972,10 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
   const { ruler, late } = await waitRuler();
   const lines = linesOf(ruler, log);
   let timing = null;
+  let signs = signsOf([], reference.signs);
   if (lines) {
     const winner = (await onRuler(out, lines, (cues) => readable(cues, () => {}, easyReading), true)).sort(betterOnRuler)[0];
+    signs = retime(signs, out, winner.cues);
     out = winner.cues;
     timing = timingOf(ruler, winner.m);
     log(`== Timing: ${describeRuler(timing)}`);
@@ -955,6 +984,7 @@ async function machineTranslated({ english, orig, meta, candidates, trouble, log
   return {
     srt: toSrt(finishTranslation(out, log)),
     cues: out,
+    ...(signs.length ? { signs } : {}),
     rulerLate: late,
     timing,
     altSrt: null,
@@ -1188,7 +1218,7 @@ export async function run(options) {
     if (!translated) throw noSubtitles(trouble);
     if (!translated.srt) return translated;
     const { cues, rulerLate, ...result } = translated;
-    if (rulerLate) result.late = judgeLate(rulerState, { translation: cues, easyReading, log });
+    if (rulerLate) result.late = judgeLate(rulerState, { translation: cues, signs: result.signs, easyReading, log });
     return result;
   };
   if (!chinese.length) return lastResort();
@@ -1398,6 +1428,8 @@ export async function run(options) {
     // Where the output sits relative to the English reference's timing: 0 unless
     // a bilingual file is kept in its own (shifted) timing below.
     let outOffsetMs = 0;
+    // The Chinese file's times as used, for its signs.
+    let used = best.alignment?.cues || best.cues;
     if (best.lang === 'bilingual') {
       mode = 'bilingual';
       let cues = best.cues;
@@ -1412,6 +1444,7 @@ export async function run(options) {
         log(`\n  bilingual file timing left as is (${t.kind}${t.fixed ? '' : ', not correctable'}; English reference is not a better release match)`);
         outOffsetMs = -best.alignment.medianShiftMs;
       }
+      used = cues;
       out = normaliseBilingual(cues);
     } else if (refCues) {
       mode = 'merged';
@@ -1427,7 +1460,12 @@ export async function run(options) {
       out = out.map((c) => ({ ...c, text: toSimplified(c.text) }));
       log('\n  converted from Traditional to Simplified Chinese');
     }
-    return { best, out, mode, outOffsetMs };
+    // The signs of the English file in use, else of the video's own English
+    // track, in the output's timing.
+    let english = referenceFile?.signs && reference ? retime(referenceFile.signs, referenceFile.cues, reference.cues) : [];
+    if (!english.length) english = inside.en?.signs || [];
+    const signs = signsOf(retime(best.signs, best.cues, used), shiftSigns(english, outOffsetMs), best.script);
+    return { best, out, mode, outOffsetMs, signs };
   };
 
   // With a ruler the finished subtitle is measured before it is served; one
@@ -1450,7 +1488,7 @@ export async function run(options) {
       log(`  ${c.id}: not right on the video`);
     }
     const winner = tried.sort(betterOnRuler)[0];
-    built = { ...winner.made, out: winner.cues, outOffsetMs: winner.made.outOffsetMs + winner.byMs };
+    built = { ...winner.made, out: winner.cues, outOffsetMs: winner.made.outOffsetMs + winner.byMs, signs: retime(winner.made.signs, winner.made.out, winner.cues) };
     if (winner.altered) log(`== Corrected to the video's own times (moved by ${(winner.byMs / 1000).toFixed(2)}s at the middle)`);
     timing = timingOf(first.ruler, winner.m);
     log(`== Timing: ${describeRuler(timing)}`);
@@ -1479,7 +1517,12 @@ export async function run(options) {
   // except for the next episode prepared ahead (`askNames`).
   const names = { ...video, log, human: !best.ai, script: config.toSimplified ? null : best.script };
   const shown = readable(await consistentNames(tidy(out), { ...names, ask: askNames }), log, easyReading);
-  const shownSecond = second && readable(await consistentNames(tidy(second), { ...names, ask: false }), undefined, easyReading);
+  const shownSecond = second && readable(await consistentNames(tidy(second.cues), { ...names, ask: false }), undefined, easyReading);
+  // Adverts and credits come as signs too.
+  const tidySigns = (list) => (config.cleanLines && list.length ? cleanCues(list).cues : list);
+  const signs = tidySigns(built.signs);
+  const altSigns = second ? tidySigns(second.signs) : alt ? shiftSigns(signs, alt.shiftMs) : [];
+  if (signs.length) log(`== Signs: ${signs.length} kept apart from the dialogue`);
   // Built once more when a site left behind has answered, or when the ruler,
   // come late, says so.
   let after = null;
@@ -1493,6 +1536,8 @@ export async function run(options) {
   }
   return {
     srt: toSrt(shown),
+    ...(signs.length ? { signs } : {}),
+    ...(altSigns.length ? { altSigns } : {}),
     timing,
     altSrt: second ? toSrt(shownSecond) : alt ? toSrt(shown.map((c) => ({ ...c, start: c.start + alt.shiftMs, end: c.end + alt.shiftMs }))) : null,
     altShiftMs: second ? null : alt?.shiftMs ?? null,

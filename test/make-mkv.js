@@ -59,7 +59,7 @@ const positionElement = (id, n) => {
 };
 
 export function trackEntry(t) {
-  const parts = [uintElement(0xd7, t.n), uintElement(0x83, t.type ?? 0x11), stringElement(0x86, t.codec ?? 'S_TEXT/UTF8')];
+  const parts = [uintElement(0xd7, t.n), uintElement(0x83, t.type ?? 0x11), stringElement(0x86, t.codec ?? 'S_TEXT/UTF8'), ...(t.header ? [element(0x63a2, Buffer.from(t.header))] : [])];
   if (t.language !== undefined) parts.push(stringElement(0x22b59c, t.language));
   if (t.ietf !== undefined) parts.push(stringElement(0x22b59d, t.ietf));
   if (t.name !== undefined) parts.push(stringElement(0x536e, t.name));

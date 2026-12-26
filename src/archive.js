@@ -23,6 +23,16 @@ const is7z = (b) => b.length > 6 && b[0] === 0x37 && b[1] === 0x7a && b[2] === 0
 // not a subtitle, or is an archive made to unpack to something huge.
 const fits = (bytes) => !(bytes > config.maxSubtitleBytes);
 
+// An archive made to fill memory or disk is refused before anything is
+// unpacked, by what its own listing declares. A season pack has at most some
+// 500 entries, a few hundred KB each.
+const MAX_ENTRIES = 1000;
+const MAX_UNPACKED_FILES = 40; // all entries together, in per-file limits (200 MB)
+function refuseHuge(entries, bytes) {
+  if (entries > MAX_ENTRIES) throw new Error(`archive refused: more than ${MAX_ENTRIES} entries`);
+  if (bytes > config.maxSubtitleBytes * MAX_UNPACKED_FILES) throw new Error(`archive refused: unpacks to ${bytes} bytes`);
+}
+
 // Chinese zips often store names in GBK without the UTF-8 flag, and adm-zip
 // reads every name as UTF-8, so "第06集.srt" comes out as garbage and no
 // longer matches the episode. A name that is not valid UTF-8 is read as GBK.
@@ -40,8 +50,11 @@ function zipEntryName(entry) {
 export async function extractArchive(name, buf) {
   if (isZip(buf)) {
     const zip = new AdmZip(buf);
-    return zip
-      .getEntries()
+    // The count first: reading the list of a huge one already costs memory.
+    refuseHuge(zip.getEntryCount(), 0);
+    const entries = zip.getEntries();
+    refuseHuge(entries.length, entries.reduce((n, e) => n + e.header.size, 0));
+    return entries
       .map((e) => ({ e, name: zipEntryName(e) }))
       .filter(({ e, name }) => !e.isDirectory && isSubtitleName(name) && fits(e.header.size))
       .map(({ e, name }) => ({ name, data: e.getData() }))
@@ -50,6 +63,14 @@ export async function extractArchive(name, buf) {
   if (isRar(buf)) {
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     const extractor = await createExtractorFromData({ data: ab });
+    // Read to the end, which also closes the archive.
+    let entries = 0;
+    let bytes = 0;
+    for (const h of extractor.getFileList().fileHeaders) {
+      entries++;
+      bytes += h.unpSize;
+    }
+    refuseHuge(entries, bytes);
     const { files } = extractor.extract({ files: (h) => !h.flags.directory && isSubtitleName(h.name) && fits(h.unpSize) });
     return [...files].map((f) => ({ name: f.fileHeader.name, data: Buffer.from(f.extraction) }));
   }
@@ -57,9 +78,29 @@ export async function extractArchive(name, buf) {
   return fits(buf.length) ? [{ name, data: buf }] : [];
 }
 
+// Lists the archive (nothing is unpacked) and refuses a huge one. A separate
+// instance, as one is not made to be run twice.
+async function check7z(buf) {
+  let listing = false;
+  let entries = 0;
+  let bytes = 0;
+  const print = (line) => {
+    // What is above the dashes describes the archive file itself.
+    if (line.startsWith('----------')) listing = true;
+    else if (!listing) return;
+    else if (line.startsWith('Path = ')) entries++;
+    else if (line.startsWith('Size = ')) bytes += Number(line.slice(7)) || 0;
+  };
+  const sz = await SevenZip({ print, printErr: () => {} });
+  sz.FS.writeFile('/in.7z', new Uint8Array(buf));
+  sz.callMain(['l', '-slt', '/in.7z']);
+  refuseHuge(entries, bytes);
+}
+
 // 7-Zip compiled to WASM: runs inside Node, nothing installed on the system.
 // A fresh instance per archive, since the emscripten FS is global state.
 async function extract7z(buf) {
+  await check7z(buf);
   const sz = await SevenZip({ print: () => {}, printErr: () => {} });
   sz.FS.mkdir('/work');
   sz.FS.writeFile('/work/in.7z', new Uint8Array(buf));

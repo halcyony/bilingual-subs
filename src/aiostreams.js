@@ -27,10 +27,17 @@ export function baseOf(link) {
 async function getJson(url, timeoutMs) {
   const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const text = await res.text();
-  if (text.length > MAX_BYTES) throw new Error('answer too large');
-  return JSON.parse(text);
+  // Counted while it arrives; leaving the loop early cancels the rest.
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_BYTES) throw new Error('answer too large');
+    chunks.push(chunk);
+  }
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
 }
+
 // What may be logged about a failure.
 const reason = (e) => (/^HTTP \d+$|^answer too large$/.test(e.message) ? e.message : e.name === 'TimeoutError' ? 'timed out' : e.name === 'SyntaxError' ? 'not JSON' : e.cause?.code || 'no connection');
 

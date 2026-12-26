@@ -13,6 +13,7 @@ import { LIMIT_REACHED } from './translate.js';
 import { findRuler as rulerOfCopy, readerFor, chooseTrack } from './ruler.js';
 import { readText, usable } from './builtin.js';
 import { classify } from './detect.js';
+import { signsFileOf } from './signs.js';
 
 // Finished subtitles are stored on disk per (IMDb id, release filename), so a
 // movie is only searched once. Failures are remembered for a while so a movie
@@ -130,6 +131,26 @@ async function writeAtomic(file, data, tmp = `${file}.tmp`) {
 let writes = 0;
 const writeJson = (file, value) => writeAtomic(file, JSON.stringify(value), `${file}.${++writes}.tmp`);
 
+// The signs (signs.js) of a saved subtitle are kept beside it, so that every
+// entry can be made from the saved copy. No file: no signs. Written before the
+// subtitle, which is what says a result is there.
+async function writeSigns(srtFile, signs) {
+  if (signs?.length) await writeJson(signsFileOf(srtFile), signs);
+  else await rm(signsFileOf(srtFile), { force: true });
+}
+export async function readSigns(srtFile) {
+  try {
+    const signs = JSON.parse(await readFile(signsFileOf(srtFile), 'utf8'));
+    return Array.isArray(signs) ? signs : [];
+  } catch {
+    return [];
+  }
+}
+const removeSubtitle = async (srtFile) => {
+  await rm(srtFile, { force: true });
+  await rm(signsFileOf(srtFile), { force: true });
+};
+
 // Fields not given here are kept from the meta already there.
 async function writeMeta(key, changes) {
   let old = {};
@@ -143,7 +164,7 @@ async function writeMeta(key, changes) {
 // (which goes by it) does not delete it as unused.
 const touch = async (key) => {
   const now = new Date();
-  for (const f of [srtPath(key), altPath(key), nextPath(key)]) await utimes(f, now, now).catch(() => {});
+  for (const f of [srtPath(key), altPath(key), nextPath(key)].flatMap((s) => [s, signsFileOf(s)])) await utimes(f, now, now).catch(() => {});
 };
 
 async function slot() {
@@ -231,7 +252,7 @@ async function storedText(video, filename, size) {
     const file = textFile(video, filename, size, lang);
     const state = await readJson(file);
     if (!state?.usable || !state.cues?.length) continue;
-    out[lang] = { cues: state.cues };
+    out[lang] = { cues: state.cues, ...(state.signs ? { signs: state.signs } : {}) };
     const now = new Date();
     await utimes(file, now, now).catch(() => {});
   }
@@ -296,11 +317,13 @@ async function sideText(lang, ruler, video, filename, size, log, open = {}) {
       }
     };
     const started = Date.now();
-    const got = await readText(gentle, track, { ...textOptions, have: state.cues || [], log: (l) => log(`${labelOf(video, filename)} ${l}`) });
+    const got = await readText(gentle, track, { ...textOptions, have: state.cues || [], haveRaw: state.raw || [], log: (l) => log(`${labelOf(video, filename)} ${l}`) });
     const total = track.events.length;
     state = {
       ...state,
       cues: got.cues,
+      signs: got.signs,
+      raw: got.raw,
       missing: got.missing,
       // Every line was tried, but some requests failed: worth another try.
       complete: got.complete && (!failed || usable(got, track)),
@@ -476,10 +499,13 @@ async function save(key, result, video, filename) {
   await mkdir(config.resultsDir, { recursive: true });
   // What was second best belongs to the result being replaced.
   builds.set(key, (builds.get(key) || 0) + 1);
-  await rm(nextPath(key), { force: true });
+  await removeSubtitle(nextPath(key));
   await rm(nextFailPath(key), { force: true });
-  if (result.altSrt) await writeAtomic(altPath(key), result.altSrt);
-  else await rm(altPath(key), { force: true });
+  if (result.altSrt) {
+    await writeSigns(altPath(key), result.altSigns);
+    await writeAtomic(altPath(key), result.altSrt);
+  } else await removeSubtitle(altPath(key));
+  await writeSigns(srtPath(key), result.signs);
   await writeAtomic(srtPath(key), result.srt);
   await writeMeta(key, { degraded: Boolean(result.degraded), mode: result.mode, zh: result.mode === 'translated' ? null : result.chosen?.id ?? null, zhHash: result.mode === 'translated' ? null : result.chosen?.hash ?? null, clean: !result.degraded, video: videoKey(video), filename: filename || null, matchedAs: result.matchedAs || null, timing: result.timing || null, text: result.builtin || null, textChecked: undefined, englishFits: result.englishFits ?? null, ...(result.videoSize ? { videoSize: result.videoSize } : {}) });
   await rm(failPath(key), { force: true });
@@ -771,9 +797,10 @@ async function searchNext(key, video, filename, log, resumed) {
     if (!result?.srt || result.mode === 'would-translate') return await noNext(key, Boolean(result?.trouble?.length));
     // Made for a result that has been replaced: not kept.
     if (builds.get(key) !== build) return { ok: false, again: true };
+    await writeSigns(nextPath(key), result.signs);
     await writeAtomic(nextPath(key), result.srt);
     if (builds.get(key) !== build) {
-      await rm(nextPath(key), { force: true });
+      await removeSubtitle(nextPath(key));
       return { ok: false, again: true };
     }
     await recordJob(video, filename, { result, seen, another: zh });
@@ -849,6 +876,7 @@ export function refreshIfStale(video, filename, log = console.log, file = {}, af
               await rm(tmp, { force: true });
               return false;
             }
+            await writeSigns(srtPath(key), left.signs);
             await rename(tmp, srtPath(key));
             log(`${labelOf(video, filename)} saved subtitle moved to the video's own times`);
           }
@@ -1000,7 +1028,7 @@ function rebuildTitle(video, wanted, log) {
     await Promise.allSettled(before);
     for (const { key, meta } of await savedFor(video)) {
       // A "try next" file may have been made from the reported one.
-      await rm(nextPath(key), { force: true });
+      await removeSubtitle(nextPath(key));
       await rm(nextFailPath(key), { force: true });
       if (!wanted(key, meta)) continue;
       await refreshing.get(key);

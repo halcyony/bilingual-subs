@@ -7,6 +7,7 @@
 // hold the stream's address.
 import { inflateSync } from 'node:zlib';
 import { classify } from './detect.js';
+import { splitAss } from './signs.js';
 
 const CODECS = new Set(['S_TEXT/UTF8', 'S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/WEBVTT']);
 const AT_ONCE = 2;
@@ -126,8 +127,6 @@ function clusterHead(buf) {
 // --- text ---
 
 const BROKEN = /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]/;
-const SIGN_STYLE = /sign|karaoke|kara\b|romaji|lyric|song|opening|ending|(^|[-_ ])(op|ed)($|[-_ ])/i;
-const SIGN_TAGS = /\\(pos|move|org)\s*\(|\\(k|K|kf|ko)\d|\\p[1-9]/;
 const ENTITIES = { amp: '&', lt: '<', gt: '>', nbsp: ' ', lrm: '', rlm: '' };
 
 const tidy = (text) => text
@@ -137,8 +136,11 @@ const tidy = (text) => text
   .filter(Boolean)
   .join('\n');
 
-// The words of one block: '' for a line left out on purpose (sign, karaoke,
-// drawing, empty), null when it is garbled.
+const ASS = new Set(['S_TEXT/ASS', 'S_TEXT/SSA']);
+
+// The words of one block: '' for an empty line, null when it is garbled. An
+// ASS line comes as { style, effect, raw, text, margins }, since which lines
+// are dialogue is only known from the whole track (signs.js).
 function textOf(payload, track) {
   let text;
   try {
@@ -150,13 +152,13 @@ function textOf(payload, track) {
     return null;
   }
   if (BROKEN.test(text)) return null;
-  if (track.codec === 'S_TEXT/ASS' || track.codec === 'S_TEXT/SSA') {
+  if (ASS.has(track.codec)) {
     // ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     const fields = text.split(',');
     if (fields.length < 9) return null;
     const body = fields.slice(8).join(',');
-    if (SIGN_STYLE.test(fields[2]) || /^\s*(fx|karaoke)/i.test(fields[7]) || SIGN_TAGS.test(body)) return '';
-    return tidy(body.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' '));
+    const words = tidy(body.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' '));
+    return words && { style: fields[2], marginL: fields[4], marginR: fields[5], marginV: fields[6], effect: fields[7], raw: body, text: words };
   }
   if (track.codec === 'S_TEXT/WEBVTT') {
     return tidy(text.replace(/<[^<>]*>/g, '').replace(/&(amp|lt|gt|nbsp|lrm|rlm);/g, (_, name) => ENTITIES[name]));
@@ -244,11 +246,13 @@ function gentle(read, { signal, paceMs, sleep, log }) {
   return { request, done };
 }
 
-// Resolves to { cues: [{ start, end, text }], complete, missing }. `have` takes
-// the cues of an earlier, unfinished run. `complete` is false when it stopped
+// Resolves to { cues: [{ start, end, text }], complete, missing }, and for an
+// ASS track `signs` when it has any (signs.js) and, unless every line was read,
+// `raw`: its lines as read. `have` and `haveRaw` take the cues and `raw` of an
+// earlier, unfinished run. `complete` is false when it stopped
 // before every line was tried; `missing` counts the lines not read.
 // `sleep` stands in for the waits after a refusal (tests).
-export async function readText(read, track, { log, signal, paceMs = 150, have = [], onProgress, sleep } = {}) {
+export async function readText(read, track, { log, signal, paceMs = 150, have = [], haveRaw = [], onProgress, sleep } = {}) {
   const events = track.events;
   const total = events.length;
   if (track.kind !== 'text' || !CODECS.has(track.codec)) return { cues: [...have], complete: false, missing: total };
@@ -260,6 +264,7 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
   const here = count(events, 'startMs');
   const todo = events.map((event, i) => ({ event, next: events[i + 1] })).filter(({ event }) => !((read0.get(event.startMs) || 0) >= here.get(event.startMs)));
   const cues = [...have];
+  const assLines = [...haveRaw];
 
   let got = total - todo.length;
   let done = got;
@@ -293,7 +298,8 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
     got++;
     if (!text) return;
     const end = event.endMs ?? (block.duration ? event.startMs + block.duration : Math.min(event.startMs + DEFAULT_MS, next?.startMs > event.startMs ? next.startMs : Infinity));
-    cues.push({ start: event.startMs, end, text });
+    if (typeof text === 'string') cues.push({ start: event.startMs, end, text });
+    else assLines.push({ start: event.startMs, end, ...text });
   };
 
   const heads = new Map(); // clusterPos -> promise of its head
@@ -472,9 +478,21 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
     net.done();
   }
 
+  // Which ASS lines are dialogue and which are signs, from all read so far. Where
+  // the track's header is not known (mkv.js), the picture size is worked out
+  // from the positions. A cue of an earlier run that is among these lines is judged anew.
+  let signs = [];
+  let all = cues;
+  if (ASS.has(track.codec)) {
+    const split = splitAss(assLines, { res: track.ass?.res ?? null, styles: new Map(track.ass?.styles) });
+    signs = split.signs;
+    const known = new Set(assLines.map((l) => `${l.start} ${l.text}`));
+    all = [...cues.filter((c) => !known.has(`${c.start} ${c.text}`)), ...split.dialogue.map(({ start, end, text }) => ({ start, end, text }))];
+  }
+
   // Outline and fill layers repeat the same line.
   const seen = new Set();
-  const unique = cues
+  const unique = all
     .sort((a, b) => a.start - b.start || a.end - b.end)
     .filter((c) => {
       const key = `${c.start} ${c.end} ${c.text}`;
@@ -482,7 +500,8 @@ export async function readText(read, track, { log, signal, paceMs = 150, have = 
     });
   const missing = total - got;
   log?.(`Built-in text: ${got} of ${total} lines read${complete ? '' : ', unfinished'}`);
-  return { cues: unique, complete, missing };
+  const raw = assLines.length && (missing || !complete) ? [...new Map(assLines.map((l) => [JSON.stringify(l), l])).values()] : null;
+  return { cues: unique, complete, missing, ...(signs.length ? { signs } : {}), ...(raw ? { raw } : {}) };
 }
 
 const MIN_READ = 0.97;

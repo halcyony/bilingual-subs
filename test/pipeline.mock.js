@@ -151,6 +151,10 @@ globalThis.fetch = async (url, opts = {}) => {
       // A whole-season search: one English result per episode, on the pages
       // osSeasonPages lists (one page of every title when it is null).
       osCalls.season++;
+      if (osCalls.seasonFails > 0) {
+        osCalls.seasonFails--;
+        return new Response('busy', { status: 503 });
+      }
       const pages = osSeasonPages || [Object.keys(osTitles || {}).map(Number)];
       const page = Number(u.searchParams.get('page') || 1);
       const data = (pages[page - 1] || []).map((n) => ({ attributes: { subtitle_id: `s${n}`, language: 'en', files: [{ file_id: 11 }], ...feature(n) } }));
@@ -399,6 +403,13 @@ await qualityCase('wrong-episode', async () => {
   assert.ok(osCalls.episodes.includes(6), 'the providers are searched again with the title\'s number');
   assert.ok(out.includes('episode title "paternity": S01E05 is "Occam\'s Razor", using S01E06'), out.filter((l) => /episode title/.test(l)).join('\n'));
 });
+// OpenSubtitles fails on the season's list (and on http.js's own second try):
+// it is asked for again, or this play would get no subtitle.
+osCalls.seasonFails = 2;
+out = [];
+r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Paternity.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRP', log: (l) => out.push(l) });
+assert.match(r.chosen.id, /House\.S01E06\.chs\.srt$/, r.chosen.id);
+assert.ok(out.some((l) => /season search failed/.test(l)));
 // The title matches the number asked for: nothing changes, no season search.
 osCalls.season = 0;
 r = await run({ imdbId: 'tt0412142', season: 1, episode: 5, release: 'House.S01E05.Occams.Razor.1080p.WEB-DL', log: quiet });

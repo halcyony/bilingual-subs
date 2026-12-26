@@ -1,6 +1,7 @@
 // Reads an MKV's subtitle tracks and their times from the index ("Cues"),
 // without reading the video. All reading goes through the caller's `read`.
 import { Buffer } from 'node:buffer';
+import { assHeader } from './signs.js';
 
 const HEAD_BYTES = 700_000; // the first read: header, track list and usually more
 const STEP_BYTES = 64 * 1024; // the first read of an element found further on
@@ -13,7 +14,7 @@ const ID = {
   seekHead: 0x114d9b74, seek: 0x4dbb, seekId: 0x53ab, seekPosition: 0x53ac,
   info: 0x1549a966, scale: 0x2ad7b1, duration: 0x4489,
   tracks: 0x1654ae6b, track: 0xae, number: 0xd7, type: 0x83, forced: 0x55aa, hearingImpaired: 0x55ab,
-  codec: 0x86, language: 0x22b59c, ietf: 0x22b59d, name: 0x536e, defaultDuration: 0x23e383,
+  codec: 0x86, codecPrivate: 0x63a2, language: 0x22b59c, ietf: 0x22b59d, name: 0x536e, defaultDuration: 0x23e383,
   encodings: 0x6d80, encoding: 0x6240, encodingScope: 0x5032, encodingType: 0x5033,
   compression: 0x5034, algo: 0x4254, settings: 0x4255,
   cues: 0x1c53bb6b, cuePoint: 0xbb, cueTime: 0xb3, positions: 0xb7, cueTrack: 0xf7,
@@ -135,6 +136,16 @@ function encodingsOf(buf, element) {
   return result;
 }
 
+const MAX_STYLES = 300;
+// { res, styles: [[name, style]] }, plain so that it can be saved; null when it
+// is not a readable header (compressed, damaged).
+function trackHeader(bytes) {
+  const text = bytes.toString('utf8');
+  if (!/\[script info\]/i.test(text)) return null;
+  const { res, styles } = assHeader(text);
+  return { res, styles: [...styles].slice(0, MAX_STYLES) };
+}
+
 function readTracks(buf, element) {
   const tracks = new Map();
   let fps = null;
@@ -157,6 +168,12 @@ function readTracks(buf, element) {
     for (const child of children(buf, entry.data, entry.end)) if (child.id === ID.encodings) encoding = encodingsOf(buf, child);
     if (!encoding) continue;
     const name = f[ID.name] ?? '';
+    // An ASS track's header says how large its picture is and where its styles
+    // stand (signs.js). Only what is needed of it is kept.
+    let ass = null;
+    if (/^S_TEXT\/(ASS|SSA)$/.test(codec)) {
+      for (const child of children(buf, entry.data, entry.end)) if (child.id === ID.codecPrivate) ass = trackHeader(buf.subarray(child.data, child.end));
+    }
     tracks.set(n, {
       n,
       codec,
@@ -166,6 +183,7 @@ function readTracks(buf, element) {
       forced: f[ID.forced] === 1 || /forced|\bsigns\b/i.test(name),
       sdh: f[ID.hearingImpaired] === 1 || /\bsdh\b|\bcc\b|hearing|[([]hi[)\]]/i.test(name),
       ...encoding,
+      ...(ass ? { ass } : {}),
       events: [],
     });
   }

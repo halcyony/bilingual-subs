@@ -219,14 +219,14 @@ export function retime(signs, from, to) {
     const a = pairs[low - 1];
     const b = pairs[low];
     if (!a || !b) return (a || b).by + slope * (t - (a || b).at);
-    // A cut between the two: the nearer line's.
-    if (Math.abs(a.by - b.by) > 1000) return t - a.at < b.at - t ? a.by : b.by;
+    // A cut between the two (more than the change of speed explains): the nearer line's.
+    if (Math.abs(b.by - a.by - slope * (b.at - a.at)) > 1000) return t - a.at < b.at - t ? a.by : b.by;
     return a.by + ((b.by - a.by) * (t - a.at)) / (b.at - a.at || 1);
   };
   return signs.flatMap((s) => {
     const start = byAt(s.start);
     const end = byAt(s.end);
-    const moved = { ...s, start: Math.max(0, Math.round(s.start + start)), end: Math.round(s.end + (Math.abs(end - start) > 1000 ? start : end)) };
+    const moved = { ...s, start: Math.max(0, Math.round(s.start + start)), end: Math.round(s.end + (Math.abs(end - start - slope * (s.end - s.start)) > 1000 ? start : end)) };
     return moved.end > moved.start ? [moved] : [];
   });
 }

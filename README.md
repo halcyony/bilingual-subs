@@ -59,6 +59,7 @@ cp .env.example .env    # then fill in keys
 | `ANTHROPIC_API_KEY` | optional: translate with Claude when DeepL's allowance is used up or it fails (or alone, without DeepL) |
 | `TRANSLATE_MODEL` | Claude model for translation (default `claude-haiku-5-5`) |
 | `TRANSLATE_MONTHLY_LIMIT_USD` | spending cap on translation per calendar month, in US$ (default `2`; `0` = never translate; empty = no limit). The month's spend is kept in `logs/spend.json` |
+| `TRANSLATE_SIGNS` | `false` leaves on-screen signs that exist in one language only as they are (default on: translated with Claude, needs `ANTHROPIC_API_KEY`, inside the monthly limit) |
 | `TRANSLATE_CHUNK_LINES` | lines per request to Claude, 20 to 120 (default 40). Smaller ones finish sooner, as more run at once |
 
 Any provider without a key is skipped and logged as skipped.
@@ -134,7 +135,8 @@ How it behaves:
   apart from the dialogue. The ASS entries draw each at its own spot, smaller
   than the dialogue. SRT has no positions, so there a sign shows only while
   nobody speaks, for at least 0.7 s, and is left out otherwise. Fonts, colours
-  and rotation are not kept, and signs are not translated.
+  and rotation are not kept. A sign shows Chinese above English; one that only
+  one file has is translated (`TRANSLATE_SIGNS`).
 * A finished subtitle's label says `timing not checked` when it was not compared
   with the video's own subtitle times, and `timing may be off` when the
   comparison did not fit. A subtitle that passed says neither, and is not called

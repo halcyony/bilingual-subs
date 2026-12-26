@@ -84,6 +84,9 @@ export const config = {
     deeplKey: process.env.DEEPL_API_KEY || '',
     anthropicKey: process.env.ANTHROPIC_API_KEY || '',
     claudeModel: process.env.TRANSLATE_MODEL || 'claude-haiku-5-5',
+    // On-screen signs only one language has get the other one, by Claude, within
+    // the same cap. TRANSLATE_SIGNS=false turns it off.
+    signs: !/^(false|0|off|no)$/i.test(process.env.TRANSLATE_SIGNS || ''),
     // Lines per request to Claude. Smaller chunks finish sooner (more run at once).
     chunkLines: Math.min(120, Math.max(20, int(process.env.TRANSLATE_CHUNK_LINES, 40))),
     // Spending cap in US$ per calendar month (server time), kept in

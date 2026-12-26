@@ -160,7 +160,21 @@ async function checkLimit(lines, dir, jobs, withNotes) {
       running.add(next);
       return {
         paid: (usd) => { next.usd = Math.max(0, next.usd - usd); },
-        toClaude: () => { next.usd = estimate.claude; },
+        // Async: DeepL's spend is in the file now, so Claude's estimate is checked again.
+        toClaude: () => {
+          const again = spendQueue.then(async () => {
+            const spentNow = (await readSpend()).usd;
+            const rest = [...running].filter((r) => r !== next).reduce((n, r) => n + r.usd, 0);
+            if (limit != null && spentNow + rest + estimate.claude > limit) {
+              const e = new Error(`${LIMIT_REACHED}: US$${spentNow.toFixed(4)} of US$${limit} spent this month, Claude would take about US$${estimate.claude.toFixed(4)} more`);
+              e.code = 'TRANSLATE_LIMIT';
+              throw e;
+            }
+            next.usd = estimate.claude;
+          });
+          spendQueue = again.catch(() => {});
+          return again;
+        },
         release: () => running.delete(next),
       };
     }
@@ -337,7 +351,10 @@ function startsChineseLine(zhStart, zh) {
   const b = characters(zh);
   if (!b.length) return true;
   if (a.length < Math.min(2, b.length) || a.length > b.length) return false;
-  return a.every((c, k) => c === b[k]);
+  // The converter goes by word: 乾 in 乾隆 stays, alone it is 干. A start cut
+  // inside such a word matches the line's own first characters converted alone.
+  const alone = characters((String(zh ?? '').match(/[\p{L}\p{N}]/gu) ?? []).slice(0, a.length).join(''));
+  return a.every((c, k) => c === b[k] || c === alone[k]);
 }
 
 // An English line still in Chinese: any Han character in a line with no Latin
@@ -806,7 +823,7 @@ async function translateLines(key, lines, title, log, dir, show, part, hold) {
     } catch (e) {
       if (!config.translate.anthropicKey) throw e;
       log(`  DeepL ${e instanceof QuotaError ? 'allowance' : 'failed'}: ${e.message}; using ${config.translate.claudeModel}`);
-      hold.toClaude();
+      await hold.toClaude();
     }
   }
   // The notes are kept with the translation, so a cached one never pays for them again.

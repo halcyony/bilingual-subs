@@ -133,7 +133,8 @@ export async function notify(title, log) {
 
 async function run(log, now) {
   const { lastRun } = await readState();
-  if (now - lastRun < EVERY_MS) return null;
+  // A lastRun ahead of the clock was written while the clock was wrong.
+  if (now - lastRun < EVERY_MS && now >= lastRun) return null;
   // Saved first, so a restart does not start the day again.
   await change((s) => {
     s.lastRun = now;

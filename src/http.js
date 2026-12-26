@@ -27,12 +27,16 @@ async function attempt(url, opts, read) {
       headers: { 'User-Agent': config.userAgent, ...(fetchOpts.headers || {}) },
       signal: ctrl.signal,
     });
-    if (!res.ok) throw new HttpError(res.status, url, await res.text().catch(() => ''));
+    // An error page that stalls is a timeout, not a plain error answer.
+    if (!res.ok) throw new HttpError(res.status, url, await res.text().catch((e) => { if (ctrl.signal.aborted) throw e; return ''; }));
     return await read(res);
   } catch (e) {
+    const timedOut = e.name === 'AbortError' || ctrl.signal.aborted;
+    // A body not read to the end (a refusal by its announced size) is let go
+    // of, so its connection is not held until garbage collection.
+    ctrl.abort();
     if (e instanceof HttpError) throw e;
     // undici's "fetch failed" hides the real reason in `cause`.
-    const timedOut = e.name === 'AbortError' || ctrl.signal.aborted;
     const why = timedOut ? 'timed out' : e.cause?.code || e.cause?.message || e.message;
     const err = new Error(`${new URL(url).host}: ${why}`);
     err.timedOut = timedOut;
@@ -58,7 +62,11 @@ async function request(url, opts = {}, read) {
   }
 }
 
-export const getJson = (url, opts) => request(url, opts, (res) => res.json());
+// Read within the download size limit too (TextDecoder drops a BOM, as res.json() does).
+export const getJson = (url, opts = {}) => {
+  const { maxBytes = config.maxDownloadBytes, ...rest } = opts;
+  return request(url, rest, async (res) => JSON.parse(new TextDecoder().decode(await readLimited(res, url, maxBytes))));
+};
 
 // Reads a body up to `max` bytes, then gives up. A refusal is an HttpError
 // (413), so it is not retried: a second try would download the same thing.

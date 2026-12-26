@@ -12,19 +12,31 @@ function headers(extra = {}) {
 }
 
 // Logging in is optional; it raises the daily download quota.
+// A failed login is tried again after a while, and searches at the same time
+// share one login (a second one in the same second is throttled).
+const LOGIN_RETRY_MS = 15 * 60 * 1000;
+let loginRetryAt = 0;
+let loggingIn = null;
 async function ensureLogin(log) {
-  if (session || !config.opensubtitles.username || !config.opensubtitles.password) return;
-  try {
-    const res = await getJson(`${config.opensubtitles.baseUrl}/login`, {
-      method: 'POST',
-      headers: headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ username: config.opensubtitles.username, password: config.opensubtitles.password }),
-    });
-    session = { token: res.token, base: res.base_url ? `https://${res.base_url}/api/v1` : config.opensubtitles.baseUrl };
-  } catch (e) {
-    log(`[${NAME}] login failed, continuing anonymously: ${e.message}`);
-    session = { token: null, base: config.opensubtitles.baseUrl };
-  }
+  if (!config.opensubtitles.username || !config.opensubtitles.password) return;
+  if (session && (session.token || Date.now() < loginRetryAt)) return;
+  loggingIn ??= (async () => {
+    loginRetryAt = Date.now() + LOGIN_RETRY_MS;
+    try {
+      const res = await getJson(`${config.opensubtitles.baseUrl}/login`, {
+        method: 'POST',
+        headers: headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ username: config.opensubtitles.username, password: config.opensubtitles.password }),
+      });
+      session = { token: res.token, base: res.base_url ? `https://${res.base_url}/api/v1` : config.opensubtitles.baseUrl };
+    } catch (e) {
+      log(`[${NAME}] login failed, continuing anonymously: ${e.message}`);
+      session = { token: null, base: config.opensubtitles.baseUrl };
+    }
+  })().finally(() => {
+    loggingIn = null;
+  });
+  return loggingIn;
 }
 
 // Some shows (often anime) are filed with later seasons numbered by running

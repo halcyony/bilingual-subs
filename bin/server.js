@@ -8,11 +8,12 @@ import express from 'express';
 import { config } from '../src/config.js';
 import { buildAddon, requestContext, manifest } from '../src/addon.js';
 import { addonRouter } from '../src/router.js';
-import { ensure, ensureNext, isTranslating, jobKey, otherResult, resumeSearches, searchAgain, searchesSettled, stillImproving } from '../src/jobs.js';
+import { ensure, ensureNext, isTranslating, jobKey, otherResult, readSigns, resumeSearches, searchAgain, searchesSettled, stillImproving } from '../src/jobs.js';
 import { parse, toSrt } from '../src/subtitle.js';
 import { isYouTube, parseVideoId, videoLabel } from '../src/episode.js';
 import { chineseCues } from '../src/youtube.js';
 import { toAss } from '../src/ass.js';
+import { srtWithSigns } from '../src/signs.js';
 import { findAlass } from '../src/align.js';
 import { preloadAnimeList } from '../src/anime.js';
 import { startHousekeeping } from '../src/housekeeping.js';
@@ -173,7 +174,11 @@ const serveSub = (ass) => async (req, res) => {
     set('Access-Control-Allow-Origin', '*');
     set('Content-Type', 'application/x-subrip; charset=utf-8');
     set('Cache-Control', next?.ok ? 'max-age=3600' : 'no-store');
-    if (next?.ok) return reply(await readFile(next.file));
+    if (next?.ok) {
+      const srt = await readFile(next.file);
+      const signs = await readSigns(next.file);
+      return reply(signs.length ? srtWithSigns(String(srt), signs) : srt);
+    }
     return reply(!next || next.again ? PREPARING : NO_OTHER);
   }
   const result = await holdFor(ensure(video, filename, log), req, res);
@@ -182,15 +187,16 @@ const serveSub = (ass) => async (req, res) => {
   set('Content-Type', ass ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
   // ".../Chinese-English.pinyin.zh.ass" and the like are the extra entries.
   const extra = ass && String(req.params.name || '').match(/\.(traditional|pinyin|jyutping)(\.|$)/)?.[1];
-  const send = async (srt) => {
-    if (!extra) return reply(ass ? toAss(String(srt)) : srt);
+  // `signs` (src/signs.js): at their spots in ASS, in free time in SRT.
+  const send = async (srt, signs = []) => {
+    if (!extra) return reply(ass ? toAss(String(srt), { signs }) : signs.length ? srtWithSigns(String(srt), signs) : srt);
     try {
       const { learnAss } = await import('../src/learn.js');
-      return res.send(await learnAss(String(srt), extra, log));
+      return res.send(await learnAss(String(srt), extra, log, signs));
     } catch (e) {
       log(`  ${extra} subtitle failed, sending the usual one: ${e.message}`);
       res.set('Cache-Control', 'no-store');
-      return res.send(toAss(String(srt)));
+      return res.send(toAss(String(srt), { signs }));
     }
   };
   // ".../Chinese-English.alt.zh.srt" is the alternative-timing copy; fall back
@@ -198,10 +204,12 @@ const serveSub = (ass) => async (req, res) => {
   const wantsAlt = String(req.params.name || '').includes('.alt');
   // A finished file may be kept for an hour; it can still be rebuilt later.
   if (result?.ok) {
-    const srt = await readFile(wantsAlt && result.altFile ? result.altFile : result.file);
+    const saved = wantsAlt && result.altFile ? result.altFile : result.file;
+    const srt = await readFile(saved);
+    const signs = await readSigns(saved);
     // Not while a better one may follow within the minute.
     set('Cache-Control', stillImproving(video, filename) ? 'no-store' : 'max-age=3600');
-    return send(srt);
+    return send(srt, signs);
   }
   set('Cache-Control', 'no-store');
   // Not for "not found": only while the search is still running.

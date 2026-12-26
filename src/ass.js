@@ -72,9 +72,49 @@ function textOf(text) {
   return [...chinese.map((l) => `${CHINESE}${l}`), ...other.map((l) => `${ENGLISH}${l}`)].join('\\N');
 }
 
+// On-screen signs (signs.js), each at its own spot, smaller than the dialogue,
+// with the same outline.
+const SIGN_SIZE = 44;
+const SIGN_LATIN_CHARS = 48;
+
+function wrapWords(line) {
+  const out = [''];
+  for (const word of line.split(/\s+/)) {
+    if (out.at(-1) && out.at(-1).length + word.length >= SIGN_LATIN_CHARS) out.push('');
+    out[out.length - 1] += out.at(-1) ? ` ${word}` : word;
+  }
+  return out;
+}
+
+// The spot, moved as far as needed for the whole text to be on the picture.
+// The text's size is estimated.
+function onPicture({ an, x, y }, lines) {
+  const em = (l) => [...l].reduce((w, c) => w + (c.codePointAt(0) < 0x2000 ? 0.6 : 1), 0);
+  const width = Math.min(1920, Math.ceil(Math.max(...lines.map(em)) * SIGN_SIZE));
+  const height = Math.min(1080, Math.ceil(lines.length * SIGN_SIZE * 1.25));
+  const column = (an - 1) % 3; // left, centre, right
+  const row = Math.floor((an - 1) / 3); // bottom, middle, top
+  const within = (v, before, after, max) => Math.round(Math.min(max - after, Math.max(before, v)));
+  return {
+    x: within(x, (width * column) / 2, (width * (2 - column)) / 2, 1920),
+    y: within(y, (height * (2 - row)) / 2, (height * row) / 2, 1080),
+  };
+}
+
+function signEvent(s) {
+  const lines = s.text.split('\n').map(clean).filter(Boolean).flatMap((l) => (HAN.test(l) ? wrap(l) : wrapWords(l)));
+  if (!lines.length) return '';
+  const an = s.an >= 1 && s.an <= 9 ? s.an : 2;
+  const { x, y } = onPicture({ ...s, an }, lines);
+  const font = HAN.test(s.text) ? 'Microsoft YaHei' : 'Arial';
+  const start = Math.min(MAX_CS - 1, Math.max(0, Math.round(s.start / 10)));
+  const end = Math.min(MAX_CS, Math.max(start + 1, Math.round(s.end / 10)));
+  return `Dialogue: 0,${time(start)},${time(end)},Default,,0,0,0,,{\\an${an}\\pos(${x},${y})}{\\fn${font}\\b0}{\\fs${SIGN_SIZE}}${lines.join('\\N')}\n`;
+}
+
 // `textOf` lays out one cue (src/learn.js has its own); `comment` goes into
-// the script header.
-export function toAss(srt, { textOf: layout = textOf, comment = '' } = {}) {
+// the script header; `signs` are drawn besides the cues.
+export function toAss(srt, { textOf: layout = textOf, comment = '', signs = [] } = {}) {
   const events = [];
   for (const c of parse(srt)) {
     const text = layout(c.text);
@@ -83,5 +123,5 @@ export function toAss(srt, { textOf: layout = textOf, comment = '' } = {}) {
     const end = Math.min(MAX_CS, Math.max(start + 1, Math.round(c.end / 10)));
     events.push(`Dialogue: 0,${time(start)},${time(end)},Default,,0,0,0,,${text}\n`);
   }
-  return (comment ? HEADER.replace('[Script Info]\n', `[Script Info]\n; ${comment}\n`) : HEADER) + events.join('');
+  return (comment ? HEADER.replace('[Script Info]\n', `[Script Info]\n; ${comment}\n`) : HEADER) + events.join('') + signs.map(signEvent).join('');
 }

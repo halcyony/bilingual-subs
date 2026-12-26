@@ -130,6 +130,11 @@ How it behaves:
   since that app takes every size out of an SRT. Picking it reloads the video
   once and greys out the app's own subtitle options. It does not wait for the
   search as the other links there do, so pick it once the subtitle is done.
+* **On-screen signs** (a phone screen, a signboard) from ASS subtitles are kept
+  apart from the dialogue. The ASS entries draw each at its own spot, smaller
+  than the dialogue. SRT has no positions, so there a sign shows only while
+  nobody speaks, for at least 0.7 s, and is left out otherwise. Fonts, colours
+  and rotation are not kept, and signs are not translated.
 * A finished subtitle's label says `timing not checked` when it was not compared
   with the video's own subtitle times, and `timing may be off` when the
   comparison did not fit. A subtitle that passed says neither, and is not called
@@ -519,7 +524,8 @@ Import: `node bin/import-tracks.js tracks.json.gz --dry`, then without `--dry`. 
    strict UTF-8 → GBK vs Big5. For GBK vs Big5, the bytes are decoded both
    ways and the one that yields more common Chinese characters wins. SRT,
    VTT and ASS/SSA are parsed. ASS lines that share the same timing (a common
-   bilingual layout) are folded into one cue.
+   bilingual layout) are folded into one cue. On-screen signs are taken out of
+   the cues (`src/signs.js`), and karaoke and drawings are left out.
 5. **Detect from content.** The provider's language label is ignored here:
    * language: the share of cues with CJK characters vs English words. If
      ≥40% of cues have both, the file is **bilingual**.
@@ -600,6 +606,7 @@ src/archive.js           zip / rar / 7z extraction
 src/cache.js             download cache
 src/encoding.js          charset detection → UTF-8
 src/subtitle.js          SRT/VTT/ASS parse, SRT write
+src/signs.js             on-screen signs: which ASS lines they are, where they go
 src/detect.js            language, bilingual, Simplified/Traditional, AI/MT markers
 src/release.js           release-name matching
 src/align.js             alass wrapper, fallback aligner, timing verdicts

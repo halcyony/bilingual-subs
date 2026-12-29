@@ -37,7 +37,7 @@ Order matters: `stable` must exist and point at the image already running before
 ## To confirm before building
 - The installed Dockhand version has per-container auto-update with a custom schedule, and it can read the image.
 - `<token>/health/deploy` answers from the internet (the Pangolin rule for the token path should cover it).
-- **Dockhand notices a moved tag.** The README says its "Check for updates" once missed a new `latest`. If the rehearsal shows the same, do not use its auto-update: use a small updater on the host instead (hokkien-canto D21), as a new plan.
+- **Dockhand notices a moved tag.** The README says its "Check for updates" once missed a new `latest`. If the rehearsal shows the same, do not use its auto-update: use a small updater on the host instead, as a new plan.
 - What the self-check costs in provider requests and translation per start (it must never translate).
 - Whether recreating the container outside compose makes Dockhand show the stack as changed.
 

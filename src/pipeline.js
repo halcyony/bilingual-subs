@@ -1613,8 +1613,10 @@ const ALT_MAX_MS = 15000;
 const ALT_SAME_MS = 200;
 // A two-language file left in its own timing far from the English one: more
 // than the files of two releases ever differ, so the English timing is offered.
-const farFromReference = (outOffsetMs, best) =>
+// Not for a difference in speed, which one shift can't take away.
+export const farFromReference = (outOffsetMs, best) =>
   Math.abs(outOffsetMs) > ALT_MAX_MS && best.alignment?.timing.kind === 'offset' && best.alignment.timing.fixed
+    && Math.abs(best.alignment.timing.fpsRatio - 1) <= 0.001
     ? { shiftMs: -Math.round(outOffsetMs / 100) * 100, support: 1 }
     : null;
 export function alternateTiming(candidates, outOffsetMs) {

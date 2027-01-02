@@ -10,7 +10,7 @@ process.env.MAX_OPENSUBTITLES_DOWNLOADS = '6';
 
 const { toSrt, parse } = await import('../src/subtitle.js');
 const { findAlass } = await import('../src/align.js');
-const { run, fromZero } = await import('../src/pipeline.js');
+const { run, fromZero, farFromReference } = await import('../src/pipeline.js');
 const { coversTooLittle, hasTooFewLines } = await import('../src/cover.js');
 const { episodeOf, nameMatchesEpisode } = await import('../src/episode.js');
 const { tidyScript, splitLangs } = await import('../src/detect.js');
@@ -123,7 +123,15 @@ assert.ok(Math.abs(w.cues[0].start - two[0].start) < 100, 'two languages, nothin
 w = await whole({ en: later(english, HOUR), zh });
 assert.ok(Math.abs(w.cues[0].start - two[0].start) < 100, 'an English file an hour late does not pull the Chinese along');
 
-// ---- two halves, and a far shift
+// A file left far from the English timing: that timing is offered, unless the
+// speed differs too.
+const left = (timing) => ({ alignment: { timing: { kind: 'offset', fixed: true, fpsRatio: 1, ...timing } } });
+assert.deepEqual(farFromReference(40020, left()), { shiftMs: -40000, support: 1 });
+assert.equal(farFromReference(10000, left()), null);
+assert.equal(farFromReference(40000, left({ fpsRatio: 25 / 23.976 })), null);
+assert.equal(farFromReference(40000, left({ kind: 'drift' })), null);
+
+// ---- two halves
 if (findAlass()) {
   const offset = two[200].start - 2000;
   full(await whole({ en: english, CD1: two.slice(0, 200), CD2: later(two.slice(200), -offset), zh }), 'CD1, CD2 and a whole Chinese file');

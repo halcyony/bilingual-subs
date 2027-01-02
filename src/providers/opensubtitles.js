@@ -201,8 +201,31 @@ export async function seasonEpisodeTitles({ imdbId, season }, log) {
 let queue = Promise.resolve();
 const GAP_MS = 400;
 
+// A request that never answers holds up everything behind it, for every title.
+// It normally takes well under a second. After two in a row the rest is left
+// out for a while, then one tries again.
+const LINK_TIMEOUT_MS = 5000;
+const MAX_HUNG = 2;
+const HUNG_PAUSE_MS = 60000;
+let hung = 0;
+let hungUntil = 0;
+async function linkInTime(fileId, log) {
+  if (hung >= MAX_HUNG && Date.now() < hungUntil) throw new Error('left out: the last download links never came');
+  try {
+    const link = await requestLink(fileId, log);
+    hung = 0;
+    return link;
+  } catch (e) {
+    if (e.timedOut) {
+      hung++;
+      hungUntil = Date.now() + HUNG_PAUSE_MS;
+    } else hung = 0;
+    throw e;
+  }
+}
+
 async function download(fileId, fileName, log = () => {}) {
-  const link = queue.then(() => requestLink(fileId, log));
+  const link = queue.then(() => linkInTime(fileId, log));
   queue = link.catch(() => {}).then(() => sleep(GAP_MS));
   return [{ name: `${fileName || fileId}.srt`, data: await getBuffer(await link) }];
 }
@@ -215,6 +238,7 @@ async function requestLink(fileId, log, attempt = 1, renewed = false) {
       method: 'POST',
       headers: headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ file_id: fileId, sub_format: 'srt' }),
+      timeoutMs: Math.min(LINK_TIMEOUT_MS, config.httpTimeoutMs),
     });
   } catch (e) {
     if (e.status === 429 && attempt < 3) {

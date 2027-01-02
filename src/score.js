@@ -27,7 +27,8 @@ export function scoreCandidate(c, { refCueCount }) {
   // A bilingual file whose drift couldn't be corrected is unusable as-is, so
   // it loses its bonus and competes as a plain Chinese file.
   const unfixableDrift = c.alignment?.timing.kind === 'drift' && !c.alignment.timing.fixed;
-  b.bilingual = c.lang === 'bilingual' && !unfixableDrift ? WEIGHTS.bilingual : 0;
+  // So does one that covers only part of the title (src/cover.js).
+  b.bilingual = c.lang === 'bilingual' && !unfixableDrift && !c.partial ? WEIGHTS.bilingual : 0;
   b.release = Math.round(WEIGHTS.release * (c.release?.score || 0));
   b.timing = timingPoints(c.alignment);
   if (refCueCount) {

@@ -10,7 +10,8 @@ import * as zhsubtitle from './providers/zhsubtitle.js';
 import { cached } from './cache.js';
 import { decode } from './encoding.js';
 import { parse, toSrt } from './subtitle.js';
-import { classify, scriptOf, machineTranslationMarker, splitLangs, toSimplified } from './detect.js';
+import { classify, scriptOf, machineTranslationMarker, splitLangs, tidyScript } from './detect.js';
+import { coversTooLittle, hasTooFewLines } from './cover.js';
 import { releaseMatch } from './release.js';
 import { findRuler as rulerOfCopy } from './ruler.js';
 import { measure, rulerCues } from './measure.js';
@@ -19,7 +20,7 @@ import { align, findAlass } from './align.js';
 import { scoreCandidate } from './score.js';
 import { fillGaps } from './fill.js';
 import { seasonPreference } from './season.js';
-import { addParts } from './parts.js';
+import { addParts, partMarker } from './parts.js';
 import { cleanCues } from './clean.js';
 import { readable } from './layout.js';
 import { consistentNames } from './characters.js';
@@ -245,6 +246,25 @@ export function selectForDownload(results) {
   return { picked, deferred };
 }
 
+// Broadcast files often count from 1:00:00 or 10:00:00. Believed as they are,
+// every line comes an hour late. Whole hours are taken off a file whose first
+// line comes in the first minutes of a later hour. Second discs and files with
+// only the foreign lines may start that late.
+const LATE_START_MS = 10 * 60000;
+const HOUR_MS = 3600000;
+const ENOUGH_TO_JUDGE = 100;
+export function fromZero(cues, { name = '', flags } = {}, log = () => {}) {
+  const first = cues[0]?.start ?? 0;
+  const hours = Math.floor(first / HOUR_MS);
+  if (!hours || first % HOUR_MS > LATE_START_MS || cues.length < ENOUGH_TO_JUDGE) return cues;
+  if (flags?.foreignPartsOnly || flags?.multiPart || partMarker(name)?.part > 1) return cues;
+  log(`  ${name}: counts from ${hours}:00:00, ${hours} h taken off`);
+  const back = (list) => list.map((c) => ({ ...c, start: c.start - hours * HOUR_MS, end: c.end - hours * HOUR_MS }));
+  const out = back(cues);
+  if (cues.signs) out.signs = back(cues.signs).filter((c) => c.end > 0);
+  return out;
+}
+
 // `ctx`: { release, video, absolute (running-total episode number),
 // seasonCount (episodes in this season, when known), trouble, log }.
 export async function downloadAndAnalyse(r, ctx) {
@@ -271,7 +291,7 @@ export async function downloadAndAnalyse(r, ctx) {
   const out = [];
   for (const f of files) {
     const { text, encoding } = decode(f.data);
-    const cues = parse(text, f.name);
+    const cues = fromZero(parse(text, f.name), { ...r, name: f.name }, log);
     if (cues.length < MIN_CUES) {
       log(`  skip ${r.id} ${f.name}: only ${cues.length} cues parsed`);
       continue;
@@ -582,7 +602,7 @@ function chineseOn(lines, cues) {
 // it is and has nearly as many lines as the video's own Chinese.
 async function bilingualOnVideo(chinese, lines, count, view) {
   for (const c of chinese) {
-    if (c.lang !== 'bilingual' || c.ai || c.flags?.foreignPartsOnly || c.flags?.multiPart || c.cues.length < count * ENOUGH_LINES) continue;
+    if (c.lang !== 'bilingual' || c.ai || c.flags?.foreignPartsOnly || c.flags?.multiPart || c.cues.length < count * ENOUGH_LINES || hasTooFewLines(c.cues, count)) continue;
     await turn();
     if ((await measureOnVideo(lines, view(c.cues))).ok) return c;
   }
@@ -714,7 +734,7 @@ function signsOf(own = [], english = [], script = null) {
     const text = chineseLines(s.text);
     if (!text) return [];
     const own = s.text.split('\n').filter((l) => !chineseLines(l)).join('\n'); // its English, when it has both
-    return [{ ...s, text: [config.toSimplified && script === 'traditional' ? toSimplified(text) : text, own].filter(Boolean).join('\n') }];
+    return [{ ...s, text: [config.toSimplified ? tidyScript(text, script) : text, own].filter(Boolean).join('\n') }];
   });
   const en = english.length ? english : own.filter((s) => !chineseLines(s.text));
   return combineSigns(zh, en);
@@ -742,7 +762,7 @@ async function fillFromOthers({ out, best, others, refCues, log }) {
     try {
       const { cues, timing } = c.alignment || (await align(refCues, c.cues));
       if (timing.kind === 'drift' && !timing.fixed) continue;
-      const other = config.toSimplified && c.script === 'traditional' ? cues.map((q) => ({ ...q, text: toSimplified(q.text) })) : cues;
+      const other = config.toSimplified ? cues.map((q) => ({ ...q, text: tidyScript(q.text, c.script) })) : cues;
       const r = fillGaps(out, main, other);
       if (!r.filled) continue;
       log(`\n  ${r.filled} English line(s) without Chinese filled from ${c.id}`);
@@ -775,10 +795,10 @@ async function otherVersion({ out, skip, english, chinese, rejected, soundTags, 
         // A file the reference rejected must fit with one constant correction
         // (see otherReference).
         if (a.timing.kind === 'drift' && (!a.timing.fixed || rejected.includes(c))) continue;
-        const cues = c.lang === 'bilingual' ? normaliseBilingual(a.cues) : mergeBilingual(a.cues, other.cues, { soundTags });
+        const cues = c.lang === 'bilingual' && !coversTooLittle(a.cues, other.cues) ? normaliseBilingual(a.cues) : mergeBilingual(a.cues, other.cues, { soundTags });
         log(`== Second entry: the version of ${other.id} (${other.cues.length} cues) with ${c.id}`);
         const signs = signsOf(retime(c.signs, c.cues, a.cues), other.signs, c.script);
-        return { cues: config.toSimplified && c.script === 'traditional' ? cues.map((q) => ({ ...q, text: toSimplified(q.text) })) : cues, signs };
+        return { cues: config.toSimplified ? cues.map((q) => ({ ...q, text: tidyScript(q.text, c.script) })) : cues, signs };
       }
     } catch (e) {
       log(`  no second version from ${other.id}: ${e.message}`);
@@ -1245,6 +1265,16 @@ export async function run(options) {
   let referenceFile = null; // the reference as downloaded
   let refCues = null; // English lines for scoring and merging
   let alignTo = null; // what the Chinese files are aligned to
+  // Does a two-language file cover only part of the title? Judged by time once
+  // it is aligned, by its number of lines when that failed or there is no
+  // English file. An English half says nothing about the whole title.
+  const mostLines = Math.max(0, ...chinese.filter((c) => !c.ai && c.byId).map((c) => c.cues.length));
+  const isPartial = (c) => {
+    if (!reference && !ruled) return hasTooFewLines(c.cues, mostLines);
+    if (!c.aligned || !alignTo) return false;
+    return c.alignment ? coversTooLittle(c.alignment.cues, refCues || alignTo) : hasTooFewLines(c.cues, (refCues || alignTo).length);
+  };
+  const wholeBilingual = () => chinese.find((c) => c.lang === 'bilingual' && !hasTooFewLines(c.cues, mostLines));
   const englishOfBilingual = (bi) => bi.cues.map((c) => ({ ...c, text: splitLangs(c.text).en })).filter((c) => c.text);
   const describeReference = () => `${reference.id} (${reference.cues.length} cues, release ${reference.release.score.toFixed(2)} ${reference.release.why?.join(' ') || ''})${reference.ai ? ' [AI/MT]' : ''}`;
   const referenceByName = () => {
@@ -1253,7 +1283,7 @@ export async function run(options) {
     if (reference) {
       log(`\n== English reference: ${describeReference()}`);
     } else {
-      const bi = chinese.find((c) => c.lang === 'bilingual');
+      const bi = wholeBilingual();
       if (bi) {
         refCues = englishOfBilingual(bi);
         log(`\n== English reference: none found; using English lines of ${bi.id}`);
@@ -1287,7 +1317,7 @@ export async function run(options) {
     // is aligned to them as well. That forces any file onto them, so the result
     // of it has to fit, or these are not this video's lines.
     const file = pickEnglishReference(english);
-    const bi = file ? null : chinese.find((c) => c.lang === 'bilingual');
+    const bi = file ? null : wholeBilingual();
     const source = file?.cues || (bi && englishOfBilingual(bi)) || null;
     let text = null;
     let m = null;
@@ -1311,6 +1341,7 @@ export async function run(options) {
 
   const rejected = [];
   const rescore = (c) => {
+    c.partial = c.lang === 'bilingual' && isPartial(c);
     const s = scoreCandidate(c, { refCueCount: (refCues || alignTo)?.length });
     c.score = s.total;
     c.breakdown = s.breakdown;
@@ -1441,7 +1472,11 @@ export async function run(options) {
     let outOffsetMs = 0;
     // The Chinese file's times as used, for its signs.
     let used = best.alignment?.cues || best.cues;
-    if (best.lang === 'bilingual') {
+    // One that covers only part of the title lends its Chinese, like any
+    // Chinese file: the English comes from the English file, the rest from others.
+    const lends = best.partial && reference && refCues && (!best.alignment || best.alignment.timing.fixed);
+    if (lends) log('\n  the two-language file covers only part of the title: its Chinese is used with the English file');
+    if (best.lang === 'bilingual' && !lends) {
       mode = 'bilingual';
       let cues = best.cues;
       const t = best.alignment?.timing;
@@ -1467,9 +1502,10 @@ export async function run(options) {
     }
     // Simplified files already score higher; when the best one is Traditional
     // anyway, show it in Simplified (TO_SIMPLIFIED=false keeps it as it is).
-    if (best.script === 'traditional' && config.toSimplified) {
-      out = out.map((c) => ({ ...c, text: toSimplified(c.text) }));
-      log('\n  converted from Traditional to Simplified Chinese');
+    // A Simplified file's Traditional lines are converted one by one.
+    if (config.toSimplified) {
+      out = out.map((c) => ({ ...c, text: tidyScript(c.text, best.script) }));
+      if (best.script === 'traditional') log('\n  converted from Traditional to Simplified Chinese');
     }
     // The signs of the English file in use, else of the video's own English
     // track, in the output's timing.
@@ -1512,7 +1548,7 @@ export async function run(options) {
     log(`== Inside the video: ${used.length ? `${used.join(' and ')} used` : 'not used'}`);
   }
 
-  const alt = alternateTiming(chinese, outOffsetMs);
+  const alt = alternateTiming(chinese, outOffsetMs) || farFromReference(outOffsetMs, best);
   const guess = Boolean(release) && !tellsVersion(release) && Boolean(reference) && !reference.release.hashMatch;
   if (guess) log('== The file name does not say which version this is: the timing is a guess');
   const second = guess ? await otherVersion({ out, skip: mode === 'merged' ? referenceFile : null, english, chinese, rejected, soundTags, log }) : null;
@@ -1575,6 +1611,14 @@ const ALT_MAX_MS = 15000;
 // Shifts this close together count as the same timing (1.0 s and 1.1 s are
 // one release group measured slightly differently).
 const ALT_SAME_MS = 200;
+// A two-language file left in its own timing far from the English one: more
+// than the files of two releases ever differ, so the English timing is offered.
+// Not for a difference in speed, which one shift can't take away.
+export const farFromReference = (outOffsetMs, best) =>
+  Math.abs(outOffsetMs) > ALT_MAX_MS && best.alignment?.timing.kind === 'offset' && best.alignment.timing.fixed
+    && Math.abs(best.alignment.timing.fpsRatio - 1) <= 0.001
+    ? { shiftMs: -Math.round(outOffsetMs / 100) * 100, support: 1 }
+    : null;
 export function alternateTiming(candidates, outOffsetMs) {
   const shifts = [];
   for (const c of candidates) {

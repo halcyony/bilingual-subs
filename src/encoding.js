@@ -62,6 +62,48 @@ function looksWindows1252(buf) {
   return high > 0 && high / buf.length < WIN1252_MAX_HIGH_SHARE && alone / high > 0.5;
 }
 
+// Two files pasted together can change encoding half way. Read as one encoding,
+// half the lines are nonsense. Line by line then: a line of UTF-8 Chinese is
+// never valid by chance, and no legacy character holds a line break byte.
+// null when the file isn't such a mix.
+const MIXED_LINES = 3; // of each kind
+const MIN_HIGH_BYTES = 6; // fewer can be valid UTF-8 by chance
+
+function decodeMixed(buf) {
+  const lines = [];
+  for (let at = 0; at <= buf.length; ) {
+    const end = buf.indexOf(0x0a, at);
+    lines.push(buf.subarray(at, end < 0 ? buf.length : end));
+    if (end < 0) break;
+    at = end + 1;
+  }
+  let utf8 = 0;
+  const legacy = [];
+  const read = lines.map((line) => {
+    const loose = line.toString('utf8');
+    const high = line.reduce((n, b) => n + (b >= 0x80), 0);
+    if (!high) return loose;
+    if (!loose.includes('�')) {
+      if (high >= MIN_HIGH_BYTES) utf8++;
+      return loose;
+    }
+    // A damaged line keeps most of its characters, a legacy one almost none.
+    let bad = 0;
+    let multi = 0;
+    for (const ch of loose) {
+      if (ch === '�') bad++;
+      else if (ch.codePointAt(0) >= 0x80) multi++;
+    }
+    if (multi >= bad * 2) return loose;
+    legacy.push(line);
+    return null;
+  });
+  if (utf8 < MIXED_LINES || legacy.filter((l) => l.reduce((n, b) => n + (b >= 0x80), 0) >= MIN_HIGH_BYTES).length < MIXED_LINES) return null;
+  const all = Buffer.concat(legacy.flatMap((l) => [l, Buffer.from('\n')]));
+  const codec = score(iconv.decode(all, 'big5')) > score(iconv.decode(all, 'gb18030')) ? 'big5' : 'gb18030';
+  return { text: read.map((l, i) => l ?? iconv.decode(lines[i], codec)).join('\n'), encoding: `utf-8 and ${codec === 'big5' ? 'big5' : 'gbk'}` };
+}
+
 // Returns { text, encoding }. Text is normalised to UTF-8 without BOM, \n line endings.
 export function decode(buf) {
   let encoding;
@@ -69,6 +111,7 @@ export function decode(buf) {
   if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
     encoding = 'utf-8';
     text = buf.subarray(3).toString('utf8');
+    if (text.includes('�')) ({ text, encoding } = decodeMixed(buf.subarray(3)) || { text, encoding });
   } else if (buf[0] === 0xff && buf[1] === 0xfe) {
     encoding = 'utf-16le';
     text = iconv.decode(buf.subarray(2), 'utf16le');
@@ -84,7 +127,9 @@ export function decode(buf) {
       encoding = 'utf-8';
     } catch {
       const loose = buf.toString('utf8');
-      if (mostlyValidUtf8(loose)) {
+      const mixed = decodeMixed(buf);
+      if (mixed) ({ text, encoding } = mixed);
+      else if (mostlyValidUtf8(loose)) {
         // UTF-8 with a few damaged bytes: keep it, the bad spots become U+FFFD.
         encoding = 'utf-8';
         text = loose;

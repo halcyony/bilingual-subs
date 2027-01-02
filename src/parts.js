@@ -5,7 +5,7 @@
 // in, so a part needs a constant timing against the English and one more piece
 // of evidence. Measurements in NOTES.md.
 import { align } from './align.js';
-import { toSimplified } from './detect.js';
+import { tidyScript } from './detect.js';
 import { config } from './config.js';
 import { comparePairs, place, zhOnly } from './fill.js';
 import { isSoundOnly } from './merge.js';
@@ -115,7 +115,7 @@ export async function addParts({ out, best, others, refCues, log }) {
       if (theirs.length < MIN_PART_CUES) continue;
       const fit = onsetFit(refCues, theirs);
       if (!fits(fit, FITS)) continue;
-      if (config.toSimplified && c.script === 'traditional') theirs = theirs.map((q) => ({ ...q, text: toSimplified(q.text) }));
+      if (config.toSimplified) theirs = theirs.map((q) => ({ ...q, text: tidyScript(q.text, c.script) }));
       const pairs = comparePairs(zhOnly(main), theirs);
       if (pairs.length >= MIN_SHARED && pairs.filter((p) => p.alike >= ALIKE).length < 0.3 * pairs.length) continue;
       const proven = holes.map((h) => ({ ...h, why: evidenceFor(h, { c, best, pairs, fit }) })).filter((h) => h.why);

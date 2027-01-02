@@ -43,7 +43,20 @@ const RESOLUTIONS = new Set([360, 480, 540, 576, 720, 1080, 2160]);
 //   { season, episodes: [from, to] } or null when the name carries no marker.
 // Up to four digits: long-running anime are numbered past 999 (One Piece 1165).
 export function episodeOf(name) {
-  const n = String(name || '').replace(/\.(srt|ass|ssa|vtt|zip|rar|7z)$/i, '');
+  const e = episodeInName(name);
+  if (!e || e.season != null) return e;
+  // "Season 2/03.srt", "S02/03.srt", "第二季/03.srt": the nearest folder that
+  // names a season says which one.
+  const folders = String(name).split(/[\\/]/).slice(0, -1).reverse();
+  for (const dir of folders) {
+    const m = dir.match(/(?:^|[^a-z])(?:season|s)[ ._-]*(\d{1,2})(?!\d)/i) || dir.match(/第\s*([\d一二三四五六七八九十]+)\s*季/);
+    if (m) return { ...e, season: zhNumber(m[1]) };
+  }
+  return e;
+}
+
+function episodeInName(name) {
+  const n = String(name || '').replace(/\\/g, '/').replace(/\.(srt|ass|ssa|vtt|zip|rar|7z)$/i, '');
   // A range is written E05-E06, E05E06 or E05-06 and goes up; "E03 - 720p"
   // and "E12 - 7 Days" are one episode.
   let m = n.match(/s(\d{1,2})[ ._-]*e(\d{1,4})(?:(?:-?e|-)(\d{1,4})(?![\dpi]))?/i);

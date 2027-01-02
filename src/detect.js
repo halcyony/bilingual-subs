@@ -6,6 +6,22 @@ const t2s = OpenCC.Converter({ from: 't', to: 'cn' });
 // are not changed.
 export const toSimplified = (text) => t2s(text);
 
+// Characters that are right in Simplified text too (乾隆, 著名), though the
+// conversion may change them.
+const EITHER = new Set('乾著瞭藉徵覆於');
+// Simplified files sometimes carry Traditional stretches, pasted in from
+// another file. A line is one when several characters, or much of a short line,
+// are Traditional only.
+export function tidyScript(text, script) {
+  if (script === 'traditional') return toSimplified(text);
+  return text.split('\n').map((line) => {
+    const han = (line.match(CJK) || []).filter((ch) => !EITHER.has(ch));
+    if (!han.length) return line;
+    const changed = han.filter((ch) => t2s(ch) !== ch).length;
+    return changed >= 2 || changed / han.length >= 0.25 ? toSimplified(line) : line;
+  }).join('\n');
+}
+
 const CJK = /[㐀-䶿一-鿿豈-﫿]/g;
 const LATIN_WORD = /[A-Za-z]{2,}/g;
 
@@ -74,6 +90,11 @@ function cueLangs(text) {
   const latin = (text.match(LATIN_WORD) || []).length;
   return { zh: cjk >= 2, en: latin >= 2 };
 }
+
+export const hasBoth = (text) => {
+  const l = cueLangs(text);
+  return l.zh && l.en;
+};
 
 // A Chinese file with Japanese under it (简日双语): most cues have a Chinese
 // line without kana. The cues with the kana lines left out, else null.
@@ -150,7 +171,8 @@ export function splitLangs(text) {
   const en = [];
   for (const line of text.split('\n')) {
     const l = cueLangs(line);
-    if (l.zh) zh.push(line);
+    // "找Tom。": one Chinese character beside a name is a Chinese line too.
+    if (l.zh || (!l.en && /[㐀-䶿一-鿿]/.test(line))) zh.push(line);
     else if (/[A-Za-z]/.test(line)) en.push(line);
     else zh.push(line);
   }
